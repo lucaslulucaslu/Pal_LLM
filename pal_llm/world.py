@@ -1,0 +1,982 @@
+"""The map the player would sketch on paper, built from what scrolled past on screen.
+
+The camera follows the hero, so the background scroll *is* the hero's movement, always a
+whole number of steps: one step = 16 px sideways and 8 px up/down at native resolution.
+Tiles are addressed as (u, r): u counts steps along UP ↗, r along RIGHT ↘, relative to
+where the hero first stood in that area.
+"""
+
+from __future__ import annotations
+
+import heapq
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from .vision import FEET, OUT_H, OUT_W, SX, SY, H, W, font
+
+Pos = tuple[int, int]
+DIRS: dict[str, Pos] = {"up": (1, 0), "right": (0, 1), "down": (-1, 0), "left": (0, -1)}
+SAME_PLACE = 0.55  # match quality above which two views show the same place (cuts score ~0.1-0.3)
+DARK = 32  # a fading screen is nearly black and would match any dark corner of any map
+KNOWN_AREA = 0.80  # to recognise a place where we expect it
+SURELY_KNOWN = 0.92  # …and anywhere else: two cave entrances that only look alike reached 0.89
+# To recognise the very tile we stood on, or one beside it. With a big monster in the picture and on the map it fits by 0.74
+# to 0.86; of 7283 pictures from behind an exit, held against the tile before that exit, 7 reached 0.72.
+NOT_MOVED = 0.72
+SWAYING = 0.65  # rows that slide show the right place by 0.74 and more, that monster included, a wrong one by 0.55 at most
+
+_mask = np.ones((H, W), bool)
+_mask[50:125, 136:186] = False  # the hero's sprite does not scroll
+_PROBES = np.argwhere(_mask)[np.random.default_rng(7).choice(int(_mask.sum()), 120, replace=False)]  # (y, x)
+_yy, _xx = np.mgrid[-4:5, -8:9]
+_DIAMOND = 2 * abs(_yy) + abs(_xx) <= 8  # the middle of a floor tile
+RIPPLE = 5  # how far, in pixels, a rippling picture (water, heat) moves a row to either side
+CELL = 8  # side of the small squares in which a map is corrected
+# Share of pixels that differ in a square where something else is drawn now. Of 33,000 squares under water 97% had less than
+# 0.3 (ripples), hardly any 0.3 to 0.6, and those with a monster or a friend on the map up to 1.
+STRANGE = 0.4
+LOOKS = 3  # from so many tiles. With 2 a place full of lava once fitted its map by only 0.65 afterwards, with 3 by 0.93
+WALL = 100.0  # what a step costs that was refused before: a railing between two floors, or only somebody in the way
+RETRY = 40.0  # what an old obstacle costs once there is no way without one: as much as 40 known steps, and path's limit allows two or three
+LIKELY = 20  # maps worth a close look. In 135 recorded pictures the right one came first or second, sixth at worst in the colours of night
+PATTERN_BITS = 18  # room for as many different small patterns
+ALIKE = 12.0  # colour distance below which two floors count as the same kind
+# The same for ground shown as never tried, where a wrong guess would mislead. Held against 41 older copies of the maps: of
+# 4400 tiles walked on later 54% were like at least USUAL of the walked ones and hardly like any obstacle, of 852 tiles that
+# refused us later 7%. With 12, no such share and obstacles up to half it was 80% and 42%: behind a tree we "walk" on leaves.
+SAME_FLOOR = 6.0
+USUAL = 0.05
+UNTRIED, ENDS, UNSURE = (70, 140, 255), (255, 150, 0), (190, 90, 220)  # their colours on the big map
+BESIDE = 3  # steps. Ground this close to where we walked was in full view and leads nowhere by itself
+
+
+def add(p: Pos, d: Pos, n: int = 1) -> Pos:
+    return (p[0] + d[0] * n, p[1] + d[1] * n)
+
+
+def dist(a: Pos, b: Pos) -> int:
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+def to_px(p: Pos) -> tuple[int, int]:
+    """Native pixel offset of a tile relative to the area's origin tile."""
+    return 16 * (p[0] + p[1]), 8 * (p[1] - p[0])
+
+
+def tile_at(x: float, y: float) -> Pos:
+    """Tile offset from the hero for a point in the 960x720 picture."""
+    a, b = (x / SX - FEET[0]) / 16, (y / SY - FEET[1]) / 8
+    return round((a - b) / 2), round((a + b) / 2)
+
+
+def on_screen(offset: Pos) -> tuple[float, float]:
+    dx, dy = to_px(offset)
+    return (FEET[0] + dx) * SX, (FEET[1] + dy) * SY
+
+
+@dataclass
+class Area:
+    id: int
+    name: str = ""
+    visited: set[Pos] = field(default_factory=set)
+    blocked: set[Pos] = field(default_factory=set)
+    marks: dict[str, Pos] = field(default_factory=dict)
+    # Tile we left from → (direction walked, area we arrived in, tile we arrived on)
+    exits: dict[Pos, tuple[str, int, Pos]] = field(default_factory=dict)
+    several: bool = False  # one door has led to two places: rooms that look the same share this map
+    guesses: set[Pos] = field(default_factory=set)  # exits assumed to lead back where we came from, never walked
+    walls: set[tuple[Pos, Pos]] = field(default_factory=set)  # steps refused between tiles walked before: a railing
+
+    def __post_init__(self):
+        self.busy: set[Pos] = set()  # someone is standing there right now; forgotten at the next walk
+        self.bumped: set[Pos] = set()  # the part of `blocked` found or tried again in this very walk
+        self.origin = (640, 480)  # canvas pixel of tile (0,0)'s frame corner
+        self.canvas = np.zeros((1160, 1600, 3), np.uint8)
+        self.seen = np.zeros((1160, 1600), bool)
+        self._patterns: np.ndarray | None = None
+        # Small squares that no longer look as drawn: how they look now, and the tiles we saw that from
+        self._doubts: dict[tuple[int, int], tuple[np.ndarray, set[Pos]]] = {}
+
+    @property
+    def label(self) -> str:
+        return f"#{self.id}" + (f"「{self.name}」" if self.name else "")
+
+    # --- picture ----------------------------------------------------------
+    def _corner(self, p: Pos) -> tuple[int, int]:
+        dx, dy = to_px(p)
+        return self.origin[0] + dx, self.origin[1] + dy
+
+    def _fit(self, p: Pos) -> None:
+        x, y = self._corner(p)
+        ch, cw = self.seen.shape
+        l, t = max(0, 320 - x), max(0, 200 - y)
+        r, b = max(0, x + W + 320 - cw), max(0, y + H + 200 - ch)
+        if l or t or r or b:
+            l, t, r, b = ((v + 799) // 800 * 800 if v else 0 for v in (l, t, r, b))
+            self.canvas = np.pad(self.canvas, ((t, b), (l, r), (0, 0)))
+            self.seen = np.pad(self.seen, ((t, b), (l, r)))
+            self.origin = (self.origin[0] + l, self.origin[1] + t)
+
+    def trim(self) -> None:
+        """Give back the memory of the empty margins, three quarters of all; _fit adds new ones when needed."""
+        ys, xs = np.nonzero(self.seen.any(1))[0], np.nonzero(self.seen.any(0))[0]
+        if len(ys) and (ys[-1] - ys[0] + 1) * (xs[-1] - xs[0] + 1) < 0.8 * self.seen.size:
+            part = np.s_[ys[0] : ys[-1] + 1, xs[0] : xs[-1] + 1]
+            self.canvas, self.seen = self.canvas[part].copy(), self.seen[part].copy()
+            self.origin = (self.origin[0] - int(xs[0]), self.origin[1] - int(ys[0]))
+
+    def paint(self, frame: np.ndarray, p: Pos, q: float = 1.0) -> None:
+        """Add the frame to the map. `q`: how well it matches what the map already holds. If not nearly perfect
+        (a picture dissolving into a battle), only parts never seen before are added. A rippling picture is put
+        straight first: painted as it is, it would leave a map so torn that nobody finds the place again."""
+        self._fit(p)
+        x, y = self._corner(p)
+        canvas, seen = self.canvas[y : y + H, x : x + W], self.seen[y : y + H, x : x + W]
+        # Behind the hero the background is unknown: show the sprite until we see that spot properly.
+        use = _mask | ~seen
+        both = _mask & seen
+        if both.any() and frame[both].mean() < 0.95 * canvas[both].mean():
+            return  # still fading in: a map painted darker would not be recognised later
+        if q < 0.9:
+            use = ~seen
+        show = _mask
+        if (slides := self._slides(frame, x, y)) is not None:
+            col = np.arange(W) - slides[:, None]
+            inside = (col >= 0) & (col < W)
+            frame = np.take_along_axis(frame, np.clip(col, 0, W - 1)[..., None], 1)
+            use, show = ~seen & inside, _mask & inside
+        if q >= KNOWN_AREA and (q < 0.9 or slides is not None):  # with less we may stand somewhere else
+            use |= self._outdated(frame, show & seen, p, canvas)
+        canvas[use] = frame[use]
+        seen |= show
+        self._patterns = None
+
+    def _outdated(self, frame: np.ndarray, known: np.ndarray, p: Pos, canvas: np.ndarray) -> np.ndarray:
+        """Where only unseen parts are added, a monster or friend once painted would stay for good, and the place be harder
+        to recognise every time. So a small square that looks different from the map, but the same from LOOKS tiles, is
+        drawn anew. Whoever follows us is somewhere else at every step. Returns the pixels to paint."""
+        off = known & (np.abs(canvas.astype(np.int16) - frame).max(2) > 14)
+        share, full = (m.reshape(H // CELL, CELL, W // CELL, CELL).mean((1, 3)) for m in (off, known))
+        dx, dy = to_px(p)  # multiples of CELL: the squares of all frames coincide
+        strange, new = (full == 1) & (share > STRANGE), np.zeros((H, W), bool)
+        for i, j in list(self._doubts):
+            y, x = i - dy // CELL, j - dx // CELL
+            if 0 <= y < H // CELL and 0 <= x < W // CELL and full[y, x] == 1 and not strange[y, x]:
+                del self._doubts[i, j]
+        for y, x in np.argwhere(strange).tolist():
+            at, part = (y + dy // CELL, x + dx // CELL), np.s_[y * CELL : (y + 1) * CELL, x * CELL : (x + 1) * CELL]
+            look, tiles = self._doubts.get(at, (None, set()))
+            if look is None or (np.abs(look.astype(np.int16) - frame[part]).max(2) > 14).mean() > 0.2:  # a friend in white is alike all over
+                look, tiles = frame[part].copy(), set()
+            tiles.add(p)
+            self._doubts[at] = look, tiles
+            if len(tiles) >= LOOKS:
+                new[part] = True
+                del self._doubts[at]
+        return new
+
+    def patterns(self) -> np.ndarray:
+        """What this map is made of: for each number that _patterns can give, whether it occurs here. A step moves the
+        picture by a multiple of eight rows, so every fourth row does, as long as they are the same as in the frame."""
+        if self._patterns is None:
+            rows = np.s_[self.origin[1] % 4 :: 4]
+            has = np.zeros(1 << PATTERN_BITS, bool)
+            has[_patterns(self.canvas[rows], self.seen[rows])] = True
+            self._patterns = has
+        return self._patterns
+
+    def _slides(self, frame: np.ndarray, x: int, y: int) -> np.ndarray | None:
+        """How far each row of a rippling frame has to slide to lie on the map. None: the picture does not ripple."""
+        def equal(d: int, step: int) -> tuple[np.ndarray, np.ndarray]:
+            cut = np.s_[y : y + H : step, x + d : x + d + W : step]
+            a, b = self.canvas[cut].astype(np.int16), frame[::step, ::step].astype(np.int16)
+            ok = self.seen[cut] & _mask[::step, ::step] & (np.maximum(a, b).max(2) > DARK)
+            return ok.sum(1), ((np.abs(a - b).max(2) <= 14) & ok).sum(1)
+
+        n, same = equal(0, 4)
+        if n.sum() < 350 or (plain := same.sum() / n.sum()) >= 0.9:
+            return None
+        rows = [equal(d, 1) for d in range(-RIPPLE, RIPPLE + 1)]
+        n, same = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
+        slid = _best_slide(n, same)
+        if slid < KNOWN_AREA or 1 - slid > 0.7 * (1 - plain):  # something else than a ripple
+            return None
+        fit = np.where(n >= 20, same / np.maximum(n, 1), 0.0) - 0.001 * abs(np.arange(len(n)) - RIPPLE)[:, None]
+        return _go_on(fit.argmax(0) - RIPPLE, fit.max(0) > 0.5)
+
+    def snapshot(self, p: Pos, size: tuple[int, int]) -> tuple[np.ndarray, dict]:
+        """The map around tile p, unseen parts black, and what lies in it as pixel positions in that picture."""
+        w, h = size
+        cx, cy = self._corner(p)
+        x0, y0 = cx + FEET[0] - w // 2, cy + FEET[1] - h // 2
+        ch, cw = self.seen.shape
+        out = np.zeros((h, w, 3), np.uint8)
+        l, t, r, b = max(0, x0), max(0, y0), min(cw, x0 + w), min(ch, y0 + h)
+        if r > l and b > t:
+            out[t - y0 : b - y0, l - x0 : r - x0] = self.canvas[t:b, l:r] * self.seen[t:b, l:r, None]
+
+        def xy(q: Pos) -> tuple[int, int]:
+            dx, dy = to_px((q[0] - p[0], q[1] - p[1]))
+            return w // 2 + dx, h // 2 + dy
+
+        def near(ps) -> list[tuple[int, int]]:
+            return [c for q in tuple(ps) if 0 <= (c := xy(q))[0] < w and 0 <= c[1] < h]
+
+        return out, {
+            "walked": near(self.visited),
+            "blocked": near(self.blocked),
+            "marks": [[xy(q), n] for n, q in tuple(self.marks.items())],
+            "exits": [[xy(q), i] for q, (_, i, _) in tuple(self.exits.items())],
+        }
+
+    def match(self, frame: np.ndarray, p: Pos) -> float:
+        """0..1: how well the frame fits the stitched picture if the hero stood on p."""
+        x, y = self._corner(p)
+        ch, cw = self.seen.shape
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(cw, x + W), min(ch, y + H)
+        if x1 - x0 < 60 or y1 - y0 < 50:
+            return 0.0
+        c, s = np.s_[y0:y1:4, x0:x1:4], np.s_[y0 - y : y1 - y : 4, x0 - x : x1 - x : 4]
+        a, b = self.canvas[c].astype(np.int16), frame[s].astype(np.int16)
+        ok = self.seen[c] & _mask[s] & (np.maximum(a, b).max(2) > DARK)  # shared darkness says nothing
+        if ok.sum() < 350:
+            return 0.0
+        q = float((np.abs(a - b).max(2) <= 14)[ok].mean())
+        # Under water, in a pool of blood or in a drugged head every row of the picture sways by itself. Letting each row
+        # slide a little brings the right place from 0.5–0.7 to over 0.9, and no wrong place beyond 0.7.
+        if not 0.25 <= q < 0.95:
+            return q
+        slid = self._rippling(b, _mask[s], (x0, y0, x1, y1))
+        return slid if slid > (q if q >= 0.5 else SWAYING) else q
+
+    def _rippling(self, b: np.ndarray, mask: np.ndarray, box: tuple[int, int, int, int]) -> float:
+        x0, y0, x1, y1 = box
+        canvas, seen = (np.pad(m[y0:y1:4], ((0, 0), (RIPPLE, RIPPLE), *((0, 0),) * (m.ndim - 2))) for m in (self.canvas, self.seen))
+        n, same = [], []
+        for d in range(2 * RIPPLE + 1):
+            cut = np.s_[:, x0 + d : x1 + d : 4]
+            a = canvas[cut].astype(np.int16)
+            ok = seen[cut] & mask & (np.maximum(a, b).max(2) > DARK)
+            n.append(ok.sum(1))
+            same.append(((np.abs(a - b).max(2) <= 14) & ok).sum(1))
+        return _best_slide(np.array(n), np.array(same))
+
+    def walked(self, p: Pos, d: Pos, n: int) -> None:
+        """n steps from p in direction d went well: no railing there."""
+        for i in range(n):
+            a, b = add(p, d, i), add(p, d, i + 1)
+            self.walls -= {(a, b), (b, a)}
+
+    def refused(self, p: Pos, d: Pos) -> None:
+        """A step from p in direction d did not go. Ground we have walked on before is only taken by someone for the
+        moment, or belongs to another floor drawn right beside this one."""
+        q = add(p, d)
+        if q not in self.visited:
+            self.blocked.add(q)
+            self.bumped.add(q)
+            return
+        self.busy.add(q)
+        self.walls |= {(p, q), (q, p)}
+        for side in ((d[1], d[0]), (-d[1], -d[0])):
+            if (add(p, side, -1), add(q, side, -1)) in self.walls:  # two in a row: no person but a railing, and it goes on
+                a, b = add(p, side), add(q, side)
+                while a in self.visited and b in self.visited:
+                    self.walls |= {(a, b), (b, a)}
+                    a, b = add(a, side), add(b, side)
+
+    def _shortlist(self, frame: np.ndarray, candidates: list[Pos], keep: int = 12) -> list[Pos]:
+        """Compare a few dozen scattered pixels for all candidates at once and keep the most promising."""
+        c = np.array(candidates)
+        n, same = self._probe(frame, c, _PROBES[:30])  # most places are nothing like it, which a few pixels show
+        c = c[(n < 6) | (same > 0.25 * n)]
+        n, same = self._probe(frame, c, _PROBES)
+        score = np.where(n >= 12, same / np.maximum(n, 1), 0.0)
+        return [(int(c[i, 0]), int(c[i, 1])) for i in np.argsort(-score, kind="stable")[:keep] if score[i] > 0.35]
+
+    def _probe(self, frame: np.ndarray, c: np.ndarray, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For every candidate tile: how many of these pixels are known there, and how many of them look the same."""
+        x = self.origin[0] + 16 * (c[:, 0] + c[:, 1])[:, None] + at[:, 1]
+        y = self.origin[1] + 8 * (c[:, 1] - c[:, 0])[:, None] + at[:, 0]
+        h, w = self.seen.shape
+        inside = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+        x, y = np.where(inside, x, 0), np.where(inside, y, 0)
+        a, b = self.canvas[y, x].astype(np.int16), frame[at[:, 0], at[:, 1]].astype(np.int16)
+        ok = inside & self.seen[y, x] & (np.maximum(a, b).max(2) > DARK)
+        return ok.sum(1), ((np.abs(a - b).max(2) <= 14) & ok).sum(1)
+
+    def locate(self, frame: np.ndarray, candidates) -> tuple[float, Pos | None]:
+        best: tuple[float, Pos | None] = (0.0, None)
+        candidates = list(candidates)
+        if len(candidates) > 24:
+            candidates = self._shortlist(frame, candidates)
+        for p in candidates:
+            q = self.match(frame, p)
+            if q > best[0]:
+                best = (q, p)
+        return best
+
+    def _dark(self, p: Pos) -> bool:
+        """Black void in the picture: outside the map."""
+        x, y = self._corner(p)
+        x, y = x + FEET[0], y + FEET[1]
+        if not (2 <= y < self.seen.shape[0] - 2 and 4 <= x < self.seen.shape[1] - 4):
+            return False
+        return bool(self.seen[y, x] and self.canvas[y - 2 : y + 3, x - 4 : x + 5].max() < 16)
+
+    def _ground(self, p: Pos) -> np.ndarray | None:
+        """What a tile's floor looks like: mean and spread of its colours."""
+        x, y = self._corner(p)
+        x, y = x + FEET[0], y + FEET[1]
+        if not (4 <= y < self.seen.shape[0] - 5 and 8 <= x < self.seen.shape[1] - 9):
+            return None
+        m = _DIAMOND & self.seen[y - 4 : y + 5, x - 8 : x + 9]
+        if m.sum() < 20:
+            return None
+        px = self.canvas[y - 4 : y + 5, x - 8 : x + 9][m].astype(np.float32)
+        return np.concatenate([px.mean(0), px.std(0)])
+
+    def _step_costs(self):
+        """Cost of stepping on a tile never walked: 1.5 if floor that looks like it was always
+        walkable, up to 6.5 if we always bumped into it. Only a preference, so a wrong guess does no harm."""
+        alike = self._alike_ground(ALIKE)
+        known: dict[Pos, float] = {}
+
+        def cost(p: Pos) -> float:
+            if p not in known:
+                g = self._ground(p)
+                yes, no = alike(g) if g is not None else (0, 0)
+                known[p] = 1.5 + 5.0 * no / (yes + no) if yes + no else 2.5
+            return known[p]
+
+        return cost
+
+    def _alike_ground(self, limit: float):
+        """A function that tells how many walked tiles, and how many we bumped into, look like some ground."""
+        samples = [np.array([g for p in tuple(ps) if (g := self._ground(p)) is not None]) for ps in (self.visited, self.blocked)]
+        return lambda g: tuple(int((np.linalg.norm(s - g, axis=1) < limit).sum()) if len(s) else 0 for s in samples)
+
+    def untried(self) -> tuple[dict[Pos, bool], dict[Pos, bool]]:
+        """Where one could still go from the walked ground, judged by the picture alone: ground never stepped on that looks
+        like it and hangs together with it, leaving out what lies right beside it, and the tiles where such ground (or
+        walked ground) meets what was never on screen. True: looks walkable. False: hard to tell, or only to be reached
+        across a tile that is. Such tiles are crossed one at a time: with three in a row whole woods and the void around
+        a tomb were shown, and of 121 places where we later walked off older maps it marked 78 instead of 75."""
+        alike = self._alike_ground(SAME_FLOOR)
+        looks: dict[Pos, bool | None] = {}  # None: does not look like ground to walk on
+
+        def look(p: Pos) -> bool | None:
+            if p not in looks:
+                yes, no = (0, 0) if self._dark(p) else alike(self._ground(p))
+                usual = yes >= max(3, USUAL * len(self.visited)) and no <= 0.1 * (yes + no)
+                looks[p] = True if usual else False if yes >= 3 and yes >= no else None
+            return looks[p]
+
+        ground: dict[Pos, bool] = {}
+        ends: dict[Pos, bool] = {}
+        done: set[Pos] = set()
+        heap = [(False, 0, p, False) for p in self.visited]  # unsure?, steps from walked ground, tile, itself doubtful?
+        while heap:  # first as far as sure ground goes, then on across the rest
+            unsure, n, p, doubtful = heapq.heappop(heap)
+            if p in done:
+                continue
+            done.add(p)
+            if n > BESIDE:
+                ground[p] = not unsure
+            for d in DIRS.values():
+                q = add(p, d)
+                if q in done or q in self.blocked:
+                    continue
+                if self._ground(q) is None:
+                    ends[p] = not unsure
+                elif look(q):
+                    heapq.heappush(heap, (unsure, n + 1, q, False))
+                elif look(q) is False and not doubtful:
+                    heapq.heappush(heap, (True, n + 1, q, True))
+        return ground, ends
+
+    # --- routes -----------------------------------------------------------
+    def _ways_out(self) -> set[Pos]:
+        """Tiles that take us off the map as soon as we step on them. An exit is kept with the last tile seen before the
+        picture changed: of 289 such tiles 274 were never once walked across. Where we arrived is only a guess."""
+        return set(self.exits) - self.guesses
+
+    def path(self, start: Pos, goal: Pos, walked_only: bool = False, again: bool = False, retry: float = RETRY) -> list[str] | None:
+        """Cheapest route; tiles never stepped on cost more, tiles known to be blocked are avoided. `again`: only those
+        bumped into in this walk are; the older ones may have been somebody who has left since, or an open menu.
+        `retry`: what such an old one costs on top."""
+        shut = self.bumped if again else self.blocked
+        if walked_only:  # else they only cost much, below: a few can be walked across after all
+            shut = shut | self._ways_out() - {start, goal}
+        if goal in shut or goal in self.busy or (walked_only and goal not in self.visited):
+            return None
+        unwalked = self._step_costs()
+        doors: dict[Pos, float] = {}  # stepping here would leave the map, or may do so
+        for p, (k, _, _) in self.exits.items():
+            t, side = add(p, DIRS[k]), DIRS["right" if k in ("up", "down") else "up"]
+            for q in (add(t, side), add(t, side, -1), add(t, DIRS[k])):
+                doors[q] = max(doors.get(q, 0.0), 20.0)
+            doors[t] = 60.0
+        doors |= dict.fromkeys(self._ways_out(), 60.0)
+        for q in (start, goal):
+            doors.pop(q, None)
+        # Unknown ground has no end, so the search needs one. A known way may wind as much as it likes.
+        limit = float("inf") if walked_only else 60 + 3 * (abs(goal[0] - start[0]) + abs(goal[1] - start[1]))
+        heap = [(0.0, 0.0, start, "")]
+        cost, prev = {(start, ""): 0.0}, {}
+        while heap:
+            _, g, p, last = heapq.heappop(heap)
+            if g > cost.get((p, last), 1e9):
+                continue
+            if p == goal:
+                out, key = [], (p, last)
+                while key in prev:
+                    out.append(key[1])
+                    key = prev[key]
+                return out[::-1]
+            for k, d in DIRS.items():
+                q = add(p, d)
+                if q in shut or q in self.busy or (walked_only and q not in self.visited):
+                    continue
+                step = 1.0 if q in self.visited else (9.0 if self._dark(q) else unwalked(q))
+                if q in self.blocked:
+                    step += retry
+                if (p, q) in self.walls:
+                    step += WALL
+                ng = g + step + (0.3 if last and k != last else 0.0) + doors.get(q, 0.0)  # fewer turns, no exits
+                if ng < cost.get((q, k), 1e9) and ng <= limit * 2:
+                    cost[(q, k)] = ng
+                    prev[(q, k)] = (p, last)
+                    h = abs(goal[0] - q[0]) + abs(goal[1] - q[1])
+                    heapq.heappush(heap, (ng + h, ng, q, k))
+        return None
+
+    def _reach(self, start: Pos) -> list[Pos]:
+        """All tiles that walked ground leads to, the nearest first."""
+        found, queue, out = {start}, [start], self._ways_out()
+        for p in queue:
+            for d in DIRS.values():
+                q = add(p, d)
+                if q in self.visited and q not in found and q not in self.busy and q not in out and (p, q) not in self.walls:
+                    found.add(q)
+                    queue.append(q)
+        return queue
+
+    def nearest_known(self, start: Pos, goal: Pos) -> Pos:
+        """Of all tiles that walked ground leads to, the one closest to the goal."""
+        return min(self._reach(start), key=lambda p: dist(p, goal))  # the first of several: the shortest way
+
+    def shut_doors(self, start: Pos, goal: Pos) -> list[tuple[Pos, str]]:
+        """Where a single blocked tile parts the walked ground here from the walked ground around the goal: (tile before it,
+        direction), the shortest way first. It may have been a door, and open by now."""
+        if goal not in self.visited:
+            return []
+        there = set(self._reach(goal))
+        found = [(p, k) for p in self._reach(start) for k, d in DIRS.items() if add(p, d) in self.blocked and add(p, d, 2) in there]
+        return sorted(found, key=lambda x: dist(start, x[0]) + dist(x[0], goal))
+
+    # --- persistence --------------------------------------------------------
+    def save(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        rgba = np.dstack([self.canvas, self.seen.astype(np.uint8) * 255])
+        png, js = folder / f"{self.id:03d}.png", folder / f"{self.id:03d}.json"
+        # Write beside the old file and swap, so stopping halfway cannot ruin a map.
+        Image.fromarray(rgba, "RGBA").save(png.with_suffix(".tmp"), format="PNG", compress_level=1)
+        os.replace(png.with_suffix(".tmp"), png)
+        data = {
+            "id": self.id,
+            "name": self.name,
+            "origin": self.origin,
+            "visited": sorted(self.visited),
+            "blocked": sorted(self.blocked),
+            "marks": self.marks,
+            "exits": [[p, k, a, q] for p, (k, a, q) in self.exits.items()],
+            "several": self.several,
+            "guesses": sorted(self.guesses),
+            "walls": sorted(self.walls),
+        }
+        js.with_suffix(".tmp").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(js.with_suffix(".tmp"), js)
+
+    @classmethod
+    def load(cls, path: Path) -> Area:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        a = cls(d["id"], d["name"], {tuple(p) for p in d["visited"]}, {tuple(p) for p in d["blocked"]})
+        a.marks = {k: tuple(v) for k, v in d["marks"].items()}
+        a.exits = {tuple(p): (k, i, tuple(q)) for p, k, i, q in d["exits"]}
+        a.several = d.get("several", False)
+        a.guesses = {tuple(p) for p in d.get("guesses", [])}
+        a.walls = {(tuple(p), tuple(q)) for p, q in d.get("walls", [])}
+        # Older maps hold some doors twice: right, and from one step further with the way back as direction. The right one
+        # has walked ground behind it, the other one ground nobody has reached. If that does not tell, both stay.
+        for p, (k, i, q) in list(a.exits.items()):
+            t = add(p, DIRS[k])
+            j, to, arrive = a.exits.get(t, ("", 0, q))
+            if j and add(t, DIRS[j]) == p and to == i and dist(arrive, q) <= 4 and add(p, DIRS[k], -1) in a.visited and add(t, DIRS[k]) not in a.visited:
+                del a.exits[t]
+        rgba = np.asarray(Image.open(path.with_suffix(".png")).convert("RGBA"))
+        a.canvas, a.seen, a.origin = rgba[..., :3].copy(), rgba[..., 3] > 0, tuple(d["origin"])
+        a.trim()
+        return a
+
+
+class World:
+    def __init__(self, folder: Path | None = None):
+        self.folder = folder
+        self.areas: dict[int, Area] = {}
+        self.area: Area | None = None  # None = not on a map we know (menu, battle, new place…)
+        self.pos: Pos = (0, 0)
+        self.last: tuple[int, Pos] | None = None  # last place we knew
+        self.map_tile_at = None  # set by map_picture when it draws the big map
+        self.news = ""  # something about the maps that the player should know
+        self.shut: set[tuple[int, Pos]] = set()  # exits that did not open when we last tried (area, tile)
+        self.astray: set[tuple[int, Pos]] = set()  # exits whose door led somewhere else when we last went through it
+        self._compared: dict[int, set[Pos]] = {}  # where we looked for the same place in other areas
+        self._twins: dict[tuple[int, int, Pos], int] = {}  # (area, other area, offset) → times seen
+        self.joined: dict[int, tuple[int, Pos]] = {}  # area that is gone → where its tiles are now, until Game has read it
+        if folder and folder.exists():
+            for p in sorted(folder.glob("*.json")):
+                if p.stem.isdigit():
+                    a = Area.load(p)
+                    self.areas[a.id] = a
+            here = folder / "here.json"
+            if here.exists():
+                i, p = json.loads(here.read_text())
+                self.last = (i, tuple(p)) if i in self.areas else None
+
+    def save(self, *others: Area) -> None:
+        """Save the area we are in, and any others that changed."""
+        if self.folder and self.area:
+            for a in {a.id: a for a in (self.area, *others)}.values():
+                a.save(self.folder)
+            (self.folder / "here.json").write_text(json.dumps([self.area.id, self.pos]))
+
+    # --- where am I -------------------------------------------------------
+    def stand(self, area: Area, p: Pos, frame: np.ndarray, q: float = 1.0, paint: bool = True) -> None:
+        if self.last and self.last[0] != area.id and self.last[0] in self.areas:
+            self.areas[self.last[0]].trim()
+        self.area, self.pos, self.last = area, p, (area.id, p)
+        area.visited.add(p)
+        area.blocked.discard(p)
+        area.bumped.discard(p)
+        if paint:
+            area.paint(frame, p, q)
+
+    def lost(self) -> None:
+        self.area = None
+
+    def _likely(self, frame: np.ndarray, areas: list[Area]) -> list[Area]:
+        """The maps that could show this frame: those that hold most of its small patterns. Most places are built from
+        other pieces, and comparing the frame with every step of every map takes seconds once there are hundreds."""
+        if len(areas) <= LIKELY:
+            return areas
+        here = _patterns(frame[::4], _mask[::4])
+        return sorted(areas, key=lambda a: -int(a.patterns()[here].sum()))[:LIKELY]
+
+    def recognise(self, frame: np.ndarray, near: bool = False) -> bool:
+        """Is this a place we have been to? Where we just were, or where the exit there leads, needs less proof than
+        anywhere else: caves are built from the same few pieces, and a wrong guess spoils two maps. The rest of the same
+        map is no better: a cave next door fitted it by 0.93, 10 steps from the exit. `near`: do not look anywhere else."""
+        likely: dict[int, set[Pos]] = {}
+        if self.last and self.last[0] in self.areas:
+            i, p = self.last
+            likely[i] = {p}
+            for at, (_, to, arrive) in self.areas[i].exits.items():
+                if abs(at[0] - p[0]) + abs(at[1] - p[1]) <= 3 and to in self.areas:
+                    likely.setdefault(to, set()).add(arrive)
+        found = [(*self.areas[i].locate(frame, _around(ps, 4)), i) for i, ps in likely.items()]
+        q, p, i = max(found, key=lambda x: x[0], default=(0.0, None, 0))
+        here = p is not None and self.last and i == self.last[0] and p in _around({self.last[1]}, 1)
+        if q < (NOT_MOVED if here else KNOWN_AREA):
+            if near:
+                return False
+            anywhere = self._likely(frame, [a for a in self.areas.values() if a.visited])
+            q, p, i = max(((*a.locate(frame, _around(a.visited, 9)), a.id) for a in anywhere), key=lambda x: x[0], default=(0.0, None, 0))
+            if q < SURELY_KNOWN:
+                return False
+        assert p is not None
+        self.stand(self.areas[i], p, frame, q)
+        return True
+
+    def new_area(self, frame: np.ndarray) -> Area:
+        a = Area(max(self.areas, default=0) + 1)
+        self.areas[a.id] = a
+        self.stand(a, (0, 0), frame)
+        return a
+
+    # --- one place, two maps --------------------------------------------------
+    def rejoin(self, frame: np.ndarray) -> None:
+        """Entering a known place from an unknown side starts a second map of it. Once the two overlap, join them."""
+        a = self.area
+        assert a
+        done = self._compared.setdefault(a.id, set())
+        if any(abs(self.pos[0] - p[0]) + abs(self.pos[1] - p[1]) < 5 for p in done):
+            return
+        done.add(self.pos)
+        for b in self._likely(frame, [b for b in self.areas.values() if b is not a]):
+            q, p = b.locate(frame, _around(b.visited, 9))
+            # A monster drawn on one of the maps left only 0.86. Many places that merely look alike fit that well, but _alike
+            # turned down every one of them.
+            if p is None or q < KNOWN_AREA:
+                continue
+            old, new, off = (b, a, add(p, self.pos, -1)) if b.id < a.id else (a, b, add(self.pos, p, -1))
+            key = (new.id, old.id, off)
+            self._twins[key] = self._twins.get(key, 0) + 1
+            if self._twins[key] >= 2 and self._alike(new, old, off):
+                self.merge(new, old, off)
+                return
+
+    @staticmethod
+    def _overlap(new: Area, old: Area, off: Pos):
+        """Pixels of `new` and where they fall on `old`, if tile p of new is tile p + off of old."""
+        for p in tuple(new.visited):
+            old._fit(add(p, off))
+        dx, dy = to_px(off)
+        ys, xs = np.nonzero(new.seen)
+        y, x = ys + old.origin[1] - new.origin[1] + dy, xs + old.origin[0] - new.origin[0] + dx
+        ok = (y >= 0) & (x >= 0) & (y < old.seen.shape[0]) & (x < old.seen.shape[1])
+        return ys[ok], xs[ok], y[ok], x[ok]
+
+    def _alike(self, new: Area, old: Area, off: Pos) -> bool:
+        ys, xs, y, x = self._overlap(new, old, off)
+        a, b = new.canvas[ys, xs].astype(np.int16), old.canvas[y, x].astype(np.int16)
+        lit = old.seen[y, x] & (np.maximum(a, b).max(1) > DARK)
+        if lit.sum() <= 25_000:
+            return False
+        q = (np.abs(a - b).max(1) <= 14)[lit].mean()
+        if not 0.25 <= q <= 0.8:
+            return bool(q > 0.8)
+        # A rippling place: the maps were painted at different moments, so every short piece of a row slides by itself.
+        piece = np.unique(ys * 4096 + xs // 64, return_inverse=True)[1]
+        n, same = [], []
+        for d in range(-RIPPLE, RIPPLE + 1):
+            at = np.clip(x + d, 0, old.seen.shape[1] - 1)
+            b = old.canvas[y, at].astype(np.int16)
+            ok = old.seen[y, at] & (np.maximum(a, b).max(1) > DARK)
+            n.append(np.bincount(piece, ok))
+            same.append(np.bincount(piece, ok & (np.abs(a - b).max(1) <= 14)))
+        slid = _best_slide(np.array(n), np.array(same))
+        return bool(slid > 0.75 and 1 - slid < 0.7 * (1 - q))  # caves that only look alike gain next to nothing
+
+    def merge(self, new: Area, old: Area, off: Pos) -> None:
+        """Move everything known about `new` into `old`; tile p of new is tile p + off of old."""
+        ys, xs, y, x = self._overlap(new, old, off)
+        unseen = ~old.seen[y, x]  # what the old map shows stays: the new one may have been drawn from a rippling picture
+        old.canvas[y[unseen], x[unseen]], old.seen[y, x] = new.canvas[ys[unseen], xs[unseen]], True
+        old._patterns = None
+        old.visited |= {add(p, off) for p in new.visited}
+        old.blocked = (old.blocked | {add(p, off) for p in new.blocked}) - old.visited
+        old.marks.update({n: add(p, off) for n, p in new.marks.items()})
+        old.exits.update({add(p, off): e for p, e in new.exits.items()})
+        old.several |= new.several
+        old.guesses |= {add(p, off) for p in new.guesses}
+        old.walls |= {(add(p, off), add(q, off)) for p, q in new.walls}
+        if not old.name:
+            old.name = new.name
+        elif new.name and old.name not in new.name:  # notes and travel_to may still use it
+            old.marks.setdefault(new.name, add((0, 0), off))
+        del self.areas[new.id]
+        changed = [old]
+        for a in self.areas.values():
+            for p, (k, i, q) in list(a.exits.items()):
+                if i == new.id:
+                    a.exits[p] = (k, old.id, add(q, off))
+                    a.several = False  # the two places its door led to may have been these two
+                    changed.append(a)
+        same = [(p, q) for p, (_, i, q) in old.exits.items() if i == old.id]
+        for p, q in [(p, q) for p, q in same if dist(p, q) <= 3 or len(old.path(p, q, walked_only=True) or ()) == dist(p, q)]:
+            old.guesses.discard(p)
+            del old.exits[p]  # no exit at all, plain ground leads there: we had only failed to recognise where we stood
+        if self.area is new:
+            self.area, self.pos = old, add(self.pos, off)
+        if self.last and self.last[0] == new.id:
+            self.last = (old.id, add(self.last[1], off))
+        self.joined[new.id] = (old.id, off)
+        self._twins = {k: n for k, n in self._twins.items() if new.id not in k[:2]}
+        self.shut.clear()
+        self.astray.clear()
+        self.map_tile_at = None  # the big map the player last looked at may be the one that is gone
+        self.news = f"程序发现{new.label}和{old.label}是同一个地方，两张图已合并成{old.label}，格子坐标和标记都换算好了。"
+        self.save(*changed)
+        if self.folder:
+            for ext in ("json", "png"):
+                (self.folder / f"{new.id:03d}.{ext}").unlink(missing_ok=True)
+
+    # --- longer routes ------------------------------------------------------
+    def connect(self, i: int, p: Pos, k: str, to: int, q: Pos) -> None:
+        """Walking off area i at tile p in direction k leads to tile q of area `to`."""
+        a = self.areas[i]
+        for at, (key, j, arrive) in a.exits.items():
+            if key == k and dist(at, p) <= 3 and (j != to or dist(arrive, q) > 12):
+                a.several = True
+        a.exits[p] = (k, to, q)
+        a.guesses.discard(p)
+
+    def went(self, i: int, p: Pos) -> None:
+        """We have just walked out of area i at tile p. The same door may be known from a tile before or after p as well,
+        and have led to another place then (the same house ten years ago). That exit stays, for the door may change back,
+        but as long as this one is the truth travel must not count on it."""
+        a = self.areas[i]
+        k, to, _ = a.exits[p]
+        self.shut.discard((i, p))
+        self.astray.discard((i, p))
+        for n in (-3, -2, -1, 1, 2, 3):  # travel walks 4 steps from the tile of an exit at most
+            at = add(p, DIRS[k], n)
+            if at in a.exits and a.exits[at][0] == k:
+                (self.astray.discard if a.exits[at][1] == to else self.astray.add)((i, at))
+
+    def find_place(self, name: str) -> tuple[Area, Pos | None] | None:
+        """A mark by name, or an area by name or #id."""
+        key = name.strip().strip("「」")
+        order = sorted(self.areas.values(), key=lambda a: a is not self.area)
+        for a in order:
+            if key in a.marks:
+                return a, a.marks[key]
+        for a in order:
+            if key and key in (a.name, f"#{a.id}", str(a.id), a.label):
+                return a, None
+        return None
+
+    def route(self, goal: int, tile: Pos | None = None) -> list[Pos] | None:
+        """Exit tiles to take, first one first, to get to an area or to a tile in it. Follows ground walked before,
+        so stairs and ferries within one area count as exits too. [] = just walk there."""
+        # Ground we have walked beats guessing, even through an exit that did not open the last time.
+        wrong = {(i, p) for i, p in self.shut if i in self.areas and p in self.areas[i].guesses}
+        shut, wrong = self.shut | self.astray, wrong | self.astray
+        for find, shut in ((self._route, shut), (self._route, wrong), (self._area_route, shut), (self._area_route, self.astray), (self._area_route, set())):
+            if (way := find(goal, tile, shut)) is not None:
+                return way
+        return None
+
+    def _route(self, goal: int, tile: Pos | None, shut: set) -> list[Pos] | None:
+        assert self.area
+        target = self.areas[goal]
+        if tile is not None and tile not in target.visited:
+            tile = min(target.visited, key=lambda p: abs(p[0] - tile[0]) + abs(p[1] - tile[1]))
+        start = (self.area.id, self.pos)
+        cost, prev, heap = {start: 0}, {}, [(0, start)]
+        while heap:
+            g, at = heapq.heappop(heap)
+            if g > cost[at]:
+                continue
+            i, p = at
+            if i == goal and tile in (None, p):
+                out = []
+                while at in prev:
+                    at, took_exit = prev[at]
+                    if took_exit:
+                        out.append(at[1])
+                return out[::-1]
+            a = self.areas[i]
+            steps = [((i, q), 1 + WALL * ((p, q) in a.walls), False) for d in DIRS.values() if (q := add(p, d)) in a.visited]
+            if p in a.exits and a.exits[p][1] in self.areas and at not in shut:
+                # Towers that look the same inside share a map: going in at one and out at another is no short cut.
+                steps.append((a.exits[p][1:], 500 if a.several else 5, True))
+            for to, c, took_exit in steps:
+                if g + c < cost.get(to, 1 << 30):
+                    cost[to], prev[to] = g + c, (at, took_exit)
+                    heapq.heappush(heap, (g + c, to))
+        return None
+
+    def _area_route(self, goal: int, _tile: Pos | None, shut: set) -> list[Pos] | None:
+        """The same when the walked ground has gaps: only which area leads to which."""
+        assert self.area
+        queue, prev = [self.area.id], {self.area.id: None}
+        for i in queue:
+            if i == goal:
+                out = []
+                while prev[i] is not None:
+                    i, tile = prev[i]
+                    out.append(tile)
+                return out[::-1]
+            for tile, (_, j, _) in self.areas[i].exits.items():
+                if j not in prev and j in self.areas and (i, tile) not in shut:
+                    prev[j] = (i, tile)
+                    queue.append(j)
+        return None
+
+    # --- text and pictures ----------------------------------------------------
+    def _leads_to(self, i: int, q: Pos) -> str:
+        """Where an exit leads. Within this area its name says nothing (four holes in two trees all read the same):
+        give the tile we come out on."""
+        return f"本区域 {q}" if self.area and i == self.area.id else self.areas[i].label
+
+    def describe(self) -> str:
+        a = self.area
+        if not a:
+            return "位置：不在认识的地图上。"
+        lines = [f"区域{a.label}，格子 {self.pos}，这里走过 {len(a.visited)} 格。"]
+        st = []
+        for k, d in DIRS.items():
+            q = add(self.pos, d)
+            st.append(f"{k}={'挡住' if q in a.blocked else '走过' if q in a.visited else '未知'}")
+        lines.append("旁边的格子：" + " ".join(st))
+        if self.news:
+            lines.append(self.news)
+            self.news = ""
+        if a.exits:
+            lines.append("已知出口：" + "；".join(f"{p} {k} → {self._leads_to(i, q)}" for p, (k, i, q) in a.exits.items() if i in self.areas))
+        if a.marks:
+            lines.append("标记：" + "；".join(f"{n} {p}" for n, p in a.marks.items()))
+        return "\n".join(lines)
+
+    def overlay(self, img: Image.Image) -> Image.Image:
+        """On the game picture: walked tiles (green), blocked tiles (red ×), marks and exits."""
+        a = self.area
+        if not a:
+            return img
+        d, f = ImageDraw.Draw(img), font(15)
+
+        def xy(p: Pos):
+            x, y = on_screen((p[0] - self.pos[0], p[1] - self.pos[1]))
+            return (x, y) if 0 <= x < OUT_W and 0 <= y < OUT_H else None
+
+        for p in a.visited:
+            if (c := xy(p)) and p != self.pos:
+                d.ellipse([c[0] - 3, c[1] - 3, c[0] + 3, c[1] + 3], fill=(90, 230, 90))
+        for p in a.blocked:
+            if c := xy(p):
+                d.line([c[0] - 6, c[1] - 4, c[0] + 6, c[1] + 4], fill=(255, 60, 60), width=2)
+                d.line([c[0] - 6, c[1] + 4, c[0] + 6, c[1] - 4], fill=(255, 60, 60), width=2)
+        items = [(p, "→" + self._leads_to(i, q), (120, 220, 255)) for p, (_, i, q) in a.exits.items() if i in self.areas]
+        items += [(p, n, (255, 200, 255)) for n, p in a.marks.items()]
+        _labels(d, f, [(c, text, col) for p, text, col in items if (c := xy(p))], img.size)
+        x, y = on_screen((0, 0))
+        d.polygon([(x - 14, y), (x, y - 8), (x + 14, y), (x, y + 8)], outline=(255, 220, 0))
+        return img
+
+    def map_picture(self, size: tuple[int, int], labels: bool = True) -> Image.Image:
+        """The stitched picture of the whole area seen so far."""
+        a = self.area
+        if not a:
+            return Image.new("RGB", size, (24, 24, 24))
+        ys, xs = np.nonzero(a.seen.any(1))[0], np.nonzero(a.seen.any(0))[0]
+        x0, y0, x1, y1 = xs[0], ys[0], xs[-1] + 1, ys[-1] + 1
+        s = min(size[0] / (x1 - x0), size[1] / ((y1 - y0) * 1.2), 2.0)
+        img = Image.fromarray(a.canvas[y0:y1, x0:x1]).resize((max(1, int((x1 - x0) * s)), max(1, int((y1 - y0) * s * 1.2))))
+        img = img.point(lambda v: int(v * 0.75))
+        d, f = ImageDraw.Draw(img), font(14)
+
+        def xy(p: Pos):
+            cx, cy = a._corner(p)
+            return (cx + FEET[0] - x0) * s, (cy + FEET[1] - y0) * s * 1.2
+
+        r = max(1.0, 2.2 * s)
+        ground, ends = a.untried() if labels else ({}, {})
+        tint = Image.new("L", img.size)
+        for certain, colour in ((False, UNSURE), (True, UNTRIED)):
+            tint.paste(0, (0, 0, *img.size))
+            fill = ImageDraw.Draw(tint)
+            for p in (p for p, sure in ground.items() if sure == certain):
+                x, y = xy(p)
+                fill.polygon([(x - 16 * s, y), (x, y - 9.6 * s), (x + 16 * s, y), (x, y + 9.6 * s)], fill=110)
+            img.paste(colour, mask=tint)
+        for p in a.visited:
+            x, y = xy(p)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(90, 230, 90))
+        for p in a.blocked:
+            x, y = xy(p)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 60, 60))
+        for p, sure in sorted(ends.items(), key=lambda e: e[1]):
+            x, y = xy(p)
+            d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=ENDS if sure else UNSURE)
+        if labels:
+            for p, (_, i, q) in a.exits.items():
+                if i == a.id:  # in here and out there, both on this picture: join the two, with a ring where we come out
+                    (x, y), end = xy(q), (120, 220, 255)
+                    d.line([*xy(p), x, y], fill=end, width=2)
+                    d.ellipse([x - 5, y - 5, x + 5, y + 5], outline=end, width=2)
+        x, y = xy(self.pos)
+        d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(255, 220, 0), outline=(0, 0, 0))
+        out = Image.new("RGB", size, (24, 24, 24))
+        left, top = (size[0] - img.width) // 2, (size[1] - img.height) // 2
+        out.paste(img, (left, top))
+        if labels:
+            hero = (x + left - 5, y + top - 5, x + left + 5, y + top + 5)
+            items = [(p, "→" + self._leads_to(i, q), (120, 220, 255)) for p, (_, i, q) in a.exits.items() if i in self.areas]
+            items += [(p, f"{n}{p}", (255, 200, 255)) for n, p in a.marks.items()]
+            spots = [((xy(p)[0] + left, xy(p)[1] + top), text, col) for p, text, col in items]
+            _labels(ImageDraw.Draw(out), f, spots, size, [hero])
+
+        origin = a.origin  # it moves when the map grows
+
+        def tile(x: float, y: float) -> Pos | None:
+            """Inverse of xy, for points picked on this picture. None: we are in another area now."""
+            if self.area is not a:
+                return None
+            cx, cy = (x - left) / s + x0 - FEET[0] - origin[0], (y - top) / (s * 1.2) + y0 - FEET[1] - origin[1]
+            return round((cx / 16 - cy / 8) / 2), round((cx / 16 + cy / 8) / 2)
+
+        if labels:  # not for the small map beside every game picture: points are picked on the last big one
+            self.map_tile_at = tile
+        return out
+
+
+def _labels(d: ImageDraw.ImageDraw, f, items: list, size: tuple[int, int], taken=()) -> list[tuple]:
+    """Write a text beside every point: items are (point, text, colour). A text that would run over another one, over a
+    box in `taken` or out of the picture moves aside, and a thin grey line leads to its point. Returns the boxes."""
+    boxes, put = list(taken), []
+    for (x, y), text, colour in sorted(items, key=lambda item: item[0][1]):
+        l, t, r, b = d.textbbox((0, 0), text, font=f, stroke_width=2)
+        w, h = r - l, b - t
+        spots = []
+        for dy in range(0, size[1], 4):
+            for down in (dy, -dy):
+                for x0, extra in ((x + 4, 0), (x - 4 - w, 6)):  # right of the point if both sides are as good
+                    x1, y1 = max(0, min(x0, size[0] - w)), max(0, min(y - h / 2 + down, size[1] - h))
+                    spots.append((abs(x1 - x0) + dy + extra, len(spots), (x1, y1, x1 + w, y1 + h)))
+        spots.sort()
+        free = (s for _, _, s in spots if not any(s[0] < o[2] and o[0] < s[2] and s[1] < o[3] and o[1] < s[3] for o in boxes))
+        box = next(free, spots[0][2])
+        boxes.append(box)
+        put.append((box, (box[0] - l, box[1] - t), text, colour))
+        near = max(box[0], min(x, box[2])), max(box[1], min(y, box[3]))
+        if abs(near[0] - x) + abs(near[1] - y) > 6:  # 4 when it stands right beside its point
+            d.line([x, y, *near], fill=(190, 190, 190), width=1)
+    for _, at, text, colour in put:
+        d.text(at, text, font=f, fill=colour, stroke_width=2, stroke_fill=(0, 0, 0))
+    return [box for box, *_ in put]
+
+
+def _best_slide(n: np.ndarray, same: np.ndarray) -> float:
+    """Share of equal pixels if every row (second axis) slides to where it fits best (first axis: from -RIPPLE)."""
+    fit = np.where(n >= 5, same / np.maximum(n, 1), 0.0) - 0.001 * abs(np.arange(len(n)) - RIPPLE)[:, None]
+    best, row = fit.argmax(0), np.arange(n.shape[1])
+    return float(same[best, row].sum() / max(1, n[best, row].sum()))
+
+
+def _go_on(slides: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Fill in the rows of new ground at the edge. Waves repeat, so a row moves like the one a wave length away. Going by
+    the row next to it instead would shift the map a little more with every step."""
+    out, rows = slides.copy(), np.arange(len(slides))
+    for lag in range(8, len(slides) // 2):
+        both = known[lag:] & known[:-lag]
+        if both.sum() >= 40 and abs(slides[lag:] - slides[:-lag])[both].mean() < 0.25 and np.ptp(slides[known]) > 0:
+            rows = rows % lag  # rows with the same number move alike
+            break
+    at = np.nonzero(known)[0]
+    for y in np.nonzero(~known)[0]:
+        alike = at[rows[at] == rows[y]]
+        pick = alike if len(alike) else at
+        out[y] = slides[pick[abs(pick - y).argmin()]]
+    return out
+
+
+def _patterns(px: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """The small patterns in a picture, each as a number: four pixels of a row, three apart, in coarse colours."""
+    c, known = (px >> 4).astype(np.uint32), known & (px.max(2) > DARK)
+    c = (c[..., 0] << 8) | (c[..., 1] << 4) | c[..., 2]
+    n = c.shape[1] - 9
+    h, ok = np.zeros((len(c), n), np.uint32), np.ones((len(c), n), bool)
+    for i in (0, 3, 6, 9):
+        h = ((h ^ (h >> np.uint32(15))) + c[:, i : i + n]) * np.uint32(2654435761)
+        ok &= known[:, i : i + n]
+    return (h >> np.uint32(32 - PATTERN_BITS))[ok]
+
+
+def _around(ps: set[Pos], n: int) -> set[Pos]:
+    return {(u + i, r + j) for u, r in ps for i in range(-n, n + 1) for j in range(-n, n + 1)}
