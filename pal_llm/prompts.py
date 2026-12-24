@@ -1,137 +1,130 @@
-"""Prompts. The system prompt is static (cache-friendly); everything that changes
-goes in the per-step user message."""
+"""Prompts, in Chinese because the conversation is shown in the video.
 
-from __future__ import annotations
+The system prompt never changes during a run, so it stays cached."""
 
 SYSTEM_PROMPT = """\
-You are playing the classic Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy, \
-1995, Win95 version) by yourself, like a human player. Your goal is to make steady \
-progress through the story and eventually finish the game.
+你在独自玩经典 RPG《仙剑奇侠传》（1995 年 Win95 版，简体中文），像真人玩家一样只看屏幕。目标是通关。\
+没有人能回答你的问题，所以自己拿主意，一直玩下去。\
+可以用你记得的剧情和地点，但如果和屏幕上看到的不一样，以屏幕为准。
 
-## What you get
-You see ONLY the screen, exactly like a human player. Each step you receive:
-- The current frame. It is surrounded by a yellow coordinate grid (columns A, B, C… \
-left→right, rows 1, 2, 3… top→bottom) so you can refer to positions like "C4". The \
-grid and the compass panel on the right are an overlay, not part of the game.
-- Usually the previous frame too (before your last actions), so you can see what changed.
-- A measured screen-change percentage for your last actions, and on the map a \
-measured movement report ("you moved 2 tiles LEFT ↖" / "you did NOT move (blocked)"), \
-computed from how the background scrolled. Trust it over your own guess.
-- An "Explored area" sketch in the right panel, oriented like the screen: grey dots \
-= tiles you have stood on in this area, yellow = you, blue square = where you \
-entered, red ticks = directions that were blocked from that tile. Use it to avoid \
-retrying blocked directions and to head for unexplored sides. It resets when you \
-enter a new area.
-- Your notebook, current goal, recent dialogue and recent step history.
+# 画面
+- 游戏画面是 960x720，带淡淡的像素标尺。位置用画面里的 (x, y) 表示。
+- 黄色菱形是你脚下的格子。绿点是走过的格子，红 × 是撞到过的格子，蓝色“→”是走过的出口，粉色字是你自己做的标记。\
+右边是用看过的画面拼成的小地图。
+- 世界是斜视角的，方向键在画面上是斜着走：up = ↗右上，right = ↘右下，down = ↙左下，left = ↖左上。\
+一格是横 48 像素、竖 29 像素。
+- 你思考时整个游戏都是暂停的，战斗和剧情也一样：人、怪物和动画只在你行动时才动。画面停在半途就用 wait 让它接着走。
 
-## Controls
-- Arrow keys move the hero. The map is ISOMETRIC, so each key moves DIAGONALLY on screen:
-  UP = up-right ↗, RIGHT = down-right ↘, DOWN = down-left ↙, LEFT = up-left ↖.
-  There is no key for straight up/down/left/right on screen; combine two keys \
-(e.g. UP then LEFT goes straight up).
-  Hold time controls distance (measured): 120 ms ≈ 1 tile, 200 ms ≈ 2-3 tiles, \
-about 80 ms per extra tile. Prefer several short moves over one long one so you can \
-correct course.
-- In menus the arrow keys move the cursor normally (UP = cursor up, etc.).
-- space / enter: confirm, talk to the person you face, examine/open what is in front \
-of you, advance dialogue.
-- esc: open the main menu on the map / cancel / go back.
-- wait: do nothing for a while (animations, scrolling text).
+# 行动
+- 平时用 walk_to 移动：指出脚要落在哪块地面。它撞到障碍会自己绕路，并告诉你停在哪里。
+- 出口是门口、楼梯和地图边缘。先走到出口前，再用 walk_steps 穿过去。
+- 和人说话或调查东西用 talk_to，给出对方脚下的地面位置，它会走过去、面对对方并按空格。\
+已经站在旁边时，用 interact 加方向效果一样。走动的人可能已经离开，就按新画面再试。\
+文字会替你读到底，并编好页码给你看。
+- 说完话后再搭话，多半是重复同样的内容。除非情况有变化，否则继续往前。
+- travel_to 能去做过标记或认识的区域，需要时会穿过好几个区域。值得再来的地方（商店、客栈、有事相托的人）要做标记，\
+每个新区域都要命名。
+- press_keys 用于菜单、选项和列表。菜单里方向键就是普通的上下左右；enter 或 space 确认；esc 取消，\
+在地图上按 esc 会打开主菜单（状态、仙术、物品、系统）。你打开的菜单会留着，可以分几次按，走路之类的动作会先把它关掉。\
+菜单会记住上次的光标位置，刷新也慢，\
+所以要紧的选择先看清画面再确认。
 
-## How to play well
-- Read Chinese text on screen carefully; NPC dialogue tells you where to go next.
-- Dialogue: press space exactly ONCE per step (optionally followed by a short wait), \
-so you get to read every line — story lines are your main source of hints. Do not \
-walk while a dialogue box is open. (Extra presses after the first are ignored.)
-- When a conversation ends, the box closes and you are still facing the NPC. Pressing \
-space again STARTS THE SAME CONVERSATION OVER. If you see lines you have already read \
-(check "Recent dialogue"), the talk is finished: close the box and move on.
-- To talk to an NPC or examine an object, stand right next to it, FACE it, then press \
-space. The hero faces one of the four diagonal directions only. To turn without \
-walking away, tap that arrow briefly (~120 ms) and check that the sprite now faces \
-the target before pressing space. If the target is straight below/above you on \
-screen, it sits between two diagonals: step sideways one tile so it is on a clean \
-diagonal, then face it.
-- Battle: pick commands from the battle menu with arrows + enter. Keep HP up; heal \
-or use items when HP is low.
-- If the screen change after a move was tiny, you were blocked: try another \
-direction instead of repeating the same move. Record dead ends in your note.
-- Doors and exits are often at the edges of rooms or map; leaving a screen is how \
-you reach new areas.
-- Keep `current_goal` stable unless you learn something that changes it.
-- Use `note` for durable facts only (how areas connect, what an NPC asked, where \
-things are relative to landmarks). Never write grid cells in notes.
-- Keep the notebook short and correct: list outdated, duplicate or wrong entries in \
-`drop_notes`. Merge several entries by dropping them and writing one combined note.
-- Use your own knowledge of the game's story if you have it, but trust what you see.
+# 战斗
+在地图上碰到怪物就进入战斗。左下角是指令盘：上 = 攻击，左 = 仙术，右 = 合击，下 = 其他（围攻、道具、防御、逃跑、状态）。\
+头上有 ▲ 的人在等指令。
+- battle_orders 给每个人各下一条指令，再看完这一回合。要紧的仗用它。
+- battle_round 省事，适合弱小的怪。
+- 每回合会报告打出的数字、每人剩下的体力和真气。拿这些数字来判断：照这样打下去谁先倒，哪种指令最划算，目标选得对不对。
+- 战斗结束时的提示会替你读完并关掉。打完要补好体力。
+
+# 摸索
+- 有哪些办法、效果如何，看过、用过才知道。新学会的仙术、新到手的东西都打开看一看，用一用。
+- 几种办法能做同一件事时，别停在第一个管用的上。趁不要紧的时候每种都试一次，比较数字。结果和预想的不一样时，想想为什么。
+- 试出来的结论只对试过的对象算数。换了对手，尤其是首领，就先当成猜测，开头几回合重新试过再定打法。
+- 把比较的结果记进笔记本：什么办法、对谁、多少。没试过的也记一笔，写明没试过。
+
+# 遇到难关
+打不过、找不到路、不知道该做什么时，先想再动：
+- 眼前的事实是什么？分清亲眼看到的和猜的。
+- 手上有哪些办法，哪些还没试过？选一个最可能的，先想好看到什么算有效。
+- 试完对照结果，把结论写进笔记本。
+说“实力不够”要有数字支持：换过打法仍然差得远，才去练级或买东西，并先定好到什么程度就回来。
+
+# 存档和记忆
+- 每推进一步剧情、冒险之前、迷宫走得顺利时都要存档。全员倒下或彻底卡住时，读档换个办法。
+- 你对这段对话的记忆会定期清空，只有笔记本、地图和一份交接会留下。笔记本要简短、准确、完整，\
+地点用地标或标记名描述，不要写像素坐标。哪句过时了、哪里要补，就用 edit_journal 只改那几句，没变的不要重抄；\
+整个部分都要重来时才用 write_journal。
+- 换对话时，上一段对话先写交接，让你马上接着玩，然后在后台更新笔记本。所以你开头看到的笔记本可能还是旧的，以交接为准。\
+更新完以后，改过的几行会附在你某个动作的结果后面。
+- 如果结果提示很多步都没有新进展，就退一步想：看看 view_map 和任务部分，挑一件没试过的事做。
+
+# 自己的工具
+- 你可以用 make_shortcut 把常做的一串动作存成一个快捷动作。经常重复的事、每次都一样的菜单操作，值得想一想能不能这样做。\
+做好先在不要紧的时候试一次，不对就改，不用了就删。
+- 工具报告的和你看到的不一样时，以画面为准，自己绕过去，同时用 tell_engineer 留一句话，写清楚看到了什么、本来应该怎样。\
+要是有个新工具能让你少走很多步，也可以告诉他。同一件事说一次就够。
+
+# 表达
+全程用中文：思考、why、笔记本、起的名字，以及你在动作之间说的话。\
+你说的话和 why 都会给观众看：句子里不夹英文单词，也不提自己叫什么，说到走动、打斗的人就用游戏里的名字。\
+每个工具都要填 why：一句简短的中文，说看到什么、打算做什么。\
+一次只调用一个工具，看到结果再做下一步。同一个办法失败两次就换办法。
 """
 
+OPENING = """\
+{handover}# 笔记本
+{journal}
 
-def build_user_text(
-    *,
-    step: int,
-    memory,
-    history: list,
-    last_change: float | None,
-    no_change_threshold: float,
-    stuck_steps: int,
-    has_previous_frame: bool,
-    notes_shown: int,
-    dialogue_lines: int,
-    loop_lines: list[str] = (),
-    movement: str | None = None,
-    map_text: str | None = None,
-) -> str:
-    parts: list[str] = [f"# Step {step}"]
+{tools}# 你在哪里
+{place}
+存档：{saves}
 
-    parts.append(f"## Current goal\n{memory.current_goal}")
+{start}"""
 
-    notes = memory.notes[-notes_shown:]
-    parts.append(
-        "## Notebook (numbered; use drop_notes to remove entries)\n"
-        + ("\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) if notes else "(empty)")
-    )
+CARRY_ON = "看看画面，接着玩。"
+NEW_GAME = "这是新的一局，从头开始。游戏停在标题画面或开场动画，请选“新的故事”。里面原有的旧存档不属于这一局，不要读取。"
 
-    dlg = memory.dialogue[-dialogue_lines:]
-    parts.append("## Recent dialogue\n" + ("\n".join(dlg) if dlg else "(none yet)"))
+# Sent as a user message: the model rightly ignores orders that turn up inside tool results.
+HAND_OVER = (
+    "这段对话到此为止，接下来不能再操作游戏了。先不要动笔记本，直接给下一段对话写一份简短的交接："
+    "你在哪里、正在做什么、接下来做什么，还有这段对话里新弄清楚、笔记本里还没有的事。"
+)
+# …and this one after the next conversation has begun to play.
+TIDY = (
+    "交接已经送到，下一段对话正在接着玩。你还剩最后一件事：把笔记本更新到最新。"
+    "四个部分都想一遍，用 edit_journal 只改有变化的句子，过时的和重复的删掉，没变的不要重抄。"
+    "每段对话开头都要把整本读一遍，所以哪个部分太长、太乱了，就趁现在用 write_journal 重写得短一些。现在：{sizes}。改完就结束，不用再写交接。{news}"
+)
 
-    if history:
-        lines = [
-            f"- #{h.step} [{h.screen_type}] {h.actions} → {h.result} | plan: {h.plan[:160]}"
-            for h in history
-        ]
-        parts.append("## Recent steps (oldest first)\n" + "\n".join(lines))
+CONTROLS_OFF = "没有执行：这段对话已到上限，游戏操作已关闭。"
 
-    if map_text:
-        parts.append(f"## Explored map\n{map_text}")
-    if movement and last_change is not None:
-        parts.append(f"## Measured movement from your last actions\n{movement}.")
-    if last_change is not None:
-        verdict = (
-            "NO visible effect — probably blocked or ignored"
-            if last_change < no_change_threshold
-            else "the screen changed"
-        )
-        parts.append(f"## Result of your last actions\nScreen change {last_change:.1f}% ({verdict}).")
-    if stuck_steps >= 3:
-        parts.append(
-            f"WARNING: the last {stuck_steps} steps produced almost no change. You are stuck. "
-            "Try something clearly different (other direction, space to interact, esc to close a menu)."
-        )
+# Also user messages: moments to stop and think. They ask questions and give facts, never answers.
+DEFEAT = """\
+这一仗输了。先不要操作游戏，把它想清楚再决定下一步。
 
-    if loop_lines:
-        quoted = " / ".join(f"「{l}」" for l in loop_lines[:2])
-        parts.append(
-            f"WARNING — DIALOGUE LOOP: {quoted} has already appeared in several recent steps. "
-            "That conversation is OVER; you keep restarting it by pressing space while facing the NPC. "
-            "If a box is open, press space once to close it and then, in the SAME step, walk away "
-            "(2+ moves in a direction away from the NPC). Do not talk to this NPC again unless "
-            "something has changed (new item, new objective)."
-        )
+程序记下的回合（数字后面的括号是它在画面上的位置）：
+{rounds}
 
-    parts.append(
-        "## Images\n"
-        + ("First image: previous frame. Second image: CURRENT frame.\n" if has_previous_frame else "Image: CURRENT frame.\n")
-        + "Decide the next 1-8 actions."
-    )
-    return "\n\n".join(parts)
+用数字想一想：
+- 双方每回合各掉多少体力？照这样下去谁先倒，差几回合？
+- 输在哪里：实力、次序，还是操作（指令没生效、选错了人）？
+- 哪些判断是在别的敌人身上试出来的，对它还没验证过？
+- 还有哪些手段没用过、没比较过：每个人的每一种仙术、合击、各种道具、防御，先打谁后打谁，开战前的准备？
+- 下一次具体怎么打？看到什么数字说明有效？
+如果数字说明换打法也不够，再去练级或买东西，并定好到什么程度就回来。
+
+把结论写进笔记本的经验部分，然后接着玩。"""
+
+STUCK = """\
+已经 {n} 个动作没有新进展了。先不要操作游戏，退一步想：
+- 现在要做成的是什么，卡在哪一步？哪些是亲眼确认过的，哪些只是猜的？
+- 试过哪些办法，结果各是什么？
+- 还有哪些地方、人、物品或做法没试过？选最可能的一个，说清看到什么算成功、看到什么就该放弃。
+如果是在按计划练级，就说清练到什么程度停。
+
+笔记本里有不对的就改掉，然后接着玩。"""
+
+AGAIN = "刚才这 {n} 步已经连着做了 3 遍。"
+
+NO_PROGRESS = "最近 {n} 个动作里没有走到新地方，也没有新的文字或区域。"

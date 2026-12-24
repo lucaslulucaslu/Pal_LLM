@@ -1,0 +1,1901 @@
+import numpy as np
+import pytest
+from fake_fight import FakeFight, wheel_looks
+from fake_game import FakeWindow, room
+
+from pal_llm import battle, vision
+from pal_llm.game import Game
+from pal_llm.vision import BODY, NAME, SX, SY, daylight, in_battle, read_text_state, tint
+from pal_llm.world import DIRS, KNOWN_AREA, LIKELY, Area, World, _mask, add, on_screen, tile_at
+
+
+@pytest.fixture
+def win():
+    return FakeWindow()
+
+
+def click(offset):
+    return on_screen(offset)
+
+
+def test_pixel_to_tile_round_trip():
+    for o in [(0, 0), (3, -2), (-4, 5), (1, 1)]:
+        assert tile_at(*on_screen(o)) == o
+    x, y = on_screen((0, 0))
+    assert tile_at(x + 5 * SX, y - 2 * SY) == (0, 0)
+
+
+def test_walks_to_a_tile(win):
+    g = Game(win, World())
+    r = g.walk_to(*click((4, -3)))
+    assert win.pos == g.world.pos == (4, -3), r.text
+
+
+def test_walks_around_an_obstacle_and_remembers_it(win):
+    win.free[1] -= {(2, r) for r in range(-3, 2)}
+    g = Game(win, World())
+    r = g.walk_to(*click((5, 0)))
+    assert win.pos == (5, 0), r.text
+    assert g.world.area.blocked and g.world.area.blocked <= {(2, r) for r in range(-3, 2)}
+
+
+def test_reports_a_blocked_goal(win):
+    win.free[1] -= {(3, 0)}
+    g = Game(win, World())
+    r = g.walk_to(*click((3, 0)))
+    assert "走不上去" in r.text and win.pos == g.world.pos
+
+
+def test_door_new_area_and_back(win):
+    g = Game(win, World())
+    r = g.walk_steps("right", 12)
+    assert win.room == 2 and "新地方" in r.text
+    g.walk_steps("up", 2)
+    assert g.world.area.id == 2
+    assert [(k, i) for k, i, _ in g.world.areas[1].exits.values()] == [("right", 2)]
+    g.walk_steps("down", 2)
+    r = g.walk_steps("left", 12)
+    assert win.room == 1 and "认识的地方" in r.text
+    assert g.world.area.id == 1 and g.world.pos == win.pos
+
+
+def test_travel_through_known_doors(win):
+    g = Game(win, World())
+    g.world.new_area(win.capture()) if g.world.area is None else None
+    g.world.area.marks["well"] = (0, 0)
+    g.walk_steps("right", 12)
+    g.walk_steps("up", 3)
+    g.walk_steps("down", 3)
+    g.walk_steps("left", 12)
+    g.walk_steps("right", 12)
+    r = g.travel("well")
+    assert win.room == 1 and win.pos == (0, 0), r.text
+
+
+def test_travel_back_through_a_door_used_once(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    g.world.area.marks["well"] = (0, 0)
+    g.walk_steps("down", 1)
+    g.walk_steps("right", 12)
+    g.walk_steps("up", 3)
+    r = g.travel("well")
+    assert win.room == 1, r.text
+
+
+def test_reads_all_pages_and_never_restarts_the_talk(win):
+    win.free[1] -= {(0, 1)}
+    win.talkers[(0, 1)] = [1, 2, 3]
+    g = Game(win, World())
+    r = g.interact("right")
+    assert len(r.pages) == 3, r.text
+    assert win.taps == ["space"] * 4 and not win.pages
+
+
+def test_lost_key_press_is_repeated(win):
+    win.free[1] -= {(0, 1)}
+    win.talkers[(0, 1)] = [1, 2]
+    g = Game(win, World())
+    g.walk_steps("right", 1)
+    win.tap("space")
+    win.lose_taps = 1
+    r = g.read_dialogue()
+    assert len(r.pages) == 2 and not win.pages
+
+
+def test_map_survives_a_restart(win, tmp_path):
+    w = World(tmp_path)
+    g = Game(win, w)
+    g.walk_to(*click((3, 2)))
+    g2 = Game(win, World(tmp_path))
+    assert g2.world.area and g2.world.pos == (3, 2)
+    assert g2.world.area.visited == w.area.visited
+
+
+def test_exits_survive_a_restart(win, tmp_path):
+    g = Game(win, World(tmp_path))
+    g.walk_steps("up", 1)
+    g.walk_steps("down", 1)
+    g.walk_steps("right", 12)
+    g.walk_steps("up", 2)
+    areas = World(tmp_path).areas
+    assert [v[1] for v in areas[1].exits.values()] == [2]
+    assert [v[1] for v in areas[2].exits.values()] == [1]
+
+
+def test_talk_to_walks_up_and_reads(win):
+    win.talkers[(4, 2)] = [1, 2]
+    win.free[1].discard((4, 2))
+    g = Game(win, World())
+    x, y = on_screen((4, 2))
+    r = g.talk_to(x, y)
+    assert len(r.pages) == 2, r.text
+    assert abs(win.pos[0] - 4) + abs(win.pos[1] - 2) == 1
+
+
+def test_world_is_frozen_between_actions(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    g.pause()
+    t, before = win.t, win.capture()
+    g.picture()
+    assert win.t == t and (win.capture() == before).all() and not win.menu
+    g.resume()
+    assert win.still is None and not win.menu
+    assert "走了 2 步" in g.walk_steps("up", 2).text
+
+
+def test_starts_with_the_menu_left_open(win):
+    win.tap("esc")
+    Game(win, World())
+    assert not win.menu
+
+
+def test_a_short_flicker_is_not_a_new_place(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    win.flicker = (win.t + 0.25, win.t + 0.45)
+    r = g.walk_steps("right", 6)
+    assert "走了 6 步" in r.text, r.text
+    assert len(g.world.areas) == 1 and not g.world.area.exits
+
+
+def test_routes_keep_away_from_exits():
+    a = Area(1)
+    a.visited = {(u, r) for u in range(-2, 6) for r in range(-3, 4)}
+    a.exits[(0, 0)] = ("up", 2, (0, 0))
+    a.blocked = {(0, 1), (-1, 1)}
+    tiles, p = [], (0, 0)
+    for k in a.path((0, 0), (0, 2)):
+        p = add(p, DIRS[k])
+        tiles.append(p)
+    assert p == (0, 2) and (1, 0) not in tiles and (1, 1) not in tiles
+
+
+def test_someone_standing_in_the_way_is_not_a_wall(win):
+    g = Game(win, World())
+    g.walk_steps("right", 4)
+    g.walk_steps("left", 4)
+    win.free[1].discard((0, 2))
+    g.world.area.marks["end"] = (0, 4)
+    g.travel("end")
+    assert win.pos == (0, 4)
+    assert (0, 2) not in g.world.area.blocked and (0, 2) in g.world.area.visited
+
+
+def fight(win, **kw):
+    """Walk one step and run into a fight."""
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    win.fight = FakeFight(**kw)
+    return g, win.fight
+
+
+def test_auto_attack_until_the_spoils(win):
+    g, _ = fight(win, blow=5)
+    r = g.battle("a")
+    assert "已回到地图" in r.text and len(r.pages) == 1 and g.world.area
+    assert "敌方掉血：12 次共 180" in r.text and win.taps.count("a") == 1
+
+
+def test_auto_attack_stops_when_it_goes_badly(win):
+    g, f = fight(win, blow=30)
+    r = g.battle("a")
+    assert not f.auto and all(p[0] > 0 for p in f.party), r.text
+    assert "第1人：体力 100→" in r.text
+
+
+def test_orders_reach_the_chosen_spell_and_target(win):
+    g, f = fight(win)
+    r = g.battle_orders([{"act": "attack", "x": 90 * SX, "y": 50 * SY}, {"act": "magic", "name": "雷咒", "row": 1, "col": 2, "x": 40 * SX, "y": 60 * SY}])
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    assert "雷咒→目标(" in r.text and "敌方掉血：15(" in r.text and "、45(" in r.text and "第2人：体力 80→70/80，真气 90→60/90" in r.text
+    r = g.battle_orders([{"act": "defend"}, {"act": "magic", "row": 1, "col": 1, "x": 240 * SX, "y": 60 * SY}])
+    assert f.log[2:] == [("defend", None), ("heal", 0)] and "我方回复：33(" in r.text, r.text
+    assert len(g.fight.history) == 2
+
+
+def test_a_single_enemy_needs_no_target_and_everyone_gets_their_order(win):
+    g, f = fight(win, enemies=[(60, 60, 500)])
+    r = g.battle_orders([{"act": "attack"}, {"act": "magic", "row": 1, "col": 2}])
+    assert f.log == [("attack", 0), ("thunder", 0)], r.text
+    r = g.battle_orders([{"act": "attack", "x": 180, "y": 216}, {"act": "defend"}])
+    assert f.log[2:] == [("attack", 0), ("defend", None)], r.text
+
+
+def test_orders_work_at_night(win):
+    win.colours = tint
+    g, f = fight(win)
+    r = g.battle_orders([{"act": "attack", "x": 90 * SX, "y": 50 * SY}, {"act": "magic", "row": 1, "col": 2, "x": 40 * SX, "y": 60 * SY}])
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    assert "、45(" in r.text and "第2人：体力 80→70/80，真气 90→60/90" in r.text, r.text
+
+
+def test_an_order_that_fails_says_so_and_the_rest_can_follow(win):
+    g, f = fight(win)
+    r = g.battle_orders([{"act": "attack"}, {"act": "magic", "row": 1, "col": 3}])
+    assert f.log == [("attack", 0)] and "第 2 条没下成" in r.text and "选不了" in r.text, r.text
+    r = g.battle_orders([{"act": "magic"}])
+    assert "列表开着" in r.text and f.mode == "spells"
+    r = g.battle_orders([{"act": "magic", "row": 1, "col": 2}])  # the list is still open
+    assert f.log == [("attack", 0), ("thunder", 0)], r.text
+
+
+def test_lost_keys_do_not_spoil_an_order(win):
+    g, f = fight(win)
+    f.icon, f.eaten = "other", 1
+    r = g.battle_orders([{"act": "attack"}, {"act": "defend"}])
+    assert f.log == [("attack", 0), ("defend", None)], r.text
+
+
+def test_a_round_goes_on_after_someone_speaks_in_it(win):
+    g, f = fight(win)
+    f.speech = [1, 2]
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert len(r.pages) == 2 and "第2人：体力 80→70/80" in r.text, r.text
+    assert len(g.fight.history) == 1 and "第2人：体力 80→70/80" in g.fight.history[0]
+
+
+@pytest.mark.parametrize("turns", (0.15, 0.3, 0.6))  # in the game 0.6 to 0.75 s, but there we look less often
+def test_a_cry_that_goes_by_itself_is_read(win, turns):
+    g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)])
+    f.speech, win.turns = [1], turns
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert len(r.pages) == 1 and "读了 1 页" in r.text and "第2人：体力 80→70/80" in r.text, r.text
+    assert vision._is(r.pages[0], BODY).sum() > 400 and "space" not in win.taps  # to its last letter
+
+
+@pytest.mark.parametrize("failed", (0.3, 0.7, 1.3))
+def test_a_round_goes_on_after_a_message_in_it(win, failed):
+    g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)])
+    f.failed = failed
+    r = g.battle_orders([{"act": "attack"}, {"act": "magic", "row": 1, "col": 2}])
+    assert len(r.pages) == 1 and "第2人：体力 80→70/80" in r.text, r.text
+    assert [r.text.count(blow) for blow in ("15(", "45(", "10(")] == [1, 1, 2], r.text  # each blow once
+    assert len(g.fight.history) == 1 and not g.fight.ended
+
+
+def test_a_blow_right_after_a_cry_is_seen_although_there_are_many_maps(win, monkeypatch):
+    g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)])
+    f.speech, win.turns = [1], 0.3
+    recognise = World.recognise
+
+    def slow(w, frame, near=False):
+        win.sleep(0 if near else 0.6)  # 0.44 to 0.49 s for 224 maps, and the numbers stay for 0.5 s
+        return recognise(w, frame, near)
+
+    monkeypatch.setattr(World, "recognise", slow)
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert len(r.pages) == 1 and [r.text.count(blow) for blow in ("15(", "10(")] == [2, 2], r.text
+
+
+def test_repeating_goes_on_after_a_message(win):
+    g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)])
+    f.failed = 0.7
+    r = g.battle("r", 3)
+    assert win.taps.count("r") == 3 and len(r.pages) == 1 and "第2人：体力 60→50/80" in r.text, r.text
+
+
+def test_repeating_stops_when_somebody_falls_or_speaks(win):
+    g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)], party=((100, 100, 50, 50), (15, 80, 90, 90)))
+    r = g.battle("r", 4)
+    assert win.taps.count("r") == 2 and "第2人：体力 5→0/80" in r.text, r.text
+    g.battle("r", 2)  # the player knows by now
+    assert win.taps.count("r") == 4
+    f.speech = [1]
+    r = g.battle("r", 2)
+    assert win.taps.count("r") == 5 and len(r.pages) == 1 and "第1人：体力 60→50/100" in r.text, r.text
+
+
+def test_experience_is_not_healing(win):
+    g, _ = fight(win, enemies=[(60, 60, 10)])
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert "已回到地图" in r.text and "敌方掉血：15(" in r.text and "我方回复" not in r.text, r.text
+
+
+@pytest.mark.parametrize("stare", (3, 7))
+def test_a_battlefield_where_all_stand_still_is_no_new_place(win, stare):
+    g, f = fight(win)
+    g.sync()
+    maps = len(g.world.areas)
+    f.stare = stare
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert ("第2人：体力 80→70/80" in r.text) == (stare < 4), r.text
+    r = g.walk_steps("right", 3)
+    assert "正在战斗" in r.text and len(g.world.areas) == maps, r.text
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert len(f.log) == 4, r.text
+
+
+def test_defeat_is_noticed(win):
+    g, f = fight(win, blow=100)
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert g.fight.lost and "输了" in r.text and "我方掉血：100(" in g.fight.history[0]
+
+
+def test_waiting_while_the_picture_is_red_lets_the_game_go_on(win):
+    g, f = fight(win, blow=100)
+    f.speech = []  # no flames that look like a message
+    f._all_attack()
+    t = win.t
+    assert "输了" in g.wait(12).text and win.t - t < 6  # news
+    t = win.t
+    r = g.wait(3)
+    assert 3 <= win.t - t < 3.5 and "输了" in r.text and "等了 3 秒" in r.text, r.text
+
+
+def test_a_pool_of_blood_is_not_a_defeat():
+    from pal_llm.battle import is_defeat
+
+    rng = np.random.default_rng(3)
+    f = np.full((200, 320, 3), (92, 4, 4), np.uint8)
+    f[rng.random((200, 320)) < 0.3] = (36, 20, 12)  # rocks and paths
+    assert f.reshape(-1, 3).mean(0)[1] < 0.2 * f[..., 0].mean() and not is_defeat(f)
+    f[60:140, 100:180] = 150  # somebody lies there
+    f[...] = np.stack([64 + f.mean(2) / 2, 0 * f[..., 0], 0 * f[..., 0]], 2)
+    assert is_defeat(f) and is_defeat(f // 2)  # also at night
+    assert not is_defeat(np.full_like(f, (150, 30, 20)))  # a flash that fills the picture in a cutscene
+
+
+def test_a_victory_in_a_place_under_red_light_is_not_a_defeat(win):
+    def red_light(f):
+        if win.fight or win.spoils:
+            return f  # only the map is red
+        r = f.mean(2)
+        f = np.stack([r, 0.22 * r, 0.2 * r], 2).astype(np.uint8)
+        f[:20, 200:300] = 0  # a shadow
+        return f
+
+    win.colours = red_light
+    g, _ = fight(win, blow=5)
+    r = g.battle("a")
+    assert not win.fight and not g.fight.lost and "已回到地图" in r.text, r.text
+    assert "输了" not in g.wait(1).text and g.situation() == "map"
+
+
+def test_a_battle_screen_is_not_a_place(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    win.fight = FakeFight()
+    assert "战斗" in g.walk_steps("up", 2).text
+    assert len(g.world.areas) == 1
+
+
+def test_recording_keeps_frames_events_and_map(win, tmp_path, monkeypatch):
+    import json
+    import time
+
+    import av
+
+    from pal_llm.recorder import Recorder, RunLog
+
+    world = World()
+    g = Game(win, world)
+    log = RunLog(tmp_path)
+    rec = Recorder(win, world, log)
+    rec.start()
+    for key in ("up", "right", "down"):
+        g.walk_steps(key, 2)
+        time.sleep(0.3)
+    time.sleep(1.0)
+    rec.stop()
+    assert rec.error is None
+    events = [json.loads(x) for x in (log.dir / "steps.jsonl").read_text(encoding="utf-8").splitlines()]
+    maps = [e for e in events if e["type"] == "map"]
+    assert maps and (log.dir / maps[-1]["file"]).exists() and len(maps[-1]["walked"]) >= 6
+    with av.open(str(log.dir / "game.mkv")) as v:
+        frames = list(v.decode(video=0))
+    assert len(frames) >= 3 and all(a.pts < b.pts for a, b in zip(frames, frames[1:]))
+    assert (frames[-1].to_ndarray(format="rgb24") == win.capture()).all()  # lossless
+
+
+def test_video_cuts_thinking_and_hides_the_pause_menu():
+    from pal_llm.video import build_clock
+
+    def step(n, t):  # 10 s of thinking follow every 2 s action
+        e = [("call", 0.0), ("act", 0.3), ("freeze", 2.3), ("result", 2.4)]
+        return [{"t": t + dt, "type": k, "n": n, "tool": "walk_to", "args": {"why": "走"}} for k, dt in e]
+
+    events = step(1, 100.0) + step(2, 112.4)
+    stamps = [100.3 + i * 0.05 for i in range(300)]
+    clock, still = build_clock(events, stamps, 1, 99)
+    assert clock.video[-1] < 8 and clock.at(0) == 100.0
+    assert still[0] == pytest.approx((102.3, 112.7))  # nothing newer than the freeze is shown until the next action runs
+    raw = [clock.at(v / 30) for v in range(int(clock.video[-1] * 30))]
+    assert raw == sorted(raw)
+
+
+def _steps(*tools):
+    """Actions of 2 s with 10 s of thinking after each."""
+    out = [{"t": 0.0, "type": "pos", "area": 1, "pos": (0, 0)}]
+    for i, tool in enumerate(tools):
+        for kind, dt in [("call", 0.0), ("act", 0.3), ("freeze", 2.3), ("result", 2.4)]:
+            out.append({"t": 5 + 12.4 * i + dt, "type": kind, "n": i + 1, "tool": tool, "args": {"why": "走"}})
+    return out
+
+
+def test_music_plays_on_while_walking_and_fits_in_a_fight():
+    from pal_llm.video import build_clock, sound_plan
+
+    stamps = [i * 0.05 for i in range(2000)]
+    clock, _ = build_clock(_steps("walk_to", "walk_to", "walk_to"), stamps, 1, 99)
+    assert len(sound_plan(_steps("walk_to", "walk_to", "walk_to"), clock)) == 1
+    events = _steps("walk_to", "walk_to", "battle_orders", "walk_to")
+    clock, _ = build_clock(events, stamps, 1, 99)
+    plan = sound_plan(events, clock)
+    assert len(plan) == 2
+    v, raw = plan[1]
+    assert raw == pytest.approx(5 + 2 * 12.4 + 0.3, abs=0.06) and clock.at(v) == pytest.approx(raw)
+
+
+def test_recorded_sound_keeps_its_time_and_is_joined_without_a_gap(tmp_path):
+    from pal_llm.sound import RATE, Track
+    from pal_llm.video import FADE, Sound, mix
+
+    track = Track(tmp_path / "sound.mka", t0=100.0)
+    ramp = lambda a, b: np.repeat(np.arange(round(a * RATE), round(b * RATE))[:, None] / (20 * RATE), 2, 1).astype(np.float32)  # noqa: E731
+    for i in range(1000):  # packets of 10 ms; those of second 4 never arrive
+        if not 400 <= i < 500:
+            track.add(100 + i / 100, ramp(i / 100, i / 100 + 0.01))
+    track.close()
+    assert track.n == 10 * RATE and track.missing == RATE
+    out = np.concatenate(list(mix(Sound(tmp_path / "sound.mka"), [(0.0, 1.0), (1.5, 6.0)], 3.0)))
+    assert len(out) == 3 * RATE
+    at = lambda v: float(out[int(v * RATE), 0]) * 20  # recorded second heard at video second v  # noqa: E731
+    assert at(0.5) == pytest.approx(1.5, abs=0.01) and at(1.4) == pytest.approx(2.4, abs=0.01)
+    assert at(1.5 + FADE + 0.05) == pytest.approx(6.0 + FADE + 0.05, abs=0.01) and at(2.9) == pytest.approx(7.4, abs=0.01)
+    assert np.abs(Sound(tmp_path / "sound.mka").take(int(4.2 * RATE), RATE // 2)).max() == 0
+
+
+def test_music_of_a_held_game_has_no_seam(tmp_path):
+    from pal_llm.sound import RATE, Track
+    from pal_llm.video import Sound, held_clock, mix
+
+    # A tone that stops 50 ms after each hold and goes on 30 ms after each release, where it stopped.
+    acts = [(1.0, 3.0), (6.0, 6.5), (6.52, 7.5), (20.0, 22.0)]
+    playing = [(1.03, 3.05), (6.03, 7.55), (20.03, 22.05)]
+    x, phase = np.zeros((23 * RATE, 2), np.float32), 0
+    for a, b in playing:
+        i, j = round(a * RATE), round(b * RATE)
+        x[i:j] = (0.3 * np.sin(2 * np.pi * 440 * (np.arange(j - i) + phase + 0.5) / RATE))[:, None]
+        phase += j - i
+    track = Track(tmp_path / "sound.mka", t0=0.0)
+    for k in range(0, len(x), 480):
+        track.add(k / RATE, x[k : k + 480])
+    track.close()
+    events = []
+    for n, (a, b) in enumerate(acts, 1):
+        events += [{"t": a, "type": "act", "n": n}, {"t": b, "type": "freeze", "n": n, "held": True}]
+    clock, plan = held_clock(events, Sound(tmp_path / "sound.mka"), 1, 99)
+    assert clock.video[-1] == pytest.approx(5.5, abs=0.1) and len(plan) == 3
+    assert clock.at(2.5) == pytest.approx(6.0 + (2.5 - 2.05), abs=0.1)
+    heard = np.concatenate(list(mix(Sound(tmp_path / "sound.mka"), plan, clock.video[-1], 0.0)))[round(0.05 * RATE) :, 0]
+    want = 0.3 * np.sin(2 * np.pi * 440 * (np.arange(len(heard)) + round(0.02 * RATE) + 0.5) / RATE)
+    assert np.abs(heard - want).max() < 0.03  # one unbroken tone (a sample or two may be missing at a seam)
+
+
+def test_the_video_shows_the_notes_that_matter_now():
+    from pal_llm.video import FRESH, Notes
+
+    n = Notes()
+    lessons = [f"- 第{i}条：" + c * 60 for i, c in enumerate("甲乙丙丁戊己")] + ["- 大蟒：怕火，用炎咒打，不怕冰。" + "庚" * 40]
+    notes = {
+        "quest": "找到出口",
+        "places": "【山洞】（#7）左边有箱子\n- 右边是死路\n【村子】(#12)有药店\n- 井里没东西",
+        "story": "\n".join(f"第{i}天" for i in range(40)),
+        "lessons": "\n".join(lessons),
+    }
+    n.feed(notes, None, 0.0)
+    shown = lambda k, v, place=None, topic="": "".join(r for r, _ in n.view(k, v, place, topic)[0])  # noqa: E731
+    assert "药店" in shown("places", 0, (12, "")) and "箱子" not in shown("places", 0, (12, ""))
+    assert "死路" in shown("places", 0, (99, "山洞")) and "药店" not in shown("places", 0, (99, "山洞"))
+    assert shown("story", 0).endswith("第39天") and "第0天" not in shown("story", 0)
+    assert "第0条" in shown("lessons", 0) and "炎咒" in shown("lessons", 0, None, "这条大蟒试试炎咒")
+    n.feed({**notes, "lessons": notes["lessons"] + "\n- 新的一条"}, "lessons", 100.0)
+    rows, _, fresh = n.view("lessons", 101.0, None, "")
+    assert fresh and [r for r, new in rows if new] == ["- 新的一条"]
+    assert not n.view("lessons", 100.0 + FRESH, None, "")[2]
+
+
+def test_a_trimmed_map_is_the_same_map(win):
+    w = World()
+    g = Game(win, w)
+    g.walk_to(*click((4, -3)))
+    area, frame, was = w.area, win.capture(), w.area.seen.size
+    before, near = area.snapshot(w.pos, (1280, 800)), area.locate(frame, [w.pos, (0, 0), (1, 2)])
+    area.trim()
+    assert area.seen.size < was / 2
+    after = area.snapshot(w.pos, (1280, 800))
+    assert (before[0] == after[0]).all() and before[1] == after[1]
+    assert area.locate(frame, [w.pos, (0, 0), (1, 2)]) == near and near[1] == (4, -3)
+    g.walk_to(*click((-6, 4)))  # and it can grow again
+    assert w.area is area and win.pos == w.pos == (-2, 1)
+
+
+def test_a_fading_screen_matches_no_map(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    for shade in (0, 6, 12):
+        g.world.area.canvas[:] = np.minimum(g.world.area.canvas, 20)  # a very dark map
+        assert g.world.area.match(np.full((200, 320, 3), shade, np.uint8), g.world.pos) == 0.0
+
+
+def test_a_scene_fading_in_does_not_darken_its_map(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    f, area = win.capture(), g.world.area
+    before = area.canvas.copy()
+    area.paint((f * 0.85).astype(np.uint8), g.world.pos)
+    assert (area.canvas == before).all()
+    win.fade_until = win.now() + 1.2
+    assert g.wait_still().mean() > 0.98 * f.mean()  # waits for the light
+
+
+def test_a_picture_dissolving_into_a_battle_does_not_spoil_the_map(win):
+    g = Game(win, World())
+    g.walk_steps("up", 2)
+    f, area, p = win.capture(), g.world.area, g.world.pos
+    for part in (0.15, 0.3, 0.4):
+        dots = np.random.default_rng(1).random(f.shape[:2]) < part
+        half = np.where(dots[..., None], 0, f)
+        g._place(np.where(dots[..., None], 255 - f, f).astype(np.uint8))
+        g._place(half)
+    g.world.lost()
+    assert area.match(f, p) > 0.97 and g.world.recognise(f) and g.world.area is area
+
+
+def test_a_place_that_only_looks_alike_is_not_taken_for_a_known_one(win):
+    g = Game(win, World())
+    g.walk_steps("up", 2)
+    w, home = g.world, g.world.area
+    twin = win.capture().copy()
+    twin[:, 285:] = twin[::-1, 285:]  # nine tenths are the same: another cave entrance
+    assert 0.8 < home.match(twin, w.pos) < 0.92
+    last = w.last
+    w.lost()
+    w.last = None
+    assert not w.recognise(twin) and w.recognise(win.capture())
+    w.lost()
+    w.last = last
+    assert w.recognise(twin) and w.area is home  # where we just were: something has merely changed
+
+
+def test_night_works_like_day(win):
+    win.colours = tint
+    win.talkers[(0, 3)] = [1, 2, 3]
+    win.free[1].discard((0, 3))
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    assert game.park() and win.menu
+    game.resume()
+    assert not win.menu
+    game.walk_steps("right", 1)
+    assert win.pos == (0, 2)
+    rep = game.interact("right")
+    assert len(rep.pages) == 3 and not win.pages
+    win.fight = FakeFight()
+    assert in_battle(win.capture())
+
+
+def sepia(f, name=(104, 180, 72), body=(196, 164, 68)):
+    """A flashback, with the colours of names and speech as recorded."""
+    out = np.round(f * (1.0, 0.9, 0.4)).astype(np.uint8)
+    out[(f == NAME).all(2)], out[(f == BODY).all(2)] = name, body
+    return out
+
+
+@pytest.mark.parametrize("colours", (sepia, lambda f: sepia(f, (100, 174, 69), (189, 158, 65))))  # the second is a darker scene
+def test_a_flashback_is_yellow_and_its_pages_turn_by_themselves(win, colours):
+    win.colours, win.turns = colours, 0.8
+    game = Game(win, World())
+    win.pages, win.page_t = [1, 2, 3], win.t
+    rep = game.wait(5)
+    assert len(rep.pages) == 3 and not win.pages, rep.text
+    assert "space" not in win.taps
+    body = [vision._is(daylight(p), BODY).sum() for p in rep.pages]
+    assert min(body) > 400, body  # every page to its last letter
+
+
+def test_both_speakers_of_a_flashback_are_on_the_page(win):
+    win.colours, win.turns = sepia, 0.8
+    game = Game(win, World())
+    win.pages, win.page_t, win.answer = [1], win.t, 2
+    rep = game.wait(5)
+    assert len(rep.pages) == 1 and rep.pages[0].shape[0] == 200, rep.text
+
+
+@pytest.mark.parametrize("colours", (sepia, lambda f: f))
+def test_pages_with_an_arrow_need_the_key_in_a_flashback_too(win, colours):
+    win.colours = colours
+    win.pages, win.page_t = [1, 2], win.t
+    rep = Game(win, World()).wait(5)
+    assert len(rep.pages) == 2 and win.taps == ["space"] * 2, rep.text
+
+
+def test_yellow_things_by_day_are_no_flashback():
+    f = np.full((200, 320, 3), (60, 50, 20), np.uint8)
+    f[50:60, 50:60] = (252, 220, 132)  # narration, lava
+    assert daylight(f) is f
+    f[50:60, 50:60] = (255, 255, 106)  # a lamp in the opening film
+    assert daylight(f) is f
+    f[50:60, 50:60] = (252, 228, 100)  # white in a flashback
+    assert daylight(f) is not f
+
+
+def test_an_unreadable_menu_is_not_left_open(win):
+    win.colours = lambda f: f[..., ::-1] // 2  # colours nobody has taught us
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    assert not game.park() and not win.menu
+    game.walk_steps("right", 1)
+    assert win.pos == (0, 2)
+
+
+def test_the_same_map_by_day_and_by_night(win):
+    game = Game(win, World())
+    game.walk_steps("right", 3)
+    win.colours = tint
+    game.sync()
+    game.walk_steps("up", 2)
+    assert list(game.world.areas) == [1] and game.world.pos == (2, 3)
+
+
+def test_a_menu_the_player_opened_stays_open_for_the_next_keys(win):
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    game.press(["esc"])
+    game.pause()
+    game.resume(keep_menu=True)
+    assert win.menu
+    game.pause()
+    game.resume()
+    assert not win.menu
+
+
+def test_a_fire_is_not_an_open_menu(win):
+    def fire(f):
+        f = f.copy()
+        if not win.menu:
+            f[52:62, 22:40] = (252, 212, 100)  # as bright as the chosen row of the main menu, and in the same place
+        return f
+
+    win.colours = fire
+    game = Game(win, World())
+    rep = game.walk_steps("right", 2)
+    assert game.world.pos == win.pos == (0, 2) and not win.menu, rep.text
+    game.pause()
+    game.resume()
+    assert not win.menu
+
+
+def test_the_bark_of_a_big_tree_is_not_a_menu_page(win):
+    # Colours and shares as measured where it happened: all of them are in the wood of the status page as well.
+    colours = [(100, 64, 36), (88, 52, 28), (112, 76, 48), (100, 80, 52), (88, 68, 44), (72, 52, 32), (112, 92, 64)]
+    pick = np.random.default_rng(2).choice(len(colours), (200, 20), p=[0.34, 0.22, 0.16, 0.10, 0.08, 0.06, 0.04])
+    bark = np.array(colours, np.uint8)[pick]
+
+    def tree(f):
+        f = f.copy()
+        f[:, 300:] = bark
+        return f
+
+    win.colours = tree
+    game = Game(win, World())
+    rep = game.walk_steps("right", 2)
+    assert win.pos == (0, 2) and "走了 2 步" in rep.text, rep.text
+    assert "菜单" not in game.wait(1).text and game.situation() == "map"
+    win.colours = lambda f: tint(tree(f))
+    assert read_text_state(win.capture()).kind == "none"
+
+
+def lava(which: int) -> np.ndarray:
+    """Two pieces of lava as recorded, both taken for the ▼ of a finished page: the shore, and what shows beside a head."""
+    shades = {
+        "a": (252, 200, 112), "b": (240, 184, 96), "c": (252, 220, 132), "d": (224, 164, 84), "e": (212, 144, 72), "f": (236, 200, 164),
+        "g": (220, 184, 140), "h": (144, 84, 44), "i": (132, 72, 32), ".": (0, 0, 0), "k": (48, 16, 0), "l": (164, 160, 144),
+        "m": (64, 52, 36), "n": (180, 108, 84), "o": (196, 132, 108), "r": (156, 128, 88), "s": (168, 144, 108), "t": (196, 180, 144),
+        "u": (136, 120, 88), "w": (184, 164, 124), "x": (148, 136, 104), "y": (188, 180, 152),
+    }
+    rows = (
+        ("abbbaabaabbb", "bcaaaaaaaabb", "dbbbaaaaaaab", "dbbaaaaabbbb", "edbbaafgbbbb", "eedbbaffggbb", "hedbbafabbaa", "ieedbbabbacc"),
+        ("..oaaabaaa..", ".oaaaaaaaklm", "naaaaaaakm.u", "rstaaaaab.uu", "wtrwaaabbxyx", "wrssrabaxyyx", "rsttwubc.yyx"),
+    )[which]
+    return np.array([[shades[c] for c in row] for row in rows], np.uint8)
+
+
+@pytest.mark.parametrize("which", (0, 1))
+def test_glowing_lava_is_not_the_arrow_of_a_finished_page(win, which):
+    piece = lava(which)
+    h, w = piece.shape[:2]
+
+    def glow(f):
+        f = f.copy()
+        if win.pos != (0, 0) or win.t > 5:
+            f[84 : 84 + h, 185 : 185 + w] = piece
+        return f
+
+    win.colours = glow
+    game = Game(win, World())
+    rep = game.walk_steps("up", 20)  # to the shore
+    assert win.pos == (8, 0) and "走了 8 步，然后被挡住了" in rep.text, rep.text
+    assert (9, 0) in game.world.area.blocked and "space" not in win.taps
+    rep = game.walk_steps("down", 3)  # and away again
+    assert win.pos == (5, 0) and "走了 3 步" in rep.text, rep.text
+
+
+def test_the_arrow_of_a_finished_page_is_seen_in_front_of_lava():
+    glow, rim = (240, 184, 96), (40, 48, 48)
+    f = np.full((200, 320, 3), glow, np.uint8)
+    for k in range(5):
+        f[60 + k, 239 + k : 250 - k] = rim
+        f[60 + k, 240 + k : 249 - k] = (244, 228, 108)
+    f[65, 244] = rim
+    assert read_text_state(f).kind == "talk" and read_text_state(f).complete
+    f[(f == rim).all(2)] = glow  # the same shape without the dark rim is no arrow
+    assert read_text_state(f).kind == "none"
+
+
+@pytest.mark.parametrize("lost", (0, 1, 2))
+def test_saving_while_the_map_still_fades_in_after_a_battle(win, lost):
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    win.lose_taps = lost  # the game does not listen yet
+    rep = game.save_game("here", {})
+    assert win.saved == [2] and "已存到进度 2" in rep.text and not win.menu, rep.text
+
+
+@pytest.mark.parametrize("goods", (1, 2))
+def test_saving_with_the_item_list_open(win, goods):
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    win.goods = goods
+    rep = game.save_game("here", {})
+    assert win.saved == [2] and not win.menu and not win.goods, rep.text
+
+
+def test_saving_in_a_fight_fails_without_pressing_on(win):
+    g, f = fight(win)
+    n = len(win.taps)
+    assert "存档失败" in g.save_game("here", {}).text and not win.saved
+    assert win.taps[n:].count("esc") <= 5
+
+
+def test_two_maps_of_one_place_are_joined(win, tmp_path):
+    win.pos = (0, 6)
+    game = Game(win, World(tmp_path))
+    game.walk_steps("right", 2)
+    game.world.area.name = "town"
+    game.walk_steps("right", 3)  # through the door
+    win.room, win.pos = 1, (-8, -8)  # back in the first room, at a side never seen
+    game.walk_steps("up", 1)
+    assert game.world.area.name == "" and len(game.world.areas) == 2
+    game.world.area.marks["corner"] = game.world.pos
+    game.world.area.name = "market"
+    for _ in range(4):
+        game.walk_steps("right", 5)
+        game.walk_steps("up", 3)
+    w = game.world
+    assert w.area.name == "town" and len(w.areas) == 1 and add(w.pos, (0, 6)) == win.pos
+    assert w.area.marks == {"corner": (-7, -14), "market": (-8, -14)}
+    again = World(tmp_path)
+    assert sorted(again.areas) == sorted(w.areas) and again.areas[w.area.id].marks["corner"] == (-7, -14)
+
+
+def ripple(win, far=3.4):
+    """Every row of the picture sways to the sides, a little further on in every picture."""
+    count = iter(range(10**9))
+
+    def sway(f):
+        t, out = next(count), f.copy()
+        for y in range(len(f)):
+            out[y] = np.roll(f[y], round(far * np.sin(y / 5 + t / 2)), 0)
+        return out
+
+    win.colours = sway
+
+
+SWAYS = pytest.mark.parametrize("grain, far", ((10, 3.4), (5, 2.4)))  # flowers and gravel: a small sway changes half of it
+
+
+@SWAYS
+def test_a_rippling_place_is_one_place(win, grain, far):
+    win.rooms[1] = room(1, grain=grain)
+    ripple(win, far)
+    game = Game(win, World())
+    game.walk_steps("right", 3)
+    game.world.lost()  # as after a battle
+    game.sync()
+    game.walk_steps("up", 2)
+    assert list(game.world.areas) == [1] and game.world.pos == win.pos == (2, 3)
+    assert min(game.world.area.match(win.capture(), win.pos) for _ in range(12)) > 0.9  # whatever the sway
+    assert game.world.area.match(win.capture(), (0, 0)) < 0.5
+
+
+@pytest.mark.parametrize("hunter, end", ((9, None), (2.5, "进入了战斗")))
+def test_after_a_fight_we_run_before_the_next_one_begins(win, hunter, end):
+    """The place is new to us, its picture never rests, the arrows do nothing at first, and somebody attacks again soon."""
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    ripple(win)
+    sway = win.colours
+    win.colours = lambda f: f if win.spoils or win.fight else sway(f)
+    g.fight.begin()
+    win.room, win.pos, win.spoils, win.deaf, win.hunter = 2, (6, 5), True, 1.5, hunter
+    g.world.lost()
+    last = g.world.last
+    r = g.walk_legs([("left", 3), ("down", 12)])
+    assert len(r.pages) == 1 and win.taps == ["space"] and r.ok, r.text
+    assert len(g.world.areas) == 1 and g.world.last == last and not g.world.areas[1].exits, "the map to count steps on is gone"
+    if end:
+        assert end in r.text and win.fight and g.world.area is None, r.text
+    else:
+        assert win.pos == (-6, 2) and "左上走了 3 步，向左下走了 12 步。" in r.text and not win.fight, r.text
+
+
+def monster(win, w=110):
+    """Something big stands beside us and hides a part of the picture: 14% if it is 110 wide."""
+    calm = win.colours
+
+    def draw(f):
+        f = calm(f).copy()
+        if not (win.spoils or win.fight):
+            f[70:150, 20 : 20 + w] = (200, 40, 30)
+        return f
+
+    win.colours = draw
+
+
+def test_ripples_are_told_from_what_really_moves(win):
+    ripple(win)
+    a, b = win.capture(), win.capture()
+    assert vision.changed(a, b) > 0.02 and vision.only_ripples(a, b)
+    assert not vision.only_ripples(a, np.roll(a, 1, 1)), "the picture scrolls"
+    assert not vision.only_ripples(a, (b * 0.7).astype(np.uint8)), "it fades"
+    win.pos = (0, 1)
+    assert not vision.only_ripples(b, win.capture()), "a step"
+
+
+def test_a_won_fight_is_over_although_the_place_is_new_and_ripples(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    g.fight.begin()
+    win.room, win.pos, win.spoils = 2, (3, 3), True
+    g.world.lost()
+    ripple(win)
+    sway = win.colours
+    win.colours = lambda f: f if win.spoils or win.fight else sway(f)
+    g.sync()  # the player looks at the spoils
+    win.tap("space")
+    t = win.t
+    r = g.walk_steps("right", 3)
+    assert win.pos == (3, 6) and win.t - t < 2.5, (r.text, win.t - t)
+
+
+def test_a_message_in_the_middle_of_a_fight_does_not_end_it(win):
+    g, f = fight(win)
+    f.speech = [1]
+    g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert not g.fight.ended
+    one = win.capture().copy()
+    one[60:85, 80:180] = vision.BOX
+    assert not vision.spoils(one)
+    one[105:130, 60:190] = vision.BOX
+    assert vision.spoils(one)
+
+
+def test_the_place_is_kept_while_walking_with_single_keys_beside_a_monster(win):
+    win.free[1] |= {(0, r) for r in range(-14, 9)}
+    win.pos = (0, 8)
+    g = Game(win, World())
+    g.walk_steps("left", 20)
+    g.walk_steps("right", 20)
+    monster(win)
+    g.press(["left"] * 15)
+    assert g.world.area and g.world.pos == (0, -15) and win.pos == (0, -7)
+    g.world.lost()  # another fight
+    g.sync()
+    assert g.world.area and g.world.pos == (0, -15) and len(g.world.areas) == 1
+
+
+def test_where_we_stood_before_a_fight_a_big_monster_does_not_matter(win):
+    g = Game(win, World())
+    g.walk_steps("up", 2)
+    home = g.world.area
+    monster(win, 210)
+    assert 0.72 < home.match(win.capture(), (2, 0)) < 0.8
+    g.world.lost()
+    assert g.sync() is not None and g.world.area is home and g.world.pos == (2, 0)
+    g.world.lost()
+    g.world.last = (home.id, (2, 3))  # three steps away it is not enough
+    assert not g.world.recognise(win.capture())
+
+
+def test_a_rippling_place_with_a_monster_in_it(win):
+    win.rooms[1] = room(1, grain=5)  # so fine that a ripple changes more than half of it
+    g = Game(win, World())
+    g.walk_steps("up", 2)
+    ripple(win)
+    monster(win, 210)
+    home = g.world.area
+    assert min(home.match(win.capture(), (2, 0)) for _ in range(12)) > 0.7
+    assert max(home.match(win.capture(), p) for p in ((0, 0), (2, 1), (1, 0), (2, 2)) for _ in range(6)) < 0.55
+
+
+@pytest.mark.parametrize("sways", (False, True))
+def test_a_monster_drawn_on_the_map_goes_once_we_see_the_ground(win, sways):
+    if sways:
+        ripple(win)
+    calm = win.colours
+    monster(win, 150)
+    win.pos = (0, -4)
+    g = Game(win, World())
+    g.sync()
+    a = g.world.new_area(win.capture())  # new ground, the monster included
+    win.colours = calm
+    fits = lambda: min(a.match(win.capture(), g.world.pos) for _ in range(12))  # noqa: E731 (used at once)
+    assert KNOWN_AREA < fits() < 0.9
+    g.walk_steps("right", 5)
+    g.walk_steps("left", 5)
+    assert g.world.pos == (0, 0) and win.pos == (0, -4) and fits() > 0.95
+
+
+def test_whoever_follows_us_is_not_drawn_on_known_ground(win):
+    win.rooms[1] = room(1, grain=5)  # so fine that no picture passes for one without ripples
+    ripple(win)
+    g = Game(win, World())
+    g.walk_steps("right", 6)
+    a = g.world.area
+    before, seen = a.canvas.copy(), a.seen.copy()
+    calm = win.colours
+
+    def friend(f):
+        f = calm(f).copy()
+        f[70:118, 110:130] = (230, 230, 230)  # as wide as in the game
+        return f
+
+    win.colours = friend
+    g.walk_steps("left", 6)
+    white = (a.canvas == 230).all(2) & ~(before == 230).all(2)
+    assert g.world.pos == win.pos == (0, 0) and not white[seen].any()
+
+
+def test_after_a_defeat_we_are_where_the_game_was_saved(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    g.walk_steps("down", 1)
+    g.save_game("start", {})
+    g.walk_steps("right", 7)
+    g._left = (1, win.pos, "down")  # the last fight began on a step down
+    g.fight.begin()
+    win.fight = FakeFight()
+    win.fight.mode = "lost"
+    g.sync()
+    assert g.fight.lost
+    win.fight, win.pos = None, (0, 0)
+    monster(win)
+    r = g.walk_steps("up", 2)
+    assert list(g.world.areas) == [1] and g.world.pos == win.pos == (2, 0) and not g.world.area.exits, r.text
+
+
+def test_after_loading_an_older_game_a_defeat_leads_back_to_that_one(win):
+    g = Game(win, World())
+    g.saves = {"2": {"time": 5, "label": "", "place": [1, [0, 0]]}, "3": {"time": 9, "label": "", "place": [1, [4, 4]]}}
+    g._defeated()
+    assert g.world.last == (1, (4, 4))
+    g.saves["2"]["loaded"] = 12
+    g._defeated()
+    assert g.world.last == (1, (0, 0))
+
+
+@pytest.mark.parametrize("n, exits", ((2, 1), (7, 0)))
+def test_far_from_where_we_came_in_there_is_no_way_out(win, n, exits):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    g._left = (1, (1, 0), "up")  # a fight began on this step, perhaps behind an exit
+    g.world.lost()
+    win.room, win.pos = 2, (0, -5)
+    g.press(["right"] * n)
+    g.walk_steps("up", 1)
+    assert len(g.world.areas) == 2 and len(g.world.area.exits) == exits
+
+
+def test_maps_are_joined_although_a_monster_is_drawn_on_one(win):
+    win.pos = (0, -8)
+    g = Game(win, World())
+    g.walk_steps("right", 14)
+    g.save_game("before", {})
+    g.world.last = None
+    g.world.lost()
+    monster(win)
+    second = g.world.new_area(win.capture())  # not recognised, for whatever reason
+    g.saves["3"] = {"time": 1, "label": "after", "place": [second.id, [0, 0]]}
+    first = g.world.areas[1]
+    first.exits[(0, 14)] = ("down", second.id, (0, 0))
+    first.exits[(0, 7)] = ("down", second.id, (0, 0))  # seven steps of plain ground from there
+    first.exits[(0, 3)] = ("up", 5, (0, 0))
+    g.walk_steps("left", 6)
+    g.walk_steps("left", 6)
+    g.compare_maps()
+    assert list(g.world.areas) == [1] and add(g.world.pos, (0, -8)) == win.pos
+    assert list(first.exits) == [(0, 3)]
+    assert [s["place"] for s in g.saves.values()] == [[1, (0, 14)]] * 2
+
+
+def test_legs_on_a_known_map(win):
+    win.free[1] -= {(0, 3)}
+    g = Game(win, World())
+    g.walk_steps("right", 1)
+    r = g.walk_legs([("right", 5), ("up", 2), ("right", 3)])
+    assert g.world.pos == win.pos == (2, 5) and "走了 1 步被挡住，" in r.text and (0, 3) in g.world.area.blocked, r.text
+    assert "新地方" in g.walk_legs([("down", 2), ("right", 9), ("up", 1)]).text and win.room == 2
+
+
+def test_legs_do_not_choose_anything_or_walk_in_a_fight(win):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    win.spoils = True  # two boxes without a fight: a choice
+    r = g.walk_legs([("right", 5)])
+    assert "没有走动" in r.text and win.spoils and not win.taps and not r.ok, r.text
+    win.spoils, win.fight = False, FakeFight()
+    r = g.walk_legs([("right", 5)])
+    assert "正在战斗" in r.text and not win.taps and win.pos == (1, 0), r.text
+
+
+def test_legs_while_an_unknown_map_still_fades_in(win):
+    g = Game(win, World())
+    win.room, win.fade_until = 2, win.t + 1.2
+    r = g.walk_legs([("right", 4)])
+    assert win.pos == (0, 4) and "走了 4 步。" in r.text, r.text
+
+
+@SWAYS
+def test_two_maps_of_a_rippling_place_are_joined(win, grain, far):
+    win.rooms[1] = room(1, grain=grain)
+    ripple(win, far)
+    win.pos = (0, 6)
+    game = Game(win, World())
+    game.walk_steps("right", 5)
+    win.room, win.pos = 1, (-8, -8)
+    game.walk_steps("up", 1)
+    assert len(game.world.areas) == 2
+    for _ in range(4):
+        game.walk_steps("right", 5)
+        game.walk_steps("up", 3)
+    assert len(game.world.areas) == 1 and add(game.world.pos, (0, 6)) == win.pos
+
+
+@SWAYS
+def test_a_ripple_leaves_no_trace_on_the_map(win, grain, far):
+    win.rooms[1] = room(1, grain=grain)
+    game = Game(win, World())
+    game.walk_steps("right", 6)
+    before, seen = game.world.area.canvas.copy(), game.world.area.seen.copy()
+    calm = win.colours
+    ripple(win, far)
+    for way in ("left", "up", "right", "down"):
+        game.walk_steps(way, 6)
+    a, win.colours = game.world.area, calm
+    assert game.world.pos == win.pos and (a.canvas[seen] == before[seen]).all()
+    v = win.capture()
+    x, y = a._corner(win.pos)
+    part = np.s_[y : y + 200, x : x + 320]
+    off = abs(a.canvas[part].astype(int) - v).max(2) > 14
+    assert off[a.seen[part] & _mask].mean() < 0.1, "new ground is drawn as if nothing had moved"
+
+
+@SWAYS
+def test_a_place_only_seen_rippling_is_found_again(win, grain, far):
+    win.rooms[1] = room(1, grain=grain)
+    ripple(win, far)
+    win.pos = (-8, -8)
+    game = Game(win, World())
+    for way in ("up", "right", "up", "right"):
+        game.walk_steps(way, 8)
+    assert add(game.world.pos, (-8, -8)) == win.pos == (8, 8) and list(game.world.areas) == [1]
+    assert min(game.world.area.match(win.capture(), game.world.pos) for _ in range(12)) > 0.9
+
+
+def test_joining_maps_removes_the_exits_that_were_none(win):
+    game = Game(win, World())
+    game.walk_steps("right", 5)  # the last step leads through the door
+    w, first = game.world, game.world.areas[1]
+    split = Area(7)
+    split._fit((0, 0))
+    split.visited, split.exits = {(0, 0), (0, 1)}, {(0, 0): ("left", 1, (3, 3)), (4, 4): ("up", 2, (0, 0))}
+    w.areas[7] = split
+    first.exits[(3, 3)] = ("right", 7, (0, 0))  # cut off by a battle in the middle of the room
+    real = dict(first.exits)
+    w.merge(split, first, (3, 3))
+    assert first.exits == {p: e for p, e in real.items() if e[1] == 2} | {(7, 7): ("up", 2, (0, 0))}
+
+
+def test_travel_to_a_mark_beside_the_way_keeps_to_known_ground(win):
+    win.free[1] -= {(u, 0) for u in range(-7, 9)}  # a long wall, open at one end
+    game = Game(win, World())
+    win.pos = (4, 2)
+    game.walk_steps("down", 12)
+    game.walk_steps("left", 4)
+    game.walk_steps("up", 12)
+    assert win.pos == (4, -2)
+    game.world.area.marks["chest"] = add(game.world.pos, (0, 3))  # on the other side, one step off the way we came
+    before = set(game.world.area.blocked)
+    rep = game.travel("chest")
+    assert win.pos == (4, 1) and game.world.area.blocked == before, rep.text
+    assert "前往chest" in rep.text and "走到 (0, -1)" in rep.text, rep.text
+
+
+def test_a_point_on_the_big_map_stays_the_same_point_while_we_walk(win):
+    """The small map beside every game picture had taken its place: the walk set off for a tile 146 steps away."""
+    game = Game(win, World())
+    game.walk_steps("up", 2)
+    w = game.world
+    w.map_picture((960, 720))
+    points = [(300, 200), (480, 360), (232, 600)]
+    before = [w.map_tile_at(*p) for p in points]
+    for key in ("right", "up"):
+        game.walk_steps(key, 3)
+        game.picture()
+    w.area._fit((40, 40))  # new ground far away: the map gets larger
+    assert [w.map_tile_at(*p) for p in points] == before
+    game.walk_steps("down", 5)
+    game.walk_steps("right", 12)
+    game.walk_steps("up", 1)
+    assert w.area.id == 2 and w.map_tile_at(*points[0]) is None  # that map shows another area
+
+
+def test_a_short_cry_is_text_and_no_obstacle(win):
+    """"…!!" held the hero in front of a door, and the door was kept as an obstacle for good."""
+    win.cries = {(1, (0, 2))}
+    game = Game(win, World())
+    rep = game.walk_steps("right", 5)
+    assert win.pos == game.world.pos == (0, 2) and len(rep.pages) == 1 and not win.cry, rep.text
+    assert not game.world.area.blocked
+    game.walk_steps("right", 3)
+    assert win.pos == (0, 5)
+
+
+@pytest.mark.parametrize("door", [0, 1, None])
+def test_a_door_that_was_shut_is_tried_again(win, door):
+    wall = {(2, r) for r in range(-8, 9)}
+    win.free[1] -= wall
+    game = Game(win, World())
+    for r in (0, 1):  # the door was shut when we came from this side…
+        win.pos = (0, r)
+        game.walk_steps("up", 4)
+        assert win.pos == (1, r)
+    win.pos = (3, 1)  # …and we have been behind it, by another way
+    game.walk_steps("up", 3)
+    game.walk_steps("left", 1)
+    game.world.area.marks["behind"] = game.world.pos
+    game.walk_steps("down", 3)
+    win.pos = (1, 0)
+    game.walk_steps("down", 1)
+    assert win.pos == game.world.pos == (0, 0) and {(2, 0), (2, 1)} <= game.world.area.blocked
+    if door is not None:
+        win.free[1].add((2, door))
+    rep = game.travel("behind")
+    if door is None:
+        assert "处障碍" in rep.text and {(2, 0), (2, 1)} <= game.world.area.blocked, rep.text
+    else:
+        assert win.pos == (6, 0) and (2, door) not in game.world.area.blocked, rep.text
+
+
+@pytest.mark.parametrize("gone", [True, False])
+@pytest.mark.parametrize("goal", [(4, 0), (6, 0)])
+def test_an_old_obstacle_on_ground_never_walked_is_tried_again(win, goal, gone):
+    """A monkey sat on the only branch. It left, but its tile stayed an obstacle, and nobody had been behind it yet."""
+    win.free[1] = {(u, 0) for u in range(9)}  # a branch, nothing beside it
+    win.free[1].discard((4, 0))
+    game = Game(win, World())
+    area = game.world.area or game.world.new_area(win.capture())
+    game.walk_steps("up", 8)
+    assert win.pos == game.world.pos == (3, 0) and area.blocked == {(4, 0)}
+    area.blocked |= {(u, r) for u in range(-1, 4) for r in (-1, 1)} | {(-1, 0)}  # felt out before
+    before = set(area.blocked)
+    if gone:
+        win.free[1].add((4, 0))
+    t = win.t
+    rep = game.walk_to(*click((goal[0] - 3, 0)))
+    if gone:
+        assert win.pos == game.world.pos == goal and (4, 0) not in area.blocked, rep.text
+    else:
+        assert win.pos == (3, 0) and before <= area.blocked and win.t - t < 5, rep.text
+        assert ("走不上去" if goal == (4, 0) else "没有路") in rep.text, rep.text
+
+
+def test_talking_to_somebody_behind_an_old_obstacle(win):
+    win.free[1] = {(u, 0) for u in range(6)} - {(3, 0)}
+    win.talkers[(6, 0)] = [1]
+    game = Game(win, World())
+    area = game.world.area or game.world.new_area(win.capture())
+    game.walk_steps("up", 8)
+    area.blocked |= {(u, r) for u in range(-1, 3) for r in (-1, 1)} | {(-1, 0)}
+    win.free[1].add((3, 0))
+    rep = game.talk_to(*click((4, 0)))
+    assert win.pos == (5, 0) and len(rep.pages) == 1, rep.text
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_an_old_obstacle_on_the_straight_way_is_tried_before_giving_up(win, gone):
+    """Tiles beside the branch that nobody had tried yet used up all the bumps, and the monkey's tile was left out."""
+    win.free[1] = {(u, 0) for u in range(-8, 9)} - {(4, 0)}
+    game = Game(win, World())
+    area = game.world.area or game.world.new_area(win.capture())
+    game.walk_steps("up", 8)
+    assert win.pos == (3, 0) and area.blocked == {(4, 0)}
+    if gone:
+        win.free[1].add((4, 0))
+    t = win.t
+    rep = game.walk_to(*click((4, 0)))
+    if gone:
+        assert win.pos == game.world.pos == (7, 0) and (4, 0) not in area.blocked, rep.text
+    else:
+        assert "处障碍" in rep.text and (4, 0) in area.blocked and win.t - t < 20, rep.text
+
+
+@pytest.mark.parametrize("n", [1, 2, 5])
+def test_no_step_too_far_where_painting_the_map_takes_long(win, monkeypatch, n):
+    """Glowing lava: every tile took 0.1 s to paint while the arrow was still held."""
+    paint = Area.paint
+
+    def slow(self, *a, **kw):
+        win.sleep(0.1)
+        paint(self, *a, **kw)
+
+    monkeypatch.setattr(Area, "paint", slow)
+    game = Game(win, World())
+    rep = game.walk_steps("up", n)
+    assert win.pos == game.world.pos == (n, 0) and f"走了 {n} 步" in rep.text, rep.text
+
+
+@pytest.mark.parametrize("aside", [1, -1, 3, -3])  # 3: the game itself moves the hero over at the end of a bridge
+@pytest.mark.parametrize("n", [3, 8])
+def test_somebody_pushes_us_aside(win, aside, n):
+    """The tiles on the line still fitted by 0.66, and the map was drawn one tile beside itself from there on."""
+    bricks(win)
+    game = Game(win, World())
+    game.walk_steps("up", 8)
+    game.walk_steps("down", 8)
+    win.pushes[(1, (3, 0))] = (3, aside)
+    game.walk_steps("up", n)
+    assert game.world.pos == win.pos == (n, aside)
+    assert game.world.area.match(win.capture(), win.pos) > 0.95
+
+
+def test_a_known_way_does_not_lead_over_an_exit(win):
+    """The map had slipped by one tile, so the way walked before lay on the doorstep: in and out of the shop, again and again."""
+    game = Game(win, World())
+    game.walk_steps("right", 9)  # through the door
+    game.walk_steps("left", 9)
+    w = game.world
+    assert win.room == 1 and w.area.id == 1
+    (door, exit), = [x for x in w.area.exits.items() if x[0] not in w.area.guesses]
+    w.area.visited |= {add(door, (u, 0)) for u in range(-4, 5)}
+    a, b = add(door, (-3, 0)), add(door, (3, 0))
+    assert w.area.path(a, b, walked_only=True) is None and b not in w.area._reach(a)
+    path, at = w.area.path(a, b), a
+    for k in path:
+        at = add(at, DIRS[k])
+        assert at != door
+    assert at == b
+    assert w.area.path(a, door, walked_only=True) == ["up"] * 3  # to the door itself we still get
+    w.area.guesses.add(door)  # where we only arrived one can walk on
+    assert w.area.path(a, b, walked_only=True) == ["up"] * 6
+
+
+def test_a_way_round_is_taken_before_an_old_obstacle_is_tried_again(win):
+    win.free[1] -= {(2, r) for r in range(-3, 2)}
+    game = Game(win, World())
+    game.walk_to(*click((5, 0)))
+    old = set(game.world.area.blocked)
+    game.walk_to(*click((-5, 0)))
+    assert win.pos == (0, 0) and old
+    game._begin_walk()
+    assert not game.world.area.bumped
+    game.walk_path_to((5, 0))
+    assert win.pos == (5, 0) and not game.world.area.bumped & old  # they were left alone
+
+
+def test_no_wandering_off_to_talk_to_something_behind_a_wall(win):
+    win.free[1] -= {(u, 2) for u in range(-7, 9)}  # the way round is at the far end
+    game = Game(win, World())
+    win.pos = (3, 0)
+    x, y = on_screen((0, 4))
+    rep = game.talk_to(x, y)
+    assert "没能走到" in rep.text and abs(win.pos[0] - 3) <= 8, rep.text
+
+
+def test_travel_uses_stairs_within_one_map(win):
+    win.doors = {(1, (0, 5)): (1, (-6, -8)), (1, (-6, -9)): (1, (0, 4))}  # the same picture holds both floors
+    win.free[1] -= {(u, r) for u in range(-8, 9) for r in range(-8, 9) if u + r in (-6, -7)}  # a wall between them
+    game = Game(win, World())
+    game.walk_steps("right", 2)
+    game.world.area.marks["below"] = (0, 0)
+    game.walk_steps("right", 5)
+    assert win.pos == (-6, -8)
+    game.walk_steps("down", 2)
+    game.world.area.marks["above"] = game.world.pos
+    n = len(game.world.areas)
+    rep = game.travel("below")
+    assert win.pos == (0, 0) and len(game.world.areas) == n, rep.text
+    rep = game.travel("above")
+    assert win.pos == (-8, -8), rep.text
+
+
+def test_an_exit_within_one_map_shows_where_it_comes_out(win):
+    win.doors[(1, (0, 5))] = (1, (-6, -8))
+    game = Game(win, World())
+    game.walk_steps("right", 5)
+    w = game.world
+    assert win.pos == w.pos == (-6, -8) and w.area.exits[(0, 4)] == ("right", 1, (-6, -8))
+    w.area.name = "hall"
+    w.areas[2] = Area(2, "cave")
+    w.connect(1, (8, 0), "up", 2, (0, 0))
+    text = w.describe()
+    assert "(0, 4) right → 本区域 (-6, -8)" in text and "(8, 0) up → #2「cave」" in text, text
+
+    def blue_on_the_way():
+        picture = np.asarray(w.map_picture((960, 720))).astype(int)
+        blue = abs(picture - (120, 220, 255)).max(2) < 40
+        tiles = np.array([w.map_tile_at(x, y) for y, x in np.argwhere(blue)])
+        return (abs(tiles - (-3, -2)).sum(1) <= 1).any()  # halfway between the two ends
+
+    assert blue_on_the_way()
+    w.area.exits = {p: (k, 2, (0, 0)) for p, (k, _, _) in w.area.exits.items()}
+    assert not blue_on_the_way()  # an exit to another area has no other end on this picture
+
+
+def test_a_step_too_far_into_a_hole_is_no_second_exit(win):
+    """The picture changed only while we were already walking back, and the way back was kept as the way out."""
+    win.holes[(1, (0, 5))] = (1, (-6, -8))
+    game, run = Game(win, World()), Game._run
+
+    def too_far(key, n):  # the key is held a little too long
+        k, event = run(game, key, n + (key == "right"))
+        return k, event
+
+    game._run = too_far
+    game.walk_to(*click((0, 4)))
+    w = game.world
+    assert win.pos == w.pos == (-6, -8)
+    assert {p: e for p, e in w.area.exits.items() if p not in w.area.guesses} == {(0, 4): ("right", 1, (-6, -8))}
+
+
+def bricks(win):
+    """Much of the picture looks the same wherever we stand: it fits a wrong tile by 0.6 to 0.7."""
+    wall = room(5)[..., 0] < 126
+    win.rooms[1][wall] = (90, 70, 50)
+
+
+@pytest.mark.parametrize("goal", [4, 5, 6])
+def test_stairs_the_game_climbs_by_itself_are_left_the_way_we_entered_them(win, goal):
+    """Tiles that only looked alike were found on the way up, and the steps to correct them were kept as the way out."""
+    bricks(win)
+    win.stairs[(1, (3, 0))] = (2, (0, -6))
+    game = Game(win, World())
+    rep = game.walk_to(*click((goal, 0)))
+    assert "向右上走时整个画面变了" in rep.text, rep.text
+    game.walk_steps("up", 2)
+    w = game.world
+    assert win.room == 2 and w.area.id == 2
+    # Where the climb begins, or one tile on: that is what its first moment looks like.
+    assert w.areas[1].exits in ({(3, 0): ("up", 2, (0, 0))}, {(4, 0): ("up", 2, (0, 0))})
+
+
+def test_a_place_that_has_changed_is_no_staircase(win):
+    """It fits the map as badly as the stairs do, but it stands still."""
+    game = Game(win, World())
+    game.walk_steps("up", 5)
+    game.walk_steps("down", 5)
+    bricks(win)
+    win.rooms[1][room(5)[..., 0] < 100] = room(1)[room(5)[..., 0] < 100]
+    f = win.capture()
+    assert 0.55 < game.world.area.match(f, (0, 0)) < 0.8
+    rep = game.walk_to(*click((4, 0)))
+    assert win.pos == game.world.pos == (4, 0), rep.text
+
+
+def test_a_door_kept_twice_is_put_right_when_the_map_is_loaded(tmp_path):
+    a = Area(1, "", {(0, r) for r in range(6)} | {(4, r) for r in range(4)} | {(6, 0), (6, 1), (6, 2)})
+    real = {(0, 4): ("right", 1, (-6, -8)), (3, 0): ("up", 2, (0, 0)), (3, 1): ("up", 2, (0, 0))}
+    real |= {(4, 1): ("right", 2, (0, 0)), (4, 2): ("left", 2, (0, 0))}  # walked on both sides: no telling
+    real |= {(6, 1): ("right", 2, (0, 0)), (6, 2): ("left", 3, (0, 0))}  # two different places
+    a.exits = {(0, 5): ("left", 1, (-6, -8)), **real}  # whichever was found first
+    a.seen[500:700, 700:1000] = True
+    a.save(tmp_path)
+    assert Area.load(tmp_path / "001.json").exits == real
+
+
+def test_labels_on_the_maps_keep_apart_and_inside(win, monkeypatch):
+    from PIL import ImageDraw
+
+    from pal_llm.vision import enlarge
+
+    game = Game(win, World())
+    game.walk_steps("right", 3)
+    w = game.world
+    w.areas[2] = Area(2, "a cave with quite a long name")
+    for p in ((0, 3), (1, 3), (0, 4), (4, 5), (5, 5), (4, 6)):  # some in a heap, some at the right edge
+        w.connect(1, p, "right", 2, (0, 0))
+    w.area.marks["the mouth of the cave"] = (0, 3)
+    drawn, write = [], ImageDraw.ImageDraw.text
+
+    def text(self, xy, text, **kw):
+        if "cave" in text:
+            drawn.append(self.textbbox(xy, text, font=kw["font"], stroke_width=kw["stroke_width"]) + self.im.size)
+        write(self, xy, text, **kw)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    for draw in (lambda: w.map_picture((960, 720)), lambda: w.overlay(enlarge(win.capture()))):
+        drawn.clear()
+        draw()
+        assert len(drawn) == 7
+        for i, (l, t, r, b, width, height) in enumerate(drawn):
+            assert l >= 0 and t >= 0 and r <= width and b <= height
+            assert not any(l < o[2] - 1 and o[0] < r - 1 and t < o[3] - 1 and o[1] < b - 1 for o in drawn[:i])
+
+
+def test_the_big_map_shows_where_ground_was_never_tried():
+    """A strip walked along, with a branch of the same floor to either side that runs off what was seen. The lower one
+    begins with a kind of floor walked on so rarely that it proves little."""
+    from pal_llm.vision import FEET
+    from pal_llm.world import ENDS, UNSURE, UNTRIED
+
+    a = Area(1, "", {(u, r) for u in (0, 1) for r in range(40)}, {(12, 6)})
+    y, x = np.mgrid[: a.seen.shape[0], : a.seen.shape[1]]
+    v, w = (x - a.origin[0] - FEET[0]) / 16, (y - a.origin[1] - FEET[1]) / 8
+    u, r = np.round((v - w) / 2), np.round((v + w) / 2)
+    floor = (u >= 0) & (u <= 1) & (r >= 0) & (r < 40) | (u > 1) & (abs(r - 6) <= 1) | (u < 0) & (abs(r - 21) <= 1)
+    a.canvas[:] = (120, 90, 60)  # rock
+    a.canvas[floor] = (50, 80, 40)
+    a.canvas[(abs(r - 21) <= 1) & ((u == 0) | (u == -1))] = (90, 90, 100)
+    a.seen[400:1000, 500:1500] = True
+    world = World()
+    world.areas[1], world.area, world.pos = a, a, (0, 30)
+    picture = np.asarray(world.map_picture((960, 720))).astype(int)
+
+    def tiles(colour):
+        found = np.argwhere(abs(picture - colour).max(2) < 20)
+        return {world.map_tile_at(x, y) for y, x in found}
+
+    sure, unsure = tiles(ENDS), tiles(UNSURE)
+    assert sure and all(u > 25 and abs(r - 6) <= 2 for u, r in sure), sure
+    assert unsure and all(u < -25 and abs(r - 21) <= 2 for u, r in unsure), unsure
+
+    ground, ends = a.untried()
+    assert {p for p in ground if p[0] > 0} >= {(u, r) for u in range(5, 25) for r in (5, 6, 7)} - {(12, 6)}
+    assert {p for p in ground if p[0] < 0} >= {(u, r) for u in range(-25, -3) for r in (20, 21, 22)}
+    assert all(sure == (u > 0) and (u > 4 or u < -3) and abs(r - (6 if u > 0 else 21)) <= 1 for (u, r), sure in ground.items())
+    x, y = next((x, y) for y in range(720) for x in range(960) if world.map_tile_at(x, y) == (15, 6))
+    assert picture[y + 3, x][2] > picture[y + 3, x][1] > picture[y + 3, x][0]  # tinted UNTRIED
+    assert UNTRIED[2] > UNTRIED[1] > UNTRIED[0]
+    small = np.asarray(world.map_picture((236, 716), labels=False)).astype(int)
+    assert not (abs(small - ENDS).max(2) < 20).any()  # the small one beside every game picture stays as it was
+
+
+def test_travel_finds_another_way_when_an_exit_is_closed(win):
+    win.doors[(1, (9, 0))], win.doors[(2, (-9, 0))] = (2, (-8, 0)), (1, (8, 0))
+    game = Game(win, World())
+    game.walk_steps("right", 9)  # through the first door
+    game.walk_steps("right", 8)
+    assert win.room == 2
+    game.world.area.name = "cave"
+    game.walk_steps("down", 9)  # back through the second
+    game.walk_steps("down", 1)
+    assert (win.room, win.pos) == (1, (7, 0))
+    for key, n in (("down", 7), ("right", 5)):
+        game.walk_steps(key, n)
+    del win.doors[(1, (0, 9))]
+    rep = game.travel("cave")
+    assert (win.room, win.pos) == (2, (-8, 0)), rep.text
+
+
+@pytest.mark.parametrize("other_way", (True, False))
+def test_a_door_that_leads_elsewhere_now_is_not_taken_again_and_again(win, other_way):
+    game = Game(win, World())
+    game.walk_steps("right", 9)  # through the door
+    game.walk_steps("left", 1)  # and back
+    home = game.world.areas[1]
+    game.world.areas[2].name = "cave"
+    home.exits = {(0, 7): home.exits[(0, 8)]}  # sometimes a door is noted one step before the last tile
+    if other_way:
+        win.doors[(1, (-9, 0))] = (2, (3, -8))
+        home.visited |= {(-u, 0) for u in range(9)}
+        home.exits[(-8, 0)] = ("down", 2, (3, 0))
+    win.rooms[3], win.free[3] = room(3), win.free[2]  # the same house ten years ago
+    win.doors[(1, (0, 9))], win.doors[(3, (0, -9))] = (3, (0, -8)), (1, (0, 8))
+    game.walk_steps("left", 5)
+    game.walk_steps("right", 6)
+    assert (win.room, win.pos) == (3, (0, -8))
+    game.walk_steps("left", 1)  # a new place, and out again
+    assert win.room == 1 and set(game.world.areas) == {1, 2, 3} and game.world.astray == {(1, (0, 7))}
+    for known in (True, False):  # travel finds out by itself as well
+        if not known:
+            game.world.astray.clear()
+            win.room, win.pos = 1, (0, 0)
+            game.world.lost()
+            game.sync()
+        rep = game.travel("cave")
+        assert win.room == 2 if other_way else "通到别处" in rep.text and win.room == 1, rep.text
+        assert (0, 7) in home.exits and "来回" not in rep.text
+    win.doors[(1, (0, 9))] = (2, (0, -8))  # it is as it was
+    win.room, win.pos = 1, (0, 0)
+    game.world.lost()
+    game.sync()
+    game.walk_steps("right", 8)
+    game.walk_steps("right", 1)
+    assert game.world.area.name == "cave" and not game.world.astray
+
+
+def test_a_guessed_way_back_does_not_prove_a_known_exit_wrong(win):
+    game = Game(win, World())
+    game.walk_steps("right", 9)
+    game.walk_steps("left", 1)
+    w = game.world
+    w.areas[2].exits = {(0, 1): ("left", 1, (5, 5))}
+    game.walk_steps("right", 1)
+    assert w.area.id == 2 and not w.astray
+
+
+def toolbox(g, tmp_path):
+    from pal_llm.journal import Journal
+    from pal_llm.recorder import RunLog
+    from pal_llm.tools import Toolbox
+
+    return Toolbox(g, Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), 100)
+
+
+def test_after_a_defeat_the_player_looks_back_first(win, tmp_path):
+    import anyio
+
+    g, f = fight(win, blow=100)
+    box = toolbox(g, tmp_path)
+    orders = [{"act": "attack"}, {"act": "attack"}]
+    anyio.run(box._act, "battle_orders", {"why": "", "orders": orders}, lambda: g.battle_orders(orders))
+    assert "第1回合" in box.think_first and "我方掉血：100(" in box.think_first
+    box.think_first = ""
+    anyio.run(box._act, "wait", {"why": "", "seconds": 1}, lambda: g.wait(1))  # the red screen is still there
+    assert not box.think_first
+
+
+def test_no_progress_for_long_asks_to_think(win, tmp_path):
+    import anyio
+
+    g = Game(win, World())
+    box = toolbox(g, tmp_path)
+    for _ in range(51):
+        assert not box.think_first
+        anyio.run(box._act, "look", {"why": ""}, lambda: "")
+        if box.think_first:
+            break
+    assert "50 个动作" in box.think_first and box.actions - box._news == 50
+
+
+def test_a_conversation_does_not_end_in_the_middle_of_a_fight(win, tmp_path):
+    g, _ = fight(win, blow=5)
+    box = toolbox(g, tmp_path)
+    g.sync()
+    box.close()
+    assert not box.full
+    g.battle("a")
+    assert g.world.area and box.full
+
+
+def test_the_equipment_page_is_a_menu_and_not_speech():
+    """Taken for speech, it had "confirm" pressed on it 60 times, changing clothes to and fro."""
+    grain = [(128, 92, 60), (140, 112, 72), (112, 92, 64), (156, 116, 12), (136, 120, 88)]
+    page = np.array(grain, np.uint8)[np.random.default_rng(1).integers(0, len(grain), (200, 320))]
+    page[41:61, 131:171] = 0
+    page[40:60:2, 130:170] = BODY
+    assert read_text_state(page).kind == "menu"
+    assert read_text_state(tint(page).astype(np.uint8)).kind == "menu"
+    page[:, 300:] = 60  # the same letters without the page around them
+    assert read_text_state(page).kind == "talk"
+
+
+def test_a_known_way_may_be_much_longer_than_the_straight_line():
+    # Two rows only two tiles apart, joined 150 tiles away.
+    a = Area(1, "", {(x, y) for x in range(151) for y in (0, 2)} | {(150, 1)})
+    assert len(a.path((0, 0), (0, 2), walked_only=True)) == 302
+    assert len(a.path((0, 0), (0, 2))) == 2  # otherwise the short cut is tried
+
+
+@pytest.mark.parametrize("row,col", [(1, 3), (3, 1), (4, 2), (6, 1), (7, 2)])
+def test_rows_of_a_list_that_scrolls_count_from_its_first_entry(win, row, col):
+    spells = [(f"s{r}{c}", 1) for r in range(1, 8) for c in range(1, 4)][:20]  # seven rows, five show
+    g, f = fight(win, spells=spells)
+    r = g.battle_orders([{"act": "magic", "row": row, "col": col}])
+    assert [a for a, _ in f.log] == [f"s{row}{col}"], r.text
+
+
+def test_a_list_left_open_further_down_and_a_row_that_does_not_exist(win):
+    g, f = fight(win, spells=[(f"s{i}", 1) for i in range(20)])
+    g.battle_orders([{"act": "magic"}])
+    g.press(["down"] * 5)
+    assert f.cell == 15
+    r = g.battle_orders([{"act": "magic", "row": 8, "col": 1}])
+    assert not f.log and "移不到第 8 行" in r.text, r.text
+    r = g.battle_orders([{"act": "magic", "row": 2, "col": 1}])
+    assert [a for a, _ in f.log] == ["s3"], r.text
+
+
+def test_an_obstacle_of_long_ago_on_another_map_does_not_block_the_way(win):
+    win.doors[(1, (9, 0))] = (2, (-8, 0))
+    game = Game(win, World())
+    game.walk_steps("right", 9)
+    game.walk_steps("right", 5)
+    game.world.area.name = "cave"
+    game.world.area.marks["end"] = game.world.pos
+    end, cave = game.world.pos, game.world.area
+    game.walk_steps("left", 5)
+    game.walk_steps("left", 1)
+    if game.world.area is cave:  # no door back: start again on the first map
+        win.room, win.pos = 1, (0, 0)
+        game.world.lost()
+        game.sync()
+    cave.busy.add((end[0] - 2, end[1]))
+    game.travel("end")
+    assert game.world.area is cave and game.world.pos == end and not cave.blocked
+
+
+def test_a_known_way_beats_a_guess_even_if_its_exit_failed_once():
+    w = World()
+    here, there = Area(1, "", {(x, 0) for x in range(6)}), Area(2, "", {(x, 0) for x in range(6)} | {(50, 0)})
+    here.exits, there.exits = {(5, 0): ("right", 2, (0, 0)), (40, 0): ("up", 2, (50, 0))}, {}
+    w.areas, w.area, w.pos = {1: here, 2: there}, here, (0, 0)
+    assert w.route(2, (5, 0)) == [(5, 0)]
+    w.shut.add((1, (5, 0)))
+    assert w.route(2, (5, 0)) == [(5, 0)]
+
+
+def test_old_maps_are_compared_while_the_game_is_held(win, tmp_path, monkeypatch):
+    import anyio
+
+    game = Game(win, World())
+    game.walk_steps("right", 3)
+    box = toolbox(game, tmp_path)
+    seen = []
+    monkeypatch.setattr(game.world, "rejoin", lambda f: seen.append(("compare", win.held)))
+    write = box.log.write
+    monkeypatch.setattr(box.log, "write", lambda kind, **kw: (seen.append((kind, win.held)) if kind in ("act", "freeze") else None, write(kind, **kw)))
+    seen.clear()
+    game.pause()
+    for _ in range(2):  # the comparison goes on while the model thinks, and the next action waits for it
+        anyio.run(box._act, "walk_steps", {"why": ""}, lambda: (seen.append(("walk", win.held)), game.world._compared.clear(), "")[2])
+    box.settle()
+    assert seen == 2 * [("act", True), ("walk", False), ("freeze", True), ("compare", True)]
+
+
+def test_only_maps_made_of_the_same_pieces_are_looked_at_closely(monkeypatch):
+    rng = np.random.default_rng(4)
+    places = [rng.integers(40, 250, (12, 16, 3), np.uint8).repeat(20, 0).repeat(24, 1) for _ in range(60)]
+    w = World()
+    for i, big in enumerate(places, 1):  # each place with pieces of its own, all in the same range of colours
+        w.areas[i] = a = Area(i, "", {(0, 0)})
+        a.paint(big[:200, :320], (0, 0))
+    looked = []
+    locate = Area.locate
+    monkeypatch.setattr(Area, "locate", lambda a, f, c: (looked.append(a.id), locate(a, f, c))[1])
+    off = places[41][8:208, 16:336]  # one step to the right of where map 42 was begun
+    assert w.recognise(off) and (w.area.id, w.pos) == (42, (0, 1)) and len(looked) == LIKELY
+    noisy = np.clip(places[6][:200, :320].astype(int) + rng.integers(-5, 6, (200, 320, 3)), 0, 255).astype(np.uint8)
+    assert [a.id for a in w._likely(noisy, list(w.areas.values()))][0] == 7  # colours at night come back within 5
+    w.areas[1].paint(places[41][:200, :320], (30, 30))  # a map that grows is looked at afresh
+    assert {a.id for a in w._likely(off, list(w.areas.values()))[:2]} == {1, 42}
+
+
+def test_orders_after_the_fight_do_not_wait_for_a_turn(win):
+    g, f = fight(win, enemies=[(60, 60, 10)])
+    assert "已回到地图" in g.battle("a").text
+    t = win.t
+    assert "不在战斗中" in g.battle("a").text and "不在战斗中" in g.battle_orders([{"act": "attack"}]).text
+    assert win.t - t < 2
+
+
+def test_rooms_that_look_the_same_are_no_short_cut(tmp_path):
+    street, tower, wall = Area(1, "", {(x, 0) for x in range(101)}), Area(2, "", {(0, y) for y in range(6)}), Area(3, "", {(0, 0)})
+    w = World(tmp_path)
+    w.areas, w.area, w.pos = {1: street, 2: tower, 3: wall}, street, (40, 0)
+    w.connect(1, (100, 0), "right", 3, (0, 0))
+    w.connect(1, (5, 0), "up", 2, (0, 0))  # the first tower: up to the wall
+    w.connect(2, (0, 0), "down", 1, (5, 0))
+    w.connect(2, (0, 5), "up", 3, (0, 0))
+    w.connect(1, (39, 0), "up", 2, (0, 0))
+    assert not tower.several and w.route(3) == [(39, 0), (0, 5)]
+    w.connect(2, (0, 0), "down", 1, (39, 0))  # out of the same door, but somewhere else: a second tower
+    assert tower.several and not street.several and w.route(3) == [(100, 0)]
+    w.save(tower)
+    assert World(tmp_path).areas[2].several
+    del street.exits[(100, 0)]
+    assert w.route(3)  # still better than nothing
+
+
+def test_travel_takes_the_stairs_when_a_railing_parts_two_floors(win, tmp_path):
+    win.rails = {(1, (0, r), (1, r)) for r in range(-8, 9)}  # two floors side by side in one picture
+    win.doors = {(1, (-4, 9)): (1, (4, -8)), (1, (4, -9)): (1, (-4, 8))}
+    game = Game(win, World(tmp_path))
+    game.walk_steps("down", 4)
+    game.world.area.marks["below"] = (0, 0)
+    game.walk_steps("right", 9)
+    assert win.pos == (4, -8)
+    game.walk_steps("right", 8)
+    game.walk_steps("down", 3)
+    assert win.pos == (1, 0)
+    rep = game.travel("below")
+    assert win.pos == (0, 0) and len(game.world.areas) == 1, rep.text
+    railing = {((0, 0), (1, 0)), ((1, 0), (0, 0))}
+    assert railing <= game.world.area.walls and not game.world.area.blocked
+    assert railing <= World(tmp_path).areas[1].walls
+    win.rails = set()  # it was only somebody in the way
+    game.walk_steps("up", 1)
+    assert win.pos == (1, 0) and not railing & game.world.area.walls
+
+
+def test_an_exit_we_walk_right_over_is_forgotten(win):
+    game = Game(win, World())
+    game.walk_steps("right", 9)  # through the door
+    game.walk_steps("left", 1)  # and back
+    w = game.world
+    w.areas[2].name = "cave"
+    assert win.room == 1 and w.area.id == 1
+    w.connect(1, (0, 0), "down", 2, (0, 0))  # the story had carried us off there
+    game.walk_steps("left", 8)
+    del w.area.exits[(0, 8)]
+    rep = game.travel("cave")
+    assert "没有走通" in rep.text and (0, 0) not in w.area.exits, rep.text
+
+
+def test_a_way_that_was_only_assumed_is_tried_last():
+    w = World()
+    here, there = Area(1, "", {(x, 0) for x in range(6)}), Area(2, "", {(0, 0)})
+    here.visited.add((20, 0))  # walked as well, but the way there has a gap
+    w.areas, w.area, w.pos = {1: here, 2: there}, here, (0, 0)
+    w.connect(1, (5, 0), "right", 2, (0, 0))
+    w.connect(1, (20, 0), "up", 2, (0, 0))
+    here.guesses.add((5, 0))
+    assert w.route(2) == [(5, 0)]
+    w.shut.add((1, (5, 0)))
+    assert w.route(2) == [(20, 0)]
+
+
+def test_a_battlefield_as_brown_as_the_panels(win):
+    g, f = fight(win, enemies=((40, 60, 100),), party=((100, 100, 50, 50),))
+    f.ground = np.full((200, 320, 3), (72, 36, 16), np.uint8)  # as measured where it happened: 38% of the pixels have that colour
+    f.ground[np.random.default_rng(5).random((200, 320)) < 0.38] = (48, 20, 8)
+    r = g.battle_orders([{"act": "attack"}])
+    assert "指令：攻击" in r.text and "敌方掉血" in r.text and "我方掉血：10(" in r.text, r.text
+    assert len(f.log) == 1
+
+
+# --- learning what the icons of the battle wheel look like ----------------------
+def by_day(f):
+    return f
+
+
+def forget_icons():
+    battle.looks().unlink()
+
+
+ONE_EACH = [{"act": "attack", "x": 90 * SX, "y": 50 * SY}, {"act": "magic", "row": 1, "col": 2, "x": 40 * SX, "y": 60 * SY}]
+
+
+def same_looks(icons, names):
+    assert sorted(icons) == sorted(names)
+    for name in names:
+        want, got = wheel_looks()[name], icons[name]
+        assert (want[..., 3] == got[..., 3]).mean() > 0.97 and np.abs(want - got)[..., :3][want[..., 3] == got[..., 3]].max() <= 12, name
+
+
+@pytest.mark.parametrize("night", [False, True])
+@pytest.mark.parametrize("lost", [0, 1])
+def test_the_first_fight_teaches_the_icons(win, night, lost):
+    forget_icons()
+    win.colours = tint if night else by_day
+    g, f = fight(win)
+    f.eaten = lost
+    r = g.battle_orders(ONE_EACH)
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    same_looks(battle.Wheel().icons, battle._ICONS)  # the next program finds them
+    assert battle.Wheel().by_day is not night
+
+
+def test_what_was_learned_at_night_is_learned_again_by_day(win):
+    forget_icons()
+    win.colours = tint
+    g, f = fight(win)
+    g.battle_orders(ONE_EACH)
+    win.colours = by_day
+    g.fight.begin()
+    g.fight.over, before = True, win.taps.count("left")
+    g.battle_orders([{"act": "defend"}, {"act": "defend"}])
+    assert g.fight.wheel.by_day and battle.Wheel().by_day and win.taps.count("left") == before + 2
+    win.colours = tint  # and the night does not spoil it
+    g.fight.over = True
+    g.battle_orders([{"act": "defend"}, {"act": "defend"}])
+    assert g.fight.wheel.by_day and win.taps.count("left") == before + 2
+
+
+def test_an_icon_somebody_alone_cannot_use_is_learned_later(win):
+    forget_icons()
+    g, f = fight(win, enemies=[(60, 60, 500)], party=[(100, 100, 50, 50)])
+    r = g.battle_orders([{"act": "attack"}])
+    assert f.log == [("attack", 0)], r.text
+    same_looks(g.fight.wheel.icons, ["attack", "magic", "other"])
+    assert not g.fight._icon("joint")
+    win.fight, g.fight.over = FakeFight(), True
+    g.fight.begin()
+    assert g.fight._icon("joint") and win.fight.icon == "joint"
+    same_looks(battle.Wheel().icons, battle._ICONS)
+
+
+def test_an_unknown_icon_that_is_chosen_is_still_the_wheel(win):
+    g, f = fight(win)
+    del g.fight.wheel.icons["joint"]
+    f.icon = "joint"
+    assert g.fight.state(g.fight.see()) == "wheel" and g.fight.wheel.chosen(g.fight.see()) == "?"
+
+
+def test_known_icons_are_not_tried_out_again(win):
+    g, f = fight(win)
+    g.battle_orders([{"act": "defend"}, {"act": "defend"}])
+    assert not {"left", "right", "down"} & set(win.taps)
+
+
+def test_when_the_icons_cannot_be_learned_the_player_is_told_at_once(win, monkeypatch):
+    forget_icons()
+    monkeypatch.setattr(battle.Wheel, "learn", lambda self, shots, by_day=True: list(self.icons))
+    g, f = fight(win)
+    r = g.battle_orders(ONE_EACH)
+    assert "用 press_keys" in r.text and not f.log, r.text
+    taps, t = len(win.taps), win.t
+    r = g.battle_orders(ONE_EACH)
+    assert "用 press_keys" in r.text and win.t - t < 3 and len(win.taps) == taps, r.text
+
+
+def test_an_icon_that_could_not_be_learned_can_still_be_chosen(win, monkeypatch):
+    g, f = fight(win)
+    del g.fight.wheel.icons["magic"]
+    monkeypatch.setattr(battle.Wheel, "learn", lambda self, shots, by_day=True: list(self.icons))
+    r = g.battle_orders(ONE_EACH)
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    win.fight, g.fight.over = FakeFight(party=[(100, 100, 50, 50)]), True
+    del g.fight.wheel.icons["joint"]
+    assert not g.fight._icon("joint")
+
+
+def test_the_icons_are_learned_although_a_target_was_left_open(win):
+    forget_icons()
+    g, f = fight(win)
+    f.mode, f.act = "aim", "attack"
+    r = g.battle_orders(ONE_EACH)
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    same_looks(g.fight.wheel.icons, battle._ICONS)
+
+
+def test_one_known_icon_is_not_enough_to_know_the_wheel(win):
+    """This happened in a real fight: only one icon had been learned, and every order was refused."""
+    g, f = fight(win)
+    g.fight.wheel.icons = {"magic": g.fight.wheel.icons["magic"]}
+    r = g.battle_orders(ONE_EACH)
+    assert f.log == [("attack", 1), ("thunder", 0)], r.text
+    same_looks(g.fight.wheel.icons, battle._ICONS)

@@ -2,5 +2,12 @@
 .venv
 *.egg-info
 __pycache__/
+.pytest_cache/
+
+# what playing leaves behind
 runs/
 state/
+workshop/
+looks/
+exam/papers/
+.ruff_cache/
