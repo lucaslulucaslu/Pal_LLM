@@ -21,6 +21,7 @@ ARROWS = ("up", "right", "down", "left")
 # Letters are the game's own battle shortcuts: a=auto, r=repeat, d=defend, e=use item, w=throw, q=flee, f=force, s=status
 KEYS = (*ARROWS, "space", "enter", "esc", "a", "r", "d", "e", "w", "q", "f", "s", "pageup", "pagedown")
 WALKS = ("walk_to", "walk_steps", "walk_on_map", "travel_to")
+FIGHTS = ("battle_round", "battle_orders")
 MAP_SIZE = (1280, 800)  # native pixels around the hero, larger than the video shows, so it can scroll
 
 DEFEAT = """\
@@ -144,6 +145,11 @@ class Kit(kit.Kit):
             return "有选项或列表开着，要你来选"
         return "人没有走动" if same and step["tool"] in WALKS else ""
 
+    def over(self, start: str, now: str, left: list[dict]) -> str:
+        # Orders that are left have nobody to fight any more. Anything else that is left, such as healing, was still wanted.
+        won = start == "battle" and now not in ("battle", "lost") and self.game.fight.ended
+        return "已经不在战斗中" if won and all(s["tool"] in FIGHTS for s in left) else ""
+
     # --- the game goes on and is held still -------------------------------------------
     def pause(self) -> None:
         self.game.pause()
@@ -210,7 +216,7 @@ class Kit(kit.Kit):
         tile = self.world.map_tile_at and self.world.map_tile_at(a["x"], a["y"])
         if not tile:
             return "没有走动：请先用 view_map 看这个区域的大地图。"
-        return self.game._walk_known(tile)[1]
+        return self.game.walk_on_map(tile)
 
     def _load(self, a: dict) -> Report:
         ok, rep = self.game.load_game(a["slot"])
@@ -237,15 +243,15 @@ class Kit(kit.Kit):
             Tool(
                 "walk_legs",
                 "连走几段",
-                "按给定的几段方向一口气连续走。画面上有文字或战斗后的提示时，先按空格关掉，接着马上走：不等画面停稳，不认识的地方也能走（但不会记进地图）。"
+                "按给定的几段方向一口气连续走。画面上有文字或战斗后的提示时，先按空格关掉，接着马上走：不等画面停稳。刚走进的新地方会等画面停稳，记成新区域再走；别的不认识的地方（比如战斗刚结束时）也能走，但不会记进地图。"
                 "某一段被挡住就接着走下一段；进了战斗、换了场景或出现文字就停。菜单或选项开着时不走。",
                 {"legs": {"type": "array", "items": leg}},
                 lambda a: g.walk_legs([(x["direction"], int(x["steps"])) for x in a["legs"]]),
                 move=True,
             ),
-            Tool("talk_to", "搭话", "走到脚在 (x, y) 的人或物旁边，面对它按空格，并把文字读完。", spot, lambda a: g.talk_to(a["x"], a["y"]), move=True),
-            Tool("interact", "互动", "面朝一个方向按空格，并把文字读完。不填方向就保持现在的朝向。", {"direction": direction}, lambda a: g.interact(a.get("direction")), [], move=True),
-            Tool("press_keys", "按键", "依次按键，用于菜单、选项和战斗指令。", {"keys": {"type": "array", "items": {**STR, "enum": list(KEYS)}}}, lambda a: g.press(a["keys"]), move=True),
+            Tool("talk_to", "搭话", "走到脚在 (x, y) 的人或物旁边，面对它按空格，并把文字读完。走不到旁边、但走过和它隔一格正对着的位置（比如柜台前）时，回到那里隔着那一格按空格，并报告有没有反应。", spot, lambda a: g.talk_to(a["x"], a["y"]), move=True),
+            Tool("interact", "互动", "面朝一个方向按空格，并把文字读完。不填方向就保持现在的朝向。没有文字时，会报告身边的画面是变了以后停住（可能打开了什么，也可能是有人走过），还是只有一直在动的地方（像火苗、水波）在变。", {"direction": direction}, lambda a: g.interact(a.get("direction")), [], move=True),
+            Tool("press_keys", "按键", "依次按键，用于菜单、选项和战斗指令。没有文字时按方向键，途中有人说话就停下来读，并报告后面几个键没有按。", {"keys": {"type": "array", "items": {**STR, "enum": list(KEYS)}}}, lambda a: g.press(a["keys"]), move=True),
             Tool(
                 "battle_round",
                 "战斗",
@@ -279,8 +285,8 @@ class Kit(kit.Kit):
                 lambda a: "本区域的地图。",
                 picture=lambda: self.world.map_picture((960, 720)),
             ),
-            Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。", spot, self._walk_on_map),
-            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。沿走过的格子走；走过的路断开时，从没走过的格子最少的地方穿过去。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
+            Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。点在走过的格子（绿点）上时，和 travel_to 一样会走已知的出口，比如隔着楼梯的另一层；点在没走过的格子上就直接走过去，不找出口；只有它 3 格以内有走过的格子，而那些格子要经过已知的出口才到得了时，先走出口过去。", spot, self._walk_on_map),
+            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。沿走过的格子走；走过的路断开时，从没走过的格子最少的地方穿过去。走过的格子之间同一步两次被挡，或者在两层路交叉的地方两边都被挡，就改走别的走过的路，可能很远。两层路上下重合一长段时，在哪一层被挡过会分开记住。走过的路要穿过几处共用一张图的房间（比如样子相同的城楼），而直接过去只隔 3 格以内没走过的格子时，先试直接过去，过不去再绕。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
             Tool("mark_place", "做标记", "给一个位置起名记住：脚下的格子，或当前画面 (x, y) 处的格子。", {"name": STR, **spot}, self._mark, ["name"], picture=False),
             Tool("name_area", "给地方命名", "给当前区域命名。", {"name": STR}, self._name_area, picture=False),
             Tool("save_game", "存档", "存档（只能在地图上）。进度栏位由程序安排。", {"label": STR}, lambda a: g.save_game(a["label"], self._notes()), move=True),

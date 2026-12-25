@@ -81,6 +81,46 @@ def test_no_orders_in_the_next_fight(box):
     assert win.fight and not win.fight.log and box.shortcuts.all["round"]["stopped"] == 0
 
 
+ATTACK = {"act": "attack"}
+
+
+def fight(box, hp, *steps, times=1, **more):
+    """A shortcut used in a fight against one enemy who falls after `hp` / 30 rounds."""
+    box.kit.game.walk_steps("up", 1)
+    box.kit.win.fight = FakeFight(enemies=((40, 60, hp),), blow=1, **more)
+    make(box, "sweep", *steps)
+    return use(box, "sweep", times)
+
+
+@pytest.mark.parametrize("hp, at", [(80, 2), (20, 1)])
+def test_a_fight_that_is_won_is_no_failure(box, hp, at):
+    """9 of 9 in one run were reported as stopped, "0 times in full", with all enemies down: in the last step or before it."""
+    r = fight(box, hp, step("battle_orders", orders=[ATTACK, ATTACK]), step("battle_round", key="a"))
+    assert r.ok and f"做到第 {at} 步" in r.text and "已经不在战斗中" in r.text and "停在" not in r.text and "完整做了 0 遍" not in r.text, r.text
+    assert ("后面的步骤用不着了" in r.text) == (at == 1) and box.shortcuts.all["sweep"]["stopped"] == 0
+
+
+def test_repeating_until_the_fight_is_won_is_no_failure(box):
+    r = fight(box, 80, step("battle_orders", orders=[ATTACK, ATTACK]), times=10)
+    assert r.ok and "做到第 3 遍第 1 步" in r.text, r.text
+
+
+def test_all_steps_done_and_the_next_fight_has_begun(box):
+    box.kit.win.hunter = 0.5
+    r = fight(box, 20, step("battle_orders", orders=[ATTACK, ATTACK]))
+    assert r.ok and "做完了" in r.text and "紧接着又进了一场新的战斗" in r.text and not box.kit.win.fight.log, r.text
+
+
+def test_steps_for_after_the_fight_were_not_done(box):
+    r = fight(box, 20, step("battle_orders", orders=[ATTACK, ATTACK]), step("save_game", label="won"))
+    assert not r.ok and "停在第 1 步" in r.text and "已经不在战斗中" in r.text and box.shortcuts.all["sweep"]["stopped"] == 1, r.text
+
+
+def test_a_lost_fight_is_a_failure(box):
+    r = fight(box, 900, step("battle_round", key="a"), party=((1, 100, 50, 50), (1, 80, 90, 90)))
+    assert not r.ok and "停在第 1 步" in r.text and "全员倒下" in r.text, r.text
+
+
 def test_an_order_that_fails_ends_it(box):
     win = box.kit.win
     box.kit.game.walk_steps("up", 1)

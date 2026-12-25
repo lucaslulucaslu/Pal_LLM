@@ -7,7 +7,7 @@ from games.xianjian import battle, vision
 from games.xianjian.game import Game
 from games.xianjian.kit import Kit
 from games.xianjian.vision import BODY, NAME, SX, SY, daylight, in_battle, read_text_state, tint
-from games.xianjian.world import DIRS, KNOWN_AREA, LIKELY, Area, World, _mask, add, dist, on_screen, tile_at
+from games.xianjian.world import DIRS, KNOWN_AREA, LIKELY, Area, World, _mask, add, dist, on_screen, tile_at, to_px
 
 
 @pytest.fixture
@@ -276,6 +276,43 @@ def test_a_cry_that_goes_by_itself_is_read(win, turns):
     assert vision._is(r.pages[0], BODY).sum() > 400 and "space" not in win.taps  # to its last letter
 
 
+class Recorded(FakeWindow):
+    """Recorded pictures: from `begin` on for `last` seconds the second one of three. Keys do nothing."""
+
+    def __init__(self, pictures, begin, last=0.4):
+        super().__init__()
+        self.pictures, self.begin, self.end = pictures, begin, begin + last
+
+    def _draw(self):
+        self.sleep(0.02)
+        return self.pictures[(self.t >= self.begin) + (self.t >= self.end)]
+
+
+@pytest.mark.parametrize("begin", (0.3, 0.55, 0.7, 0.85, 1.0, 1.3, 1.6, 1.8, 1.9, 2.0, 2.1))
+def test_a_cry_of_a_moment_is_read_while_keys_are_pressed(sample, begin):
+    """Four arrows were pressed, 0.1 s later the words came up. They went by themselves while we waited for a still picture."""
+    win = Recorded([sample("cry_before"), sample("cry_little_monk"), sample("cry_after")], begin)
+    r = Game(win, World()).press(["up"] * 4)
+    n = len(win.taps)
+    assert len(r.pages) == 1 and "读了 1 页" in r.text and vision.ink(r.pages[0]).sum() > 200, r.text
+    assert set(win.taps) == {"up"} and (f"后面的 {4 - n} 个键没有按" in r.text) is (n < 4) and bool(r.stop) is (n < 4), r.text
+
+
+@pytest.mark.parametrize("last", (0.05, 0.1, 0.2))
+def test_a_page_about_to_go_when_we_come_to_read_it_is_kept(sample, last):
+    win = Recorded([sample("cry_before"), sample("cry_little_monk"), sample("cry_after")], 0.0, 9.0)
+    g = Game(win, World())
+    win.end = win.t + last
+    r = g.read_dialogue()
+    assert len(r.pages) == 1 and vision.ink(r.pages[0]).sum() > 200 and not win.taps, r.text
+
+
+def test_arrows_in_front_of_an_open_text_or_menu_are_all_pressed(win):
+    g = Game(win, World())
+    r = g.press(["esc", "down", "down", "up"])
+    assert win.taps == ["esc", "down", "down", "up"] and win.menu and win.rows == [1] and "没有按" not in r.text, r.text
+
+
 @pytest.mark.parametrize("failed", (0.3, 0.7, 1.3))
 def test_a_round_goes_on_after_a_message_in_it(win, failed):
     g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)])
@@ -349,6 +386,19 @@ def test_a_battlefield_where_all_stand_still_is_no_new_place(win, stare):
     assert "正在战斗" in r.text and len(g.world.areas) == maps, r.text
     r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
     assert len(f.log) == 4, r.text
+
+
+def test_a_tiled_roof_is_no_battle(win, sample):
+    """Recorded in the gate of a temple: the dark lines between the tiles lay where the first HP panel is in a battle."""
+    roof, panel = sample("roof_like_a_panel"), sample("panel_under_text")
+    assert not in_battle(roof) and not in_battle(tint(roof))
+    assert in_battle(panel) and in_battle(tint(panel))  # a real one with the description of an item over it
+    win.rooms[1][350:550, 500:820] = roof  # what is seen from (0, 0)
+    g = Game(win, World())
+    r = g.walk_steps("up", 3)
+    assert "向右上走了 3 步" in r.text and win.pos == (3, 0), r.text
+    r = g.walk_legs([("down", 3)])  # back to where the roof is in the same place again
+    assert r.ok and win.pos == g.world.pos == (0, 0) and g.situation() == "map", r.text
 
 
 def test_defeat_is_noticed(win):
@@ -799,6 +849,79 @@ def test_plain_water_does_not_join_two_maps(win):
         w.rejoin(island.canvas[y : y + 200, x : x + 320].copy())
         w._compared.clear()
     assert sorted(w.areas) == [1, 2]
+
+
+def test_a_stone_bridge_is_not_taken_for_another_one(sample):
+    """Recorded: it fitted the bridge outside the town by 0.97, but three steps on, from post to post, nearly as well."""
+    a, w = Area(1, "", {(u, 0) for u in range(5)}), World()
+    a.canvas = sample("stone_bridge_map").copy()
+    a.seen, a.origin = a.canvas.any(2), (192, 96)
+    w.areas[1], f = a, sample("stone_bridge_elsewhere")
+    assert a.match(f, (-3, 0)) > 0.95 and a.match(f, (-6, 0)) > 0.93
+    assert not w.recognise(f)
+    assert w.recognise(a.view((4, 0))) and w.pos == (4, 0)  # with the bank in view there is no doubt
+
+
+def test_two_bridges_that_look_the_same_stay_two_maps():
+    y, x = np.mgrid[:200, :320]
+    posts = np.random.default_rng(5).integers(60, 200, (400, 6, 3), np.uint8)[(x + 2 * y) // 4, y % 24 // 4]  # the same 3 steps on
+    w = World()
+    for i in (1, 2):
+        w.areas[i] = a = Area(i, "", {(u, 0) for u in range(0, 13, 3)})
+        for p in sorted(a.visited):
+            a.paint(posts, p)
+    w.area = w.areas[2]
+    for u in (0, 6, 12, 0, 6, 12):
+        w.pos = (u, 0)
+        w.rejoin(posts)
+        w._compared.clear()
+    assert sorted(w.areas) == [1, 2]
+
+
+def test_a_town_drawn_a_second_time_beside_itself_is_drawn_once(win, tmp_path):
+    """Taken for another bridge, a bridge had led into a second drawing of the town, and out of it into the first."""
+    town, off = room(3, (1200, 3000)), (60, 25)
+
+    def shot(p):
+        dx, dy = to_px(p)
+        return town[500 + dy : 700 + dy, 600 + dx : 920 + dx]
+
+    way = [(5, r) for r in range(1, 41)]
+    a, shop, hill = Area(1, "town"), Area(2, "shop", {(0, 0)}), Area(3, "hill", {(0, r) for r in range(-20, 6)})
+    a.visited = {(0, 0), *way, *(add(p, off) for p in way), (65, 66), (66, 66)}
+    a.paint(room(4)[:200, :320], (0, 0))
+    for p in way:
+        a.paint(shot(p), add(p, off))
+        a.paint(shot(p), p)
+    a.paint(shot((5, 41)), (65, 66))
+    a.blocked, a.marks = {(6, 20), (66, 60)}, {"well": (5, 10), "gate": (0, 0)}
+    a.exits = {(5, 40): ("right", 1, (65, 66)), (65, 66): ("left", 1, (5, 40)), (5, 20): ("up", 2, (0, 0)), (0, 0): ("down", 3, (0, -20)), (5, 1): ("left", 3, (0, 5))}
+    a.guesses = {(65, 66), (5, 1)}
+    shop.paint(room(5)[:200, :320], (0, 0))
+    shop.exits = {(0, 0): ("down", 1, (5, 20))}
+    for r in range(-20, 6):  # its last steps were on the bridge to the town
+        hill.paint(shot((5, r)) if r > 0 else room(6)[300 + 8 * r : 500 + 8 * r, 400 + 16 * r : 720 + 16 * r], (0, r))
+    hill.exits = {(0, -20): ("up", 1, (0, 0)), (0, 1): ("left", 1, (5, 1)), (0, 5): ("right", 1, (5, 5))}
+    hill.marks = {"street": (0, 3), "rock": (0, -9)}
+    for x in (a, shop, hill):
+        x.save(tmp_path)
+    w = World(tmp_path)
+    a, shop, hill = (w.areas[i] for i in (1, 2, 3))
+    assert a.visited == {(0, 0), *(add(p, off) for p in way), (65, 66), (66, 66)}
+    assert a.exits == {(0, 0): ("down", 3, (0, -20))} and not a.guesses
+    assert a.blocked == {(66, 45), (66, 60)} and {n: p for n, p in a.marks.items() if n != "street"} == {"well": (65, 35), "gate": (0, 0)}
+    assert not (a.seen & ~a.views(a.visited)).any()
+    assert shop.exits == {(0, 0): ("down", 1, (65, 45))}
+    assert hill.exits == {(0, -20): ("up", 1, (0, 0))} and hill.visited == {(0, r) for r in range(-20, 1)}
+    assert hill.marks == {"rock": (0, -9)} and a.marks["street"] == (65, 28)
+    (tmp_path / "saves.json").write_text('{"2": {"place": [3, [0, 4]]}, "3": {"place": [1, [5, 9]]}, "4": {"place": [3, [0, -9]]}}')
+    saves = Game(win, w, tmp_path).saves
+    assert [tuple(saves[s]["place"][1]) for s in "234"] == [(65, 29), (65, 34), (0, -9)] and [saves[s]["place"][0] for s in "234"] == [1, 1, 3]
+    w.area, w.pos = a, (0, 0)
+    w.save()  # all that belong together, or the next start would find only half of it
+    (tmp_path / "saves.json").unlink()
+    again = World(tmp_path)
+    assert not again.mended and all(again.areas[i].exits == w.areas[i].exits for i in (1, 2, 3))
 
 
 def test_night_works_like_day(win):
@@ -1271,6 +1394,45 @@ def test_legs_on_a_known_map(win):
     assert "新地方" in g.walk_legs([("down", 2), ("right", 9), ("up", 1)]).text and win.room == 2
 
 
+def test_legs_in_a_place_just_entered_are_kept_on_its_map(win):
+    """Recorded in an inn, upstairs and down: travel knew no way out of it."""
+    g = Game(win, World())
+    g.world.new_area(win.capture()).name = "street"
+    g.walk_steps("right", 9)
+    assert win.room == 2 and g.world.area is None
+    r = g.walk_legs([("right", 3), ("up", 2)])
+    assert win.pos == (2, -5) and "走了 3 步，" in r.text, r.text
+    w = g.world
+    assert w.area.id == 2 and w.pos == (2, 3) and w.area.exits == {(0, 0): ("left", 1, (0, 8))} and w.areas[1].exits[(0, 8)] == ("right", 2, (0, 0))
+    g.travel("street")
+    assert win.room == 1
+
+
+def test_where_a_story_has_led_the_hero_is_no_way_back(win):
+    """As recorded: the scene changed, the story walked him up the hall, and then they talked. Travel looked for the door there."""
+    win.leaves[(2, (0, -8))], sleep, led = "rrrruuu", win.sleep, []
+
+    def story(s):
+        sleep(s)
+        if win.room == 2 and not led and win.t > win.fade_until:
+            led.append(win.t)
+            win.ride = win.t
+        elif led and win.ride is None and len(led) == 1:
+            led.append(win.t)
+            win.pages, win.page_t = [1, 2], win.t
+
+    win.sleep = story
+    g = Game(win, World())
+    g.world.new_area(win.capture()).name = "yard"
+    r = g.walk_steps("right", 9)
+    assert win.room == 2 and win.pos == (3, -4) and "出现了文字" in r.text and len(r.pages) == 2, r.text
+    g.walk_steps("up", 1)
+    w = g.world
+    assert w.area.id == 2 and w.areas[1].exits[(0, 8)][:2] == ("right", 2) and not w.area.exits
+    before = win.pos
+    assert "还不知道怎么" in g.travel("yard").text and win.pos == before
+
+
 def test_legs_do_not_choose_anything_or_walk_in_a_fight(win):
     g = Game(win, World())
     g.walk_steps("up", 1)
@@ -1554,6 +1716,25 @@ def test_a_way_round_is_taken_before_an_old_obstacle_is_tried_again(win):
     assert not game.world.area.bumped
     game.walk_path_to((5, 0))
     assert win.pos == (5, 0) and not game.world.area.bumped & old  # they were left alone
+
+
+@pytest.mark.parametrize("answers", (True, False))
+def test_talking_across_a_counter_that_cannot_be_walked_round(win, answers):
+    """As recorded twice: right opposite the clerk already, travelled on along the counter, and gave up."""
+    win.free[1] -= {(u, 2) for u in range(-8, 9)}  # the counter
+    win.pos, tap = (3, 0), win.tap
+
+    def space(k, ms=60):  # the game reaches across it
+        tap(k, ms)
+        if answers and k == "space" and win.pos == (3, 1) and win.facing == "right" and not win.pages and not said:
+            said.append(1)
+            win.pages, win.page_t = [1], win.t
+
+    said, win.tap = [], space
+    game = Game(win, World())
+    rep = game.talk_to(*click((0, 3)))
+    assert win.pos == (3, 1) and win.taps.count("space") >= 1, rep.text
+    assert len(rep.pages) == answers and ("没能走到" in rep.text) != answers and ("没有反应" in rep.text) != answers, rep.text
 
 
 def test_no_wandering_off_to_talk_to_something_behind_a_wall(win):
@@ -2172,6 +2353,116 @@ def test_rooms_that_look_the_same_are_no_short_cut(tmp_path):
     assert w.route(3)  # still better than nothing
 
 
+def test_a_small_gap_is_crossed_before_going_round_through_rooms_that_look_the_same():
+    """A story had walked the hero from a wall onto a roof. Travel went down to the street and under the wall instead."""
+    wall, tower = Area(1, "", {(u, 0) for u in (*range(11), *range(14, 25))}), Area(2, "", {(0, 0)}, several=True)
+    wall.exits, tower.exits = {(0, 0): ("down", 2, (0, 0))}, {(0, 0): ("up", 1, (24, 0))}
+    w = World()
+    w.areas, w.area, w.pos = {1: wall, 2: tower}, wall, (5, 0)
+    assert w.route(1, (20, 0)) == []
+    wall.blocked = {(12, 0)}  # it cannot be crossed there
+    assert w.route(1, (20, 0)) == [(0, 0), (0, 0)]
+    wall.blocked, tower.several = set(), False  # a way we can be sure of
+    assert w.route(1, (20, 0)) == [(0, 0), (0, 0)]
+
+
+@pytest.mark.parametrize("gap", (True, False))
+def test_travel_goes_round_after_all_when_the_gap_cannot_be_crossed(win, gap):
+    win.pos, win.doors = (-4, 0), {(1, (-9, 0)): (2, (0, 0)), (2, (9, 0)): (1, (8, 0))}
+    game = Game(win, World())
+    game.walk_steps("up", 12)
+    game.walk_steps("down", 12)
+    game.walk_steps("down", 5)
+    game.walk_steps("up", 9)
+    w = game.world
+    assert win.room == 1 and win.pos == (8, 0) and w.area.id == 1 and w.pos == (12, 0)
+    w.area.visited -= {(u, 0) for u in (3, 4, 5)}  # that part the story had walked
+    w.areas[2].several, w.area.marks["roof"] = True, (6, 0)
+    w.areas[2].exits = {p: e for p, e in w.areas[2].exits.items() if e[0] == "up"}
+    if not gap:
+        win.free[1] -= {(u, r) for u in (-1, 0, 1) for r in range(-8, 9)}
+    win.pos, w.pos, w.last = (-4, 0), (0, 0), (1, (0, 0))
+    rooms, stand = [], w.stand
+    w.stand = lambda a, *b, **kw: (rooms.append(a.id), stand(a, *b, **kw))
+    rep = game.travel("roof")
+    assert win.pos == (2, 0) and win.room == 1 and (2 in rooms) != gap, rep.text
+
+
+def test_a_point_on_the_big_map_on_another_floor_is_reached_by_the_stairs(win):
+    win.free[1] = {(u, r) for u in range(-8, 9) for r in range(-8, 9) if abs(u) > 1}  # a wall between the floors
+    win.pos, win.doors = (-4, 0), {(1, (-4, 9)): (1, (4, -8)), (1, (4, -9)): (1, (-4, 8))}
+    game = Game(win, World())
+    game.walk_steps("right", 9)
+    game.walk_steps("right", 8)
+    above = game.world.pos
+    game.walk_steps("left", 9)
+    game.walk_steps("left", 8)
+    assert win.pos == (-4, 0) and game.world.pos == (0, 0)
+    game.world.map_tile_at = lambda x, y: above
+    rep = Kit(win, game=game)._walk_on_map({"x": 1, "y": 1})
+    assert win.pos == (4, 0) and game.world.pos == above and not game.world.area.blocked, rep.text
+
+
+def test_a_point_never_walked_beside_ground_on_another_floor_is_reached_by_the_stairs(win):
+    """It was one step from walked ground outside a gate, and we ran along the inside of the wall instead."""
+    win.free[1] = {(u, r) for u in range(-8, 9) for r in range(-8, 9) if abs(u) > 1}  # a wall between the floors
+    win.pos, win.doors = (-4, 0), {(1, (-4, 9)): (1, (4, -8)), (1, (4, -9)): (1, (-4, 8))}
+    game = Game(win, World())
+    game.walk_steps("right", 9)
+    game.walk_steps("right", 8)
+    above = game.world.pos
+    game.walk_steps("left", 9)
+    game.walk_steps("left", 8)
+    assert win.pos == (-4, 0)
+    rep = game.walk_on_map(add(above, (1, 0)))
+    assert win.pos == (5, 0) and not game.world.area.blocked, rep.text
+
+
+class Bridge(FakeWindow):
+    """Two scenes that show the same place overlap by two steps: the picture goes dark on (0, 2) on the way right, on (0, -1) back."""
+
+    def __init__(self):
+        super().__init__()
+        self.free[1] = {(u, r) for u, r in self.free[1] if u == 0 or not -2 < r < 3}  # water on both sides
+        self.doors = {(1, (0, 2)): (1, (0, 3))}
+
+    def _step(self):
+        before = self.pos
+        super()._step()
+        if dist(before, self.pos) > 1:
+            self.doors = {(1, (0, -1)): (1, (0, -2))} if before[1] < self.pos[1] else {(1, (0, 2)): (1, (0, 3))}
+
+
+def test_a_bridge_where_the_picture_goes_dark_is_a_known_way():
+    """As recorded 8 times: the exits kept on the bridge shut it, and travel ran about in front of it."""
+    win = Bridge()
+    win.pos = (0, -6)
+    game = Game(win, World())
+    w = game.world
+    game.walk_steps("right", 1)
+    w.area.marks["left"] = w.pos
+    game.walk_steps("right", 12)
+    game.walk_steps("right", 3)
+    w.area.marks["right"] = w.pos
+    game.walk_steps("left", 12)
+    game.walk_steps("left", 4)
+    left, right = w.area.marks["left"], w.area.marks["right"]
+    assert win.pos[1] <= -5 and len(w.area.exits) == 4 and len(w.area.guesses) == 2
+    assert w.area._blinks() == set(w.area.exits)
+    assert w.area.path(left, right, walked_only=True) == ["right"] * dist(left, right)
+    for name in ("right", "left", "right"):
+        rep = game.travel(name)
+        assert w.pos == w.area.marks[name] and w.area.id == 1 and not w.area.blocked, rep.text
+
+
+@pytest.mark.parametrize("walked, end, blink", [(range(4), (0, 3), True), ((0, 1, 3), (0, 3), False), (range(-3, 1), (0, -3), False)])
+def test_only_an_exit_with_walked_ground_straight_ahead_is_none(walked, end, blink):
+    a = Area(1, visited={(0, r) for r in walked}, exits={(0, 0): ("right", 1, end)})
+    assert (a._blinks() == {(0, 0)}) == blink == (a._ways_out() == set())
+    a.exits[(0, 0)] = ("right", 2, end)  # another map
+    assert a._ways_out() == {(0, 0)}
+
+
 def test_travel_takes_the_stairs_when_a_railing_parts_two_floors(win, tmp_path):
     win.rails = {(1, (0, r), (1, r)) for r in range(-8, 9)}  # two floors side by side in one picture
     win.doors = {(1, (-4, 9)): (1, (4, -8)), (1, (4, -9)): (1, (-4, 8))}
@@ -2193,6 +2484,207 @@ def test_travel_takes_the_stairs_when_a_railing_parts_two_floors(win, tmp_path):
     assert win.pos == (1, 0) and not railing & game.world.area.walls
 
 
+@pytest.mark.parametrize("for_good", (True, False))
+def test_travel_takes_the_long_way_round_when_a_known_step_is_refused_twice(win, monkeypatch, for_good):
+    """A stone path crosses above another one. From above we had walked over the step that is refused below."""
+    monkeypatch.setattr("games.xianjian.world.WALL", 5.0)  # the rooms here are small: any way round has to be longer than this
+    win.free[1] = {(0, r) for r in range(-8, 9)} | {(u, 0) for u in range(9)}
+    win.doors |= {(2, (9, -8)): (1, (8, 0)), (1, (9, 0)): (2, (8, -8))}
+    game = Game(win, World())
+    game.walk_steps("right", 9)
+    game.walk_steps("up", 9)
+    assert win.room == 1 and win.pos == game.world.pos == (8, 0) and game.world.area.id == 1
+    game.walk_steps("down", 4)
+    area = game.world.area
+    area.marks["above"] = (4, 0)
+    game.walk_steps("down", 4)
+    assert win.pos == (0, 0) and not area.walls
+    win.rails = {(1, (0, 0), (1, 0))}
+    refused, rooms = area.refused, []
+    monkeypatch.setattr(area, "refused", lambda p, d: (refused(p, d), for_good or win.rails.clear()))
+    stand = game.world.stand
+    monkeypatch.setattr(game.world, "stand", lambda a, *b, **kw: (rooms.append(a.id), stand(a, *b, **kw)))
+    rep = game.travel("above")
+    assert win.room == 1 and win.pos == game.world.pos == (4, 0), rep.text
+    assert (2 in rooms) == for_good  # somebody who is gone in a moment is no reason to go round
+    win.rails = set()
+    game.walk_steps("down", 4)  # above it goes, and that is remembered
+    assert win.pos == (0, 0) and not area.walls
+
+
+def wall_above_a_street(win, monkeypatch):
+    """One picture, two floors: a street passes twice under a city wall, and only the stairs, far off, lead from one to the other. Every
+    part has been walked. Returns the game, the hero on the far end of the wall, and the steps refused from then on."""
+    win.rooms[2] = win.rooms[1]
+    win.free = {1: {(u, r) for u in range(-8, 9) for r in (-4, 0)} | {(-8, r) for r in range(-4, 1)}, 2: {(0, r) for r in range(-8, 9)}}
+    win.doors = {(1, (9, 0)): (2, (0, 8)), (2, (0, 9)): (1, (8, 0))}
+    win.pos = (8, -4)
+    game = Game(win, World())
+    for key, n in (("down", 16), ("right", 4), ("up", 17), ("left", 16), ("right", 17), ("up", 1), ("left", 16)):
+        game.walk_steps(key, n)
+    area = game.world.area
+    assert win.room == 2 and win.pos == (0, -8) and len(game.world.areas) == 1 and not area.blocked and not area.walls
+    area.several = True  # the way to the stairs led through towers that look the same inside
+    area.marks = {"shop": (-16, 4), "tower": game.world.pos}
+    steps, refused = [], area.refused
+    monkeypatch.setattr(area, "refused", lambda p, d: (steps.append((p, d)), refused(p, d)))
+    return game, steps
+
+
+def test_travel_leaves_a_wall_by_the_stairs_and_not_into_the_street_below(win, monkeypatch):
+    """Recorded three times: it bumped 10 times into the edge of the wall where the streets pass below, and gave up there."""
+    game, steps = wall_above_a_street(win, monkeypatch)
+    rep = game.travel("shop")
+    assert win.room == 1 and win.pos == (-8, 0) and len(steps) == 2, (rep.text, steps)
+    assert not game.world.area.walls  # in the street below that step goes
+    for place, room, pos in (("tower", 2, (0, -8)), ("shop", 1, (-8, 0))):
+        rep = game.travel(place)
+        assert win.room == room and win.pos == pos and len(steps) == 2, (rep.text, steps)  # now we know
+
+
+def test_travel_climbs_a_wall_by_the_stairs_and_not_from_the_street_below(win, monkeypatch):
+    game, steps = wall_above_a_street(win, monkeypatch)
+    game.walk_steps("right", 17)
+    game.walk_steps("down", 16)
+    assert win.room == 1 and win.pos == (-8, 0)
+    game.world.area.floors.clear()
+    rep = game.travel("tower")
+    assert win.room == 2 and win.pos == (0, -8) and len(steps) == 2, (rep.text, steps)
+
+
+def house_with_a_gallery(win, monkeypatch, tmp_path):
+    """One picture, two floors: a gallery lies right on top of the passage below, tile on tile, and goes on where that turns aside.
+    Every part has been walked. Returns the game, the hero below, and the steps refused from then on."""
+    win.rooms[2] = win.rooms[1]
+    both = {(u, 0) for u in range(-2, 9)}
+    below = both | {(-2, r) for r in range(-8, 1)} | {(4, r) for r in range(4)}
+    above = both | {(8, r) for r in range(-8, 1)} | {(-3, 0), (-3, -3)} | {(-4, r) for r in range(-8, 1)}
+    win.free = {1: below, 2: above}
+    win.doors = {(1, (-2, -9)): (2, (8, -8)), (2, (8, -9)): (1, (-2, -7))}
+    win.pos = (4, 3)
+    game = Game(win, World(tmp_path))
+    for key, n in (("left", 3), ("up", 4), ("down", 10), ("left", 9), ("right", 8), ("down", 12), ("left", 3), ("up", 1), ("down", 1), ("left", 5)):
+        game.walk_steps(key, n)
+    area = game.world.area
+    assert win.room == 2 and win.pos == (-4, -8) and len(game.world.areas) == 1 and not area.blocked and not area.walls
+    area.marks = {"bedroom": game.world.pos, "kitchen": (0, 0)}
+    for key, n in (("right", 8), ("up", 12), ("left", 9), ("right", 7), ("up", 6), ("right", 3)):
+        game.walk_steps(key, n)
+    assert win.room == 1 and win.pos == (4, 3) and game.world.pos == (0, 0) and not area.blocked and not area.walls
+    steps, refused = [], area.refused
+    monkeypatch.setattr(area, "refused", lambda p, d: (steps.append((p, d)), refused(p, d)))
+    return game, steps
+
+
+def test_travel_takes_the_stairs_to_a_gallery_right_above_the_passage(win, monkeypatch, tmp_path):
+    """As recorded twice: below it bumped into the wall where only the gallery goes on, went up, and came down again to do the same."""
+    game, steps = house_with_a_gallery(win, monkeypatch, tmp_path)
+    for i in range(4):
+        n = len(steps)
+        for place, room, pos in (("bedroom", 2, (-4, -8)), ("kitchen", 1, (4, 3))):
+            rep = game.travel(place)
+            assert win.room == room and win.pos == pos and len(set(steps)) == len(steps), (rep.text, steps[n:])
+    assert len(steps) == n <= 5  # by the last time we know: two ways out of the passage were tried from below, three from above
+    game.world.save()
+    a, b = game.world.area, World(tmp_path).areas[1]
+    assert len(a.storeys) == 2 and b.storeys == a.storeys  # in the next run as well
+
+
+def test_going_out_of_a_door_and_in_again_leads_to_no_other_floor():
+    """On the recorded map of a house with a gallery the way up would have led out into the garden and straight back in."""
+    a = Area(1, "", {(0, r) for r in range(10)} | {(1, r) for r in range(5, 41)})
+    a.exits = {(0, 0): ("down", 2, (0, 0)), (0, 9): ("right", 1, (1, 40))}
+    w = World()
+    w.areas, w.area, w.pos = {1: a, 2: Area(2, "", {(0, 0)}, exits={(0, 0): ("up", 1, (0, 0))})}, a, (0, 5)
+    a.tread(None, (0, 5), True)
+    steps = {((0, r), (1, r)) for r in range(5, 10)}
+    a.walls = steps | {(q, p) for p, q in steps}
+    a.storeys, a.storey = [({(0, 4), (0, 5), (0, 6)}, set(a.walls))], 0
+    assert w.route(1, (1, 5)) == [(0, 9)]
+    # In by a door we have not used on this floor so far, and refused at the same step: it is the same floor
+    a.trail.clear()
+    a.tread(None, (0, 2), True)
+    assert a.storey == -1
+    a.tread((0, 2), (0, 5), False)
+    a.refused((0, 5), DIRS["up"])
+    assert a.storey == 0 and len(a.storeys) == 1 and (0, 2) in a.storeys[0][0]
+
+
+def test_a_step_refused_on_one_floor_that_goes_after_all_is_forgotten():
+    a = Area(1, "", {(u, r) for u in (0, 1) for r in range(4)})
+    a.tread(None, (0, 0), True)
+    a.refused((0, 0), DIRS["up"])
+    assert a.storeys == [({(0, 0)}, {((0, 0), (1, 0)), ((1, 0), (0, 0))})] and a.wall((0, 0), (1, 0), a.storey) == 100
+    a.trail.clear()
+    a.tread((0, 0), (1, 3), True)  # by some stairs
+    assert a.storey == -1 and 0 < a.wall((0, 0), (1, 0), a.storey) < 100 == a.wall((0, 0), (1, 0), a.storey_at((0, 1)))
+    a.refused((1, 3), DIRS["down"])
+    assert a.storey == 1 and a.storey_at((0, 0)) == 0 and a.storey_at((1, 2)) == 1
+    del a.storeys[1]
+    a.storeys.append(({(0, 1)}, set()))
+    a.tread(None, (0, 0), True)
+    assert a.storey == -2 and a.wall((0, 0), (1, 0), a.storey) == 100  # no telling where we are, but it was refused in this very walk
+    a.storeys.pop()
+    a.trail.clear()
+    a.tread((1, 3), (0, 0), True)
+    a.walked((0, 0), DIRS["up"], 1)
+    assert not a.storeys and ((0, 0), (1, 0)) not in a.walls and a.storey == -1
+
+
+def test_somebody_in_the_way_where_two_streets_cross_is_no_other_floor(win):
+    win.free[1] = {(u, 0) for u in range(-8, 9)} | {(0, r) for r in range(-8, 9)}
+    game = Game(win, World())
+    for key, n in (("up", 8), ("down", 16), ("up", 8), ("right", 8), ("left", 16)):
+        game.walk_steps(key, n)
+    area = game.world.area
+    area.marks["corner"], area.trail = (-6, 0), {game.world.pos}
+    win.rails = {(1, (0, 0), (-1, 0))}
+    refused = area.refused
+    area.refused = lambda p, d: (refused(p, d), win.rails.clear())
+    rep = game.travel("corner")
+    assert win.pos == (-6, 0) and not area.floors, rep.text
+
+
+def test_the_street_below_a_wall_stays_apart_though_it_ends_at_a_gate_under_it():
+    """The tiles of the city wall as recorded. Somebody bars the gate at (113, -28), so the walked street ends right below the wall."""
+    wall = {(96, r) for r in range(-50, -26)} | {(95, r) for r in range(-37, -26)} | {(u, -27) for u in range(96, 114)} | {(u, -28) for u in range(110, 117)}
+    street = {(u, r) for u in range(60, 105) for r in (-34, -33)} | {(u, -33) for u in range(105, 114)} | {(113, r) for r in range(-33, -27)}
+    street |= {(106, r) for r in range(-33, -10)}
+    a = Area(1, "", wall | street)
+    a.trail = wall - {(115, -28), (116, -28)} - {(95, r) for r in range(-37, -26) if r != -33}
+    a.refused((95, -33), DIRS["down"])
+    assert a.across((95, -33), DIRS["down"]) == 2 and not a.floors
+    a.refused((96, -33), DIRS["up"])
+    assert a.floor == 1 and wall <= a.floors[0] and not a.floors[0] & {(u, r) for u in range(60, 95) for r in (-34, -33)}
+    assert not a.floors[0] & {(u, -33) for u in range(97, 106)} and not a.walls  # only the bit at the gate is taken for the wall
+    assert a.floor_at((116, -28)) == 1 and a.floor_at((106, -20)) == a.floor_at((96, -33)) == 0
+    # From below the wall is the other floor, and all the rest is ours
+    b = Area(1, "", wall | street | {(0, 0)})
+    b.trail = {(u, -34) for u in range(60, 97)}
+    b.refused((96, -34), DIRS["left"])
+    assert b.across((96, -34), DIRS["left"]) == 1 and not b.floors
+    b.trail |= {(96, -33)}
+    b.refused((96, -33), DIRS["right"])
+    assert b.floor == 0 and len(b.floors) == 1 and (0, 0) not in b.away(0) and {(96, -50), (100, -27), (116, -28)} <= b.away(0)
+    assert not b.away(0) & {(u, r) for u in range(60, 106) for r in (-34, -33)}
+
+
+def test_two_floors_that_turn_out_to_be_one_are_joined():
+    line, side = {(u, 0) for u in range(9)}, {(4, r) for r in range(-6, 7)}
+    a = Area(1, "", line | side)
+    a.floors, a.trail = [set(line)], {(4, -6)}
+    for r in range(-5, 1):
+        a.tread((4, r - 1), (4, r), False)
+    assert a.floor == 0 and a.path((4, 0), (8, 0), walked_only=True) is None
+    a.tread((4, 0), (5, 0), False)
+    assert not a.floors and a.path((5, 0), (8, 0), walked_only=True)
+    a.floors, a.trail, a.floor = [set(line)], set(), 0
+    a.tread(None, (4, 0), True)  # loaded a game right on the crossing: which floor?
+    assert a.floor == 0
+    a.tread((4, 0), (5, 0), False)
+    assert a.floor == 1 and len(a.floors) == 1
+
+
 def test_an_exit_we_walk_right_over_is_forgotten(win):
     game = Game(win, World())
     game.walk_steps("right", 9)  # through the door
@@ -2205,6 +2697,280 @@ def test_an_exit_we_walk_right_over_is_forgotten(win):
     del w.area.exits[(0, 8)]
     rep = game.travel("cave")
     assert "没有走通" in rep.text and (0, 0) not in w.area.exits, rep.text
+
+
+def test_an_assumed_exit_that_is_forgotten_leaves_nothing_behind(win):
+    """It stayed among the guesses, and the next walk down those stairs, from one tile further on, ended in a KeyError."""
+    game = Game(win, World())
+    game.walk_steps("right", 9)  # through the door
+    game.walk_steps("left", 1)  # and back
+    w = game.world
+    w.areas[2].name = "cave"
+    w.connect(1, (0, 0), "down", 2, (0, 0))
+    w.area.guesses.add((0, 0))
+    game.walk_steps("left", 8)
+    del w.area.exits[(0, 8)]
+    game.travel("cave")
+    assert (0, 0) not in w.area.exits and (0, 0) not in w.area.guesses
+    w.connect(1, (-1, 0), "down", 2, (0, 0))
+    assert w.area.exits[(-1, 0)] == ("down", 2, (0, 0))
+
+
+def test_a_guess_without_an_exit_is_dropped_when_the_map_is_loaded(win, tmp_path):
+    a = Area(1, "", {(0, 0), (1, 0), (2, 0)})
+    a.exits, a.guesses = {(0, 0): ("left", 2, (0, 0))}, {(0, 0), (2, 0)}
+    a.paint(win.capture(), (0, 0))
+    a.save(tmp_path)
+    Area(2, "", {(0, 0)}).save(tmp_path)
+    w = World(tmp_path)
+    assert w.areas[1].guesses == {(0, 0)}
+    w.connect(1, (1, 0), "down", 2, (0, 0))
+    assert set(w.areas[1].exits) == {(0, 0), (1, 0)}
+
+
+@pytest.mark.parametrize("change, kept", [
+    (None, False),
+    ("walked beside it", True),
+    ("no other exit", True),
+    ("comes out elsewhere", True),
+    ("same direction", True),
+])
+def test_an_exit_on_a_tile_nobody_walked_to_is_dropped_when_the_map_is_loaded(tmp_path, change, kept):
+    """As recorded: stairs lead down from (1, -36). While they went dark we were thought to be on (-2, -36), across them."""
+    a = Area(1, "", {(-2, -36), *((u, -36) for u in range(1, 8))})
+    a.exits = {(-2, -36): ("up", 2, (-33, -4)), (1, -36): ("down", 2, (-33, -4))}
+    if change == "walked beside it":
+        a.visited.add((-2, -35))
+    elif change == "no other exit":
+        del a.exits[(1, -36)]
+    elif change == "comes out elsewhere":
+        a.exits[(1, -36)] = ("down", 2, (0, 0))
+    elif change == "same direction":
+        a.exits[(1, -36)] = ("up", 2, (-33, -4))
+    right = {p: e for p, e in a.exits.items() if p != (-2, -36)}
+    a.save(tmp_path)
+    Area(2, "", {(-33, -4)}).save(tmp_path)
+    b = World(tmp_path).areas[1]
+    assert ((-2, -36) in b.exits) == ((-2, -36) in b.visited) == kept
+    assert {p: e for p, e in b.exits.items() if p != (-2, -36)} == right and (1, -36) in b.visited
+
+
+@pytest.mark.parametrize("change, moved", [
+    (None, True),
+    ("walked beside it", False),
+    ("only assumed", False),
+    ("too far", False),
+    ("another exit there", False),
+    ("water between", False),
+])
+def test_an_exit_kept_too_far_down_the_stairs_is_pulled_back_when_the_maps_are_loaded(tmp_path, monkeypatch, change, moved):
+    """As recorded: stairs lead down from (-33, -12). While they went dark we were thought to be on (-36, -12)."""
+    if change == "water between":
+        monkeypatch.setattr(Area, "_at_sea", lambda self, p: self.id == 1 and p == (-35, -12))
+    far, right = (-36, -12), (-33, -12)
+    a = Area(1, "", {far, right, (-32, -12), (-32, -13)})
+    a.exits = {far: ("down", 2, (-67, 21))}
+    b = Area(2, "", {(-67, 21), (-68, 21)})
+    b.exits, b.guesses = {(-67, 21): ("up", 1, far), (-68, 21): ("left", 1, (-32, -13))}, {(-67, 21)}
+    if change == "walked beside it":
+        a.visited.add((-36, -13))
+    elif change == "only assumed":
+        a.guesses.add(far)
+    elif change == "too far":
+        a.visited -= {right, (-32, -12)}
+    elif change == "another exit there":
+        a.exits[right] = ("right", 2, (-68, 21))
+    for area in (a, b):
+        area.save(tmp_path)
+    w = World(tmp_path)
+    c, d = w.areas[1], w.areas[2]
+    at = right if moved else far
+    assert c.exits[at] == ("down", 2, (-67, 21)) and len(c.exits) == len(a.exits)
+    assert (far in c.visited) == (far in c.exits) == (not moved)
+    assert d.exits == {(-67, 21): ("up", 1, at), (-68, 21): ("left", 1, (-32, -13))} and d.guesses == {(-67, 21)}
+    if moved:
+        w.area, w.pos = c, (-32, -13)
+        assert w._route(2, None, set()) == [right]  # on walked ground all the way
+        w.area, w.pos = d, (-67, 21)
+        assert w._route(1, (-32, -12), set()) == [(-67, 21)]
+
+
+@pytest.mark.parametrize("cost, late", [(0.05, 0.03), (0.05, 0.09), (0.06, 0.07), (0.01, 0.0)])  # all but the last went wrong
+def test_stairs_that_go_dark_are_not_walked_across(sample, cost, late):
+    """Recorded: the game walks the party down some stairs while the scene fades out. One of these pictures looked a little like
+    a tile 4 steps on, so travel thought it had crossed the stairs, and forgot the exit."""
+    at = [0.41, 0.54, 0.72, 0.79, 0.91, 1.04, 1.1, 1.16, 1.22, 1.29, 1.35, 1.41, 1.47, 1.54, 1.6]  # when each was drawn
+    film = np.split(sample("stairs_going_dark"), len(at))
+
+    class Stairs:
+        t = 0.25 + late
+
+        def now(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+
+        def capture(self):
+            self.t += cost
+            return film[max(0, int(np.searchsorted(at, self.t, "right")) - 1)]
+
+        def key_down(self, k):
+            pass
+
+        key_up = key_down
+
+    a = Area(1)
+    a.canvas = sample("stairs_going_dark_map").copy()
+    a.seen, a.origin = np.ones(a.canvas.shape[:2], bool), (128, 0)
+    game = Game.__new__(Game)
+    game.win, game.world, game.night = Stairs(), World(), False
+    game.world.areas[1] = a
+    game.world.stand(a, (0, 0), film[0], paint=False)
+    assert game._run("down", 4) == (1, "cut")
+    assert game.world.pos == (-1, 0) and a.visited == {(0, 0), (-1, 0)}
+
+
+@pytest.mark.parametrize("cost, late", [(0.01, 0.2), (0.02, 0.32), (0.03, 0.28), (0.05, 0.44)])  # all went wrong
+def test_half_way_up_the_stairs_is_not_where_they_lead(sample, cost, late):
+    """Recorded: the game walks the party up some stairs in an inn. Every picture on the way fits some tile for 0.1 s, and one so
+    near the end was taken for the end. Travel went on from there, and came down again."""
+    at = [0.22, 0.28, 0.41, 0.47, 0.59, 0.72, 0.78, 0.91, 1.03, 1.1, 1.22, 1.29]  # when each was drawn
+    film = np.split(sample("stairs_in_the_inn"), len(at))
+
+    class Stairs:
+        t = late
+
+        def now(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+
+        def capture(self):
+            self.t += cost
+            return film[max(0, int(np.searchsorted(at, self.t, "right")) - 1)]
+
+    below, above = (-15, -30), (-12, -39)
+    a = Area(1, "", {below, above})
+    a.canvas = sample("stairs_in_the_inn_map").copy()
+    a.seen, a.origin = a.canvas.any(2), (824, 224)
+    a.exits = {below: ("left", 1, above)}
+    game = Game.__new__(Game)
+    game.win, game.world, game.night, game.fight = Stairs(), World(), False, FakeFight()
+    game._left = game._back = None
+    game.world.areas[1] = game.world.area = a
+    game.world.pos, game.world.last = below, (1, below)
+    rep = game._after_cut("left")
+    assert game.world.pos == above and "走出了#1，来到认识的地方#1" in rep.text, rep.text
+    assert a.exits[below] == ("left", 1, above) and a.exits[above] == ("right", 1, below) and len(a.exits) == 2
+
+
+@pytest.mark.parametrize("change, dropped", [
+    (None, True),
+    ("walked beside it", False),
+    ("nothing leads there", False),
+    ("another direction", False),
+    ("comes out elsewhere", False),
+])
+def test_an_exit_half_way_up_some_stairs_is_dropped_when_the_maps_are_loaded(tmp_path, change, dropped):
+    """As recorded: up at (-15, -30), down again at (-12, -38). Somewhere on the stairs we were thought to be on (-13, -36)."""
+    half, top, below = (-13, -36), (-12, -38), (-15, -30)
+    a = Area(1, "", {half, top, (-12, -39), (-12, -40), below, (-15, -29), (-15, -28), (-14, -32)})
+    a.exits = {below: ("left", 1, half), top: ("right", 1, (-15, -29)), half: ("right", 1, (-14, -32))}
+    if change == "walked beside it":
+        a.visited.add((-13, -35))
+    elif change == "nothing leads there":
+        a.exits[below] = ("left", 1, (-12, -39))
+    elif change == "another direction":
+        a.exits[half] = ("down", 1, (-14, -32))
+    elif change == "comes out elsewhere":
+        a.exits[half] = ("right", 1, (4, -32))
+    a.save(tmp_path)
+    w = World(tmp_path)
+    b = w.areas[1]
+    assert (half not in b.exits) == (half not in b.visited) == dropped
+    assert b.exits[top] == a.exits[top] and b.exits[below][2] == (top if dropped else a.exits[below][2])
+    if dropped:
+        w.area, w.pos = b, (-15, -28)
+        assert w._route(1, (-12, -40), set()) == [below]  # up the stairs, and on along walked ground
+
+
+def bedroom(change=None):
+    """As recorded: up into the room at (9, -8). A story walked him on to what became (0, 0), and "right" was assumed to lead back.
+    The door is at (-8, -1)."""
+    inn = Area(1, "", {(7, -9), (7, -8), (8, -8), (9, -8)})
+    room = Area(2, "", {(0, 0), (0, 1), (0, 2), *((x, 0) for x in range(-7, 0)), (-7, -1), (-8, -1)})
+    inn.exits = {(9, -8): ("up", 2, (0, 0))}
+    room.exits, room.guesses = {(0, 0): ("right", 1, (9, -8)), (-8, -1): ("down", 1, (7, -8))}, {(0, 0)}
+    if change == "opposite to the way in":
+        room.exits[(0, 0)] = ("down", 1, (9, -8))
+    elif change == "walked":
+        room.guesses.clear()
+    elif change == "the other one only assumed":
+        room.guesses.add((-8, -1))
+    elif change == "the other one comes out elsewhere":
+        room.exits[(-8, -1)] = ("down", 1, (4, -8))
+    elif change == "the other one in another direction":
+        room.exits[(-8, -1)] = ("left", 1, (7, -8))
+    elif change == "way in unknown":
+        inn.exits.clear()
+    return inn, room
+
+
+@pytest.mark.parametrize("change, dropped", [
+    (None, True),
+    ("opposite to the way in", False),
+    ("walked", False),
+    ("the other one only assumed", False),
+    ("the other one comes out elsewhere", False),
+    ("the other one in another direction", False),
+    ("way in unknown", False),
+])
+def test_a_way_back_assumed_where_a_story_led_us_is_dropped_when_the_maps_are_loaded(tmp_path, change, dropped):
+    inn, room = bedroom(change)
+    inn.save(tmp_path)
+    room.save(tmp_path)
+    w = World(tmp_path)
+    b = w.areas[2]
+    assert ((0, 0) not in b.exits) == dropped and b.exits[(-8, -1)] == room.exits[(-8, -1)]
+    assert b.visited == room.visited and w.areas[1].exits == inn.exits
+    if dropped:
+        assert not b.guesses
+        w.area, w.pos = b, (0, 2)
+        assert w.route(1) == [(-8, -1)]
+
+
+def test_a_way_back_assumed_where_a_story_led_us_is_dropped_once_the_door_is_walked():
+    inn, room = bedroom()
+    del room.exits[(-8, -1)]
+    w = World()
+    w.areas, w.area, w.pos = {1: inn, 2: room}, inn, (7, -8)
+    game = Game.__new__(Game)
+    game.world, game._left, game._back = w, (2, (-8, -1), "down"), None
+    game._link()
+    assert room.exits == {(-8, -1): ("down", 1, (7, -8))} and not room.guesses
+    assert inn.exits[(9, -8)] == ("up", 2, (0, 0))
+
+
+@pytest.mark.parametrize("what, told", [("fire", False), ("door", True), ("door and fire", True), ("nothing", None)])
+def test_a_fire_that_flickers_is_nothing_that_opened(win, what, told):
+    """Whenever we pressed space beside a brazier, the report said to have a look whether something had opened."""
+    win.free[1] -= {(1, 0)}
+    game = Game(win, World())
+
+    def colours(f):
+        f = f.copy()
+        if "fire" in what:
+            f[50:75, 185:205] = np.random.default_rng(int(win.t / 0.1)).integers(0, 250, (25, 20, 3))
+        if "door" in what and "space" in win.taps:
+            f[70:100, 112:135] = 0
+        return f
+
+    win.colours = colours
+    rep = game.interact("up")
+    assert ("看看是不是打开了什么" in rep.text) == bool(told), rep.text
+    assert ("没看出打开了什么" in rep.text) == (told is False) and ("没有反应" in rep.text) == (told is None), rep.text
 
 
 def test_a_way_that_was_only_assumed_is_tried_last():

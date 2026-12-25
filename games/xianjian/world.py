@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import os
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,7 +40,9 @@ _mask[50:125, 136:186] = False  # the hero's sprite does not scroll
 _PROBES = np.argwhere(_mask)[np.random.default_rng(7).choice(int(_mask.sum()), 120, replace=False)]  # (y, x)
 _yy, _xx = np.mgrid[-4:5, -8:9]
 _DIAMOND = 2 * abs(_yy) + abs(_xx) <= 8  # the middle of a floor tile
-_BESIDE = [(u, r) for u in range(-2, 3) for r in range(-2, 3) if 0 < abs(u) + abs(r) <= 2]
+# The posts of a stone bridge stand 3 steps apart: another bridge fitted by 0.97, and by 0.95 three steps on. Of 178 places found
+# again far away one fitted so well (by 0.09) 3 steps on, and that one beside it already; all others were better there by 0.16 and more.
+_BESIDE = [(u, r) for u in range(-3, 4) for r in range(-3, 4) if 0 < abs(u) + abs(r) <= 2 or (abs(u) + abs(r) == 3 and 0 in (u, r))]
 # What _ground says about open water of the pond with the drifting leaves, always exactly this. Of all tiles walked on in two
 # games only those of that pond come within 1 of it; the next ones, on the same maps, are 4 and more away.
 WATER = (26, 28, 29, 6, 7, 8)
@@ -54,11 +57,27 @@ CELL = 8  # side of the small squares in which a map is corrected
 STRANGE = 0.4
 LOOKS = 3  # from so many tiles. With 2 a place full of lava once fitted its map by only 0.65 afterwards, with 3 by 0.93
 WALL = 100.0  # what a step costs that was refused before: a railing between two floors, or only somebody in the way
+# The same for a step refused twice in this very walk, half a second apart. Under a stone path that crosses above, the known way round led
+# through another area and was 180 steps long: with WALL alone travel never took it. Not for good: of 50 tiles that had refused us
+# and were walked on later, 40 let us in by the same step, and the tiles of that crossing are walked by the step that was refused below.
+SHUT = 10_000.0
+# The same for a step that was refused on what may be another floor. In a house with a gallery the passage below runs under it for 14
+# tiles. Three steps refused below lay on the only way above: with WALL for them there as well, travel never took the stairs, a way of 60
+# steps, and once above it went down again to try from below. A railing seen from its other side should still count a little.
+HEARD = 10.0
+# A gap in the walked ground of at most so many tiles is crossed before travel goes round through rooms that share a map because they
+# look the same: which door leads where is not known there. The story had walked the hero across 3 tiles from a city wall to the next
+# roof, and travel took a way of 500 steps instead. On 45 other maps so small a gap and such a way round came together on three only,
+# all in the pond. If the gap cannot be crossed, that is known after a few bumps, and travel goes round after all.
+GAP = 3
 RETRY = 40.0  # what an old obstacle costs once there is no way without one: as much as 40 known steps, and path's limit allows two or three
 # What a step on walked ground costs, on the way to walked ground that no walked way leads to (the story had walked the hero across
 # the gap). With 1 the way led straight across an island into a corner, with 0.5 to 0.2 over 20 unknown tiles, with 0.17 and less
 # over the 5 of the gap. On 333 such ways on older maps 0.125 took 41% fewer unknown tiles than 1, and met as many obstacles.
 KEEP = 0.1
+# Two floors that cross in one picture share the tiles of the crossing: a city wall above a street, 2 tiles wide and 1 tile wide where
+# streets were walked below it. Where walked ground lies on both sides over a longer stretch it is a square, and one floor.
+WIDE = 4
 LIKELY = 20  # maps worth a close look. In 135 recorded pictures the right one came first or second, sixth at worst in the colours of night
 PATTERN_BITS = 18  # room for as many different small patterns
 ALIKE = 12.0  # colour distance below which two floors count as the same kind
@@ -111,6 +130,15 @@ class Area:
     def __post_init__(self):
         self.busy: set[Pos] = set()  # someone is standing there right now; forgotten at the next walk
         self.bumped: set[Pos] = set()  # the part of `blocked` found or tried again in this very walk
+        self.held: list[tuple[Pos, Pos]] = []  # the steps between tiles walked before that were refused in this very walk
+        self.trail: set[Pos] = set()  # where we have walked since we came here: all on one floor
+        # Floors found to cross the rest of the walked ground, see refused. Not stored: which tile belongs to which is partly a guess.
+        self.floors: list[set[Pos]] = []
+        self.floor = 0  # the one we are on, counted from 1; 0: the rest of the ground
+        # (tiles walked, steps refused between tiles walked before) for each floor on which that happened. Of two floors that lie on top of
+        # each other over a longer stretch a step refused on one may go well on the other. `walls` has what goes for no floor we know of.
+        self.storeys: list[tuple[set[Pos], set[tuple[Pos, Pos]]]] = []
+        self.storey = -1  # the one we are on; -1: none of these, -2: no telling
         self.origin = (640, 480)  # canvas pixel of tile (0,0)'s frame corner
         self.canvas = np.zeros((1160, 1600, 3), np.uint8)
         self.seen = np.zeros((1160, 1600), bool)
@@ -287,6 +315,9 @@ class Area:
         for i in range(n):
             a, b = add(p, d, i), add(p, d, i + 1)
             self.walls -= {(a, b), (b, a)}
+            if self.storey >= 0 and (a, b) in self.storeys[self.storey][1]:  # it was only somebody in the way, or this is another floor
+                del self.storeys[self.storey]
+                self.storey = -1
 
     def refused(self, p: Pos, d: Pos) -> None:
         """A step from p in direction d did not go. Ground we have walked on before is only taken by someone for the
@@ -297,13 +328,154 @@ class Area:
             self.bumped.add(q)
             return
         self.busy.add(q)
-        self.walls |= {(p, q), (q, p)}
+        self.held.append((p, q))
+        found = {(p, q), (q, p)}
         for side in ((d[1], d[0]), (-d[1], -d[0])):
             if (add(p, side, -1), add(q, side, -1)) in self.walls:  # two in a row: no person but a railing, and it goes on
                 a, b = add(p, side), add(q, side)
                 while a in self.visited and b in self.visited:
-                    self.walls |= {(a, b), (b, a)}
+                    found |= {(a, b), (b, a)}
                     a, b = add(a, side), add(b, side)
+        self.walls |= found
+        if self.storey == -1:  # refused at the same step as before, we are most likely on the same floor, come in by another door
+            same = (i for i, (tiles, steps) in enumerate(self.storeys) if p in tiles and (p, q) in steps)
+            self.storey = next(same, len(self.storeys))
+            if self.storey == len(self.storeys):
+                self.storeys.append((set(), set()))
+            self.storeys[self.storey][0].update(self.trail)
+        if self.storey >= 0:
+            self.storeys[self.storey][1].update(found)
+        if back := self._back_end(p, d):
+            x = add(back, d)
+            if (x, back) in self.held:  # both sides refuse us: the other ground passes below us, or above
+                others = {add(p, d, -n) for n in range(dist(p, x) + 1)}  # the crossing itself belongs to both
+                for t, way in ((q, d), (back, (-d[0], -d[1]))):  # a bit of both sides, to show which way the other floor runs
+                    while t in self.visited and t not in self.trail and dist(t, p) <= 2 * WIDE:
+                        others.add(t)
+                        t = add(t, way)
+                mine, other = self._parted(self.trail, others)
+                self.floors.append(min(mine, other, key=len))  # what neither of them reaches is more likely part of the larger one
+                self.floor = len(self.floors) if self.floors[-1] is mine else 0
+                shared = self.floors[-1] - self._only(self.floors[-1])
+                self.walls = {(a, b) for a, b in self.walls if (a in shared) == (b in shared)}  # no railing: from the other floor it goes
+
+    # --- floors that cross ------------------------------------------------
+    def _crossed(self, floor: set[Pos], p: Pos, d: Pos) -> bool:
+        """Does other walked ground cross this floor at p, going in direction d?"""
+        def across(t: Pos) -> bool:
+            if t not in floor or (q := add(t, d)) in floor or q not in self.visited:
+                return False
+            back = next((b for n in range(1, WIDE + 1) if (b := add(t, d, -n)) not in floor), t)
+            return back != t and back in self.visited
+
+        if not across(p):
+            return False
+        n = 1
+        for side in ((d[1], d[0]), (-d[1], -d[0])):
+            t = add(p, side)
+            while n <= WIDE and across(t):
+                n, t = n + 1, add(t, side)
+        return n <= WIDE
+
+    def _back_end(self, p: Pos, d: Pos) -> Pos | None:
+        """A step from p in direction d onto walked ground was refused. Is there walked ground on the other side of our trail as well?
+        Then maybe another floor crosses here. The tile where it goes on, behind us; None if there is none, or if we know already."""
+        if self.floor or not self._crossed(self.trail, p, d):
+            return None
+        while p in self.trail:
+            p = add(p, d, -1)
+        return p
+
+    def across(self, p: Pos, d: Pos) -> int:
+        """How many steps back from p, after a step in direction d was refused, to find out whether another floor crosses here: 0 if
+        there is no reason to try."""
+        back = self._back_end(p, d)
+        return dist(p, back) if back and (add(back, d), back) not in self.held else 0
+
+    def _parted(self, trail: set[Pos], others: set[Pos]) -> tuple[set[Pos], set[Pos]]:
+        """The walked tiles of two floors that cross, of which we know a bit each: every tile goes to the one that reaches it first on walked
+        ground, and those where one goes on behind the other to both. Under a gate where somebody bars the way the street ends
+        below the wall, so walked ground hangs together there as well: just following it from one side both floors were one again."""
+        mine, other = edges = [set(trail), set(others)]
+        while edges[0] or edges[1]:
+            edges = [self._next(mine, other, edges[0]), self._next(other, mine, edges[1])]
+        return mine, other
+
+    def _next(self, own: set[Pos], other: set[Pos], edge: set[Pos]) -> set[Pos]:
+        """One step further from the tiles `edge` of a floor. Adds the tiles to `own`, and returns those to go on from."""
+        new, later = set(), set()
+        for p in edge:
+            for d in DIRS.values():
+                line = [add(p, d, n) for n in range(1, WIDE + 2)]
+                n = next((n for n, q in enumerate(line) if q in own or q not in other), 0)
+                if line[n] in own and own.issuperset(line[:n]) or line[n] in other or line[n] not in self.visited or (p, line[0]) in self.walls:
+                    continue
+                if self._crossed(own, p, d):
+                    later.add(p)  # what is behind us may turn out to be this floor too
+                else:
+                    new |= set(line[: n + 1])
+        own |= new
+        return new | later if new else new
+
+    def _only(self, floor: set[Pos]) -> set[Pos]:
+        """The tiles of this floor without those where other ground crosses it."""
+        out = set(floor)
+        for p in floor:
+            for d in DIRS.values():
+                if add(p, d) in self.visited and self._crossed(floor, p, d):
+                    t = p
+                    while t in floor:
+                        out.discard(t)
+                        t = add(t, d, -1)
+        return out
+
+    def floor_at(self, p: Pos) -> int:
+        """The floor that tile p belongs to. Where two cross there is no telling: 0."""
+        return next((i for i, floor in enumerate(self.floors, 1) if p in floor and p in self._only(floor)), 0)
+
+    def away(self, floor: int) -> set[Pos]:
+        """Walked tiles that no step leads to from this floor."""
+        if floor:
+            return self.visited - self.floors[floor - 1]
+        return {p for f in self.floors for p in self._only(f)}
+
+    def tread(self, before: Pos | None, p: Pos, fresh: bool) -> None:
+        """We are on tile p now, and were on `before`. `fresh`: in between we did not know where we were. After a fight we stand where
+        we stood, but any passage leads 2 steps on at least, maybe to another floor."""
+        if before not in self.trail or (fresh and dist(before, p) > 1):
+            self.trail, self.floor, self.storey = {p}, self.floor_at(p), self.storey_at(p)
+            return
+        line = {p}
+        if 0 in (off := add(p, before, -1)):
+            n = max(map(abs, off))
+            line |= {(before[0] + off[0] * i // n, before[1] + off[1] * i // n) for i in range(1, n)}
+        self.trail |= line
+        if self.storey >= 0:
+            self.storeys[self.storey][0].update(line)
+        if self.floor:
+            self.floors[self.floor - 1] |= line
+        elif other := self.floor_at(p):
+            if self.trail <= self.floors[other - 1]:
+                self.floor = other  # we came here right on the crossing
+            else:
+                del self.floors[other - 1]  # one floor after all
+
+    def forget_floors(self) -> None:
+        self.floors, self.trail, self.floor = [], set(), 0
+        self.storeys, self.storey = [], -1
+
+    def storey_at(self, p: Pos) -> int:
+        """Which of `storeys` we are on when we arrive at tile p. -1: none. -2: there is no telling, for several have it."""
+        near = {p, *(add(p, d) for d in DIRS.values())}  # we come down some stairs a step beside where we go up
+        found = [i for i, (tiles, _) in enumerate(self.storeys) if near & tiles]
+        return found[0] if len(found) == 1 else -2 if found else -1
+
+    def wall(self, p: Pos, q: Pos, storey: int) -> float:
+        """What the step from p to its neighbour q costs on top on this storey, for a longer route."""
+        step = (p, q)
+        if (storey >= 0 and step in self.storeys[storey][1]) or (storey == self.storey == -2 and step in self.walls and step in self.held):
+            return SHUT if self.held.count(step) > 1 else WALL
+        return HEARD if step in self.walls else 0.0
 
     def _shortlist(self, frame: np.ndarray, candidates: list[Pos], keep: int = 12) -> list[Pos]:
         """Compare a few dozen scattered pixels for all candidates at once and keep the most promising."""
@@ -373,6 +545,34 @@ class Area:
             x, y = self._corner(p)
             out[y : y + H, x : x + W] = True
         return out
+
+    def view(self, p: Pos) -> np.ndarray:
+        """The picture from tile p as the map has it, black where nothing was seen."""
+        self._fit(p)
+        x, y = self._corner(p)
+        return self.canvas[y : y + H, x : x + W] * self.seen[y : y + H, x : x + W, None]
+
+    def erase(self, tiles: set[Pos]) -> None:
+        """These tiles were never here, nor what only they show."""
+        gone = self.views(tiles)
+        self.visited = self.visited - tiles
+        self.seen = self.seen & ~(gone & ~self.views(self.visited))
+        self.canvas = self.canvas * self.seen[..., None]
+        self._patterns = None
+
+    def double(self, p: Pos, q: Pos) -> Pos | None:
+        """Is the place around p drawn a second time around q? Then how far apart the two drawings are. Asked of tiles that walked
+        ground leads to from p, 10 to 40 steps away, where p's side alone fills the screen: they all have to say the same."""
+        if dist(p, q) <= 40:  # too near to tell: what is around p is around q as well
+            return None
+        near, said = [x for x in self._reach(p) if 10 <= dist(x, p) <= 40], set()
+        for x in near[:: max(1, len(near) // 6)]:  # nearly always the first one says no
+            v = self.view(x)
+            s, at = self.locate(v, _around({add(add(x, q), p, -1)}, 4))
+            if at is None or s < KNOWN_AREA or not self.stands_out(v, at, s):  # 0.87 to 0.95 there: people on the street had moved
+                return None
+            said.add(add(at, x, -1))
+        return said.pop() if len(near) >= 6 and len(said) == 1 else None
 
     def apart(self) -> set[Pos]:
         """Walked tiles that do not belong on this map: what is on screen there has nothing but open water in common with the
@@ -453,10 +653,32 @@ class Area:
         return ground, ends
 
     # --- routes -----------------------------------------------------------
+    def forget_exit(self, p: Pos) -> None:
+        """There is no exit at tile p, and so none that was only assumed either."""
+        del self.exits[p]
+        self.guesses.discard(p)
+
     def _ways_out(self) -> set[Pos]:
         """Tiles that take us off the map as soon as we step on them. An exit is kept with the last tile seen before the
         picture changed: of 289 such tiles 274 were never once walked across. Where we arrived is only a guess."""
-        return set(self.exits) - self.guesses
+        return set(self.exits) - self.guesses - self._blinks()
+
+    def _blinks(self) -> set[Pos]:
+        """Exits that take us nowhere: on a bridge and in a gate the picture went dark, and we stood 1 to 6 steps further on, on ground
+        that also leads there straight. Taken for ways off the map they shut the bridge for path, while _route went on across it,
+        and travel looked for a way round in the flower beds for up to a minute, 8 times in one recording. Of 113 exits that stay on
+        their map 12 are like this, on three maps. One more with walked ground in between comes out behind us, on the pond."""
+        out = set()
+        for p, (k, i, q) in self.exits.items():
+            off = add(q, p, -1)
+            if i != self.id or off[0] * DIRS[k][0] + off[1] * DIRS[k][1] <= 0:
+                continue
+            queue = [p]
+            for x in queue:
+                queue += [y for d in DIRS.values() if (y := add(x, d)) in self.visited and dist(y, q) < dist(x, q) and y not in queue]
+            if q in queue:
+                out.add(p)
+        return out
 
     def path(self, start: Pos, goal: Pos, walked_only: bool = False, again: bool = False, retry: float = RETRY, known: float = 1.0) -> list[str] | None:
         """Cheapest route; tiles never stepped on cost more, tiles known to be blocked are avoided. `again`: only those
@@ -465,11 +687,17 @@ class Area:
         shut = self.bumped if again else self.blocked
         if walked_only:  # else they only cost much, below: a few can be walked across after all
             shut = shut | self._ways_out() - {start, goal}
+        away = self.away(self.floor) - {start}
+        if walked_only:
+            shut = shut | away
         if goal in shut or goal in self.busy or (walked_only and goal not in self.visited):
             return None
         unwalked = self._step_costs()
         doors: dict[Pos, float] = {}  # stepping here would leave the map, or may do so
+        blinks = self._blinks()
         for p, (k, _, _) in self.exits.items():
+            if p in blinks:
+                continue
             t, side = add(p, DIRS[k]), DIRS["right" if k in ("up", "down") else "up"]
             for q in (add(t, side), add(t, side, -1), add(t, DIRS[k])):
                 doors[q] = max(doors.get(q, 0.0), 20.0)
@@ -498,8 +726,7 @@ class Area:
                 step = known if q in self.visited else (9.0 if self._dark(q) else unwalked(q))
                 if q in self.blocked:
                     step += retry
-                if (p, q) in self.walls:
-                    step += WALL
+                step += WALL if (q in away) != (p in away) else min(WALL, self.wall(p, q, self.storey))
                 ng = g + step + (0.3 if last and k != last else 0.0) + doors.get(q, 0.0)  # fewer turns, no exits
                 if ng < cost.get((q, k), 1e9) and ng <= limit * 2:
                     cost[(q, k)] = ng
@@ -510,14 +737,31 @@ class Area:
 
     def _reach(self, start: Pos) -> list[Pos]:
         """All tiles that walked ground leads to, the nearest first."""
-        found, queue, out = {start}, [start], self._ways_out()
+        found, queue, out = {start}, [start], self._ways_out() | self.away(self.floor)
         for p in queue:
             for d in DIRS.values():
                 q = add(p, d)
-                if q in self.visited and q not in found and q not in self.busy and q not in out and (p, q) not in self.walls:
+                if q in self.visited and q not in found and q not in self.busy and q not in out and not self.wall(p, q, self.storey):
                     found.add(q)
                     queue.append(q)
         return queue
+
+    def small_gap(self, start: Pos, goal: Pos) -> bool:
+        """Is there a way that crosses GAP tiles never walked on at most, and nothing that is known to be shut?"""
+        shut = self.blocked | self.busy | self._ways_out() - {goal} | self.away(self.floor)
+        unknown, queue = {start: 0}, deque([start])
+        while queue:
+            p = queue.popleft()
+            if p == goal:
+                return True
+            for d in DIRS.values():
+                q = add(p, d)
+                n = unknown[p] + (q not in self.visited)
+                if q in shut or self.wall(p, q, self.storey) or n > GAP or n >= unknown.get(q, GAP + 1) or (q not in self.visited and self._dark(q)):
+                    continue
+                unknown[q] = n
+                (queue.appendleft if q in self.visited else queue.append)(q)
+        return False
 
     def nearest_known(self, start: Pos, goal: Pos) -> Pos:
         """Of all tiles that walked ground leads to, the one closest to the goal."""
@@ -551,6 +795,7 @@ class Area:
             "several": self.several,
             "guesses": sorted(self.guesses),
             "walls": sorted(self.walls),
+            "storeys": [[sorted(tiles), sorted(steps)] for tiles, steps in self.storeys],
         }
         js.with_suffix(".tmp").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.replace(js.with_suffix(".tmp"), js)
@@ -564,13 +809,28 @@ class Area:
         a.several = d.get("several", False)
         a.guesses = {tuple(p) for p in d.get("guesses", [])}
         a.walls = {(tuple(p), tuple(q)) for p, q in d.get("walls", [])}
+        a.storeys = [({tuple(p) for p in tiles}, {(tuple(p), tuple(q)) for p, q in steps}) for tiles, steps in d.get("storeys", [])]
         # Older maps hold some doors twice: right, and from one step further with the way back as direction. The right one
         # has walked ground behind it, the other one ground nobody has reached. If that does not tell, both stay.
         for p, (k, i, q) in list(a.exits.items()):
             t = add(p, DIRS[k])
             j, to, arrive = a.exits.get(t, ("", 0, q))
             if j and add(t, DIRS[j]) == p and to == i and dist(arrive, q) <= 4 and add(p, DIRS[k], -1) in a.visited and add(t, DIRS[k]) not in a.visited:
-                del a.exits[t]
+                a.forget_exit(t)
+        # A picture going dark on some stairs was once taken for a tile up to 4 steps on, and the way back up from there for an
+        # exit. Nobody walked to that tile: nothing around it is walked ground, and the right exit lies ahead, leads the opposite
+        # way and comes out at the same place. Of all exits on the maps stored with 63 recordings only that one is like this: 14
+        # others stand as alone but have no such partner, and the other such pairs have walked ground beside both.
+        for t, (k, i, q) in list(a.exits.items()):
+            if any(add(t, d) in a.visited for d in DIRS.values()):
+                continue
+            for n in range(2, 5):
+                j, to, arrive = a.exits.get(add(t, DIRS[k], n), ("", 0, q))
+                if j and add(DIRS[j], DIRS[k]) == (0, 0) and to == i and dist(arrive, q) <= 4:
+                    a.forget_exit(t)
+                    a.visited.discard(t)
+                    break
+        a.guesses &= set(a.exits)  # older maps hold some whose exit is gone: the next walk out beside one ended in an error
         rgba = np.asarray(Image.open(path.with_suffix(".png")).convert("RGBA"))
         a.canvas, a.seen, a.origin = rgba[..., :3].copy(), rgba[..., 3] > 0, tuple(d["origin"])
         a.trim()
@@ -591,6 +851,8 @@ class World:
         self._compared: dict[int, set[Pos]] = {}  # where we looked for the same place in other areas
         self._twins: dict[tuple[int, int, Pos], int] = {}  # (area, other area, offset) → times seen
         self._checked: set[int] = set()  # areas where separate has looked
+        self.mended: set[int] = set()  # areas put right by _forget_doubles, to be stored together
+        self.moved: dict[tuple[int, Pos], tuple[int, Pos]] = {}  # (area, tile) it took off a map → where that really is, for the saves
         self.joined: dict[int, tuple[int, Pos]] = {}  # area that is gone → where its tiles are now, until Game has read it
         if folder and folder.exists():
             for p in sorted(folder.glob("*.json")):
@@ -598,10 +860,15 @@ class World:
                     a = Area.load(p)
                     self.areas[a.id] = a
             self._forget_rides()
-            here = folder / "here.json"
+            self._pull_back_exits()
+            self._forget_halfway()
+            for a in self.areas.values():
+                self._forget_misled(a)
+            self._forget_doubles()
+            here =folder / "here.json"
             if here.exists():
                 i, p = json.loads(here.read_text())
-                self.last = (i, tuple(p)) if i in self.areas else None
+                self.last = self.moved.get((i, tuple(p)), (i, tuple(p))) if i in self.areas else None
 
     def _forget_rides(self) -> None:
         """Older maps hold the open water that a leaf once carried us across: as ground walked on, as exits, and as the place
@@ -622,9 +889,120 @@ class World:
             a.guesses -= tiles
             a.exits = {p: e for p, e in a.exits.items() if p not in tiles}
 
+    def _pull_back_exits(self) -> None:
+        """A picture going dark on some stairs was once taken for a tile 3 steps on, and the exit kept there, where no walked
+        way leads. It belongs to the last tile walked before it, and so does the place where the way back comes out. Of 1220
+        exits on the maps stored with 64 recordings only that one is like this: walked through, nothing walked around it, and
+        walked ground 2 to 4 steps behind. Those only assumed stand where we arrived, and that was seen. Where a leaf rests
+        an exit stands alone as well once _forget_rides has been there, with the water of the pond in between."""
+        for a in self.areas.values():
+            for t, (k, i, q) in list(a.exits.items()):
+                if t in a.guesses or t not in a.visited or any(add(t, d) in a.visited for d in DIRS.values()):
+                    continue
+                n = next((n for n in range(2, 5) if add(t, DIRS[k], -n) in a.visited), 0)
+                p = add(t, DIRS[k], -n)
+                if not n or p in a.exits or any(a._at_sea(add(t, DIRS[k], -j)) for j in range(1, n)):
+                    continue
+                a.forget_exit(t)
+                a.visited.discard(t)
+                a.exits[p] = (k, i, q)
+                for b in self.areas.values():
+                    b.exits = {at: (j, to, p if (to, x) == (a.id, t) else x) for at, (j, to, x) in b.exits.items()}
+
+    def _forget_halfway(self) -> None:
+        """On some stairs in an inn the game walks us up by itself. A picture from halfway was once taken for the place they lead to,
+        and as travel turned round there, for the way down as well. No walked way leads on from that tile, so travel ran into
+        walls on both floors. The right way down begins a few steps on, in the same direction and to the same place: there we
+        come up. On the maps stored with 65 recordings only that one is like this: the two begin 3 steps apart and end 4 apart."""
+        for a in self.areas.values():
+            for t, (k, i, q) in list(a.exits.items()):
+                led = any((to, at) == (a.id, t) for b in self.areas.values() for _, to, at in b.exits.values())
+                if not led or any(add(t, d) in a.visited for d in DIRS.values()):
+                    continue
+                same = (p for p, (j, to, at) in a.exits.items() if p != t and (j, to) == (k, i) and dist(p, t) <= 5 and dist(at, q) <= 5)
+                p = next((p for p in same if p in a.visited), None)
+                if p is None:
+                    continue
+                a.forget_exit(t)
+                a.visited.discard(t)
+                for b in self.areas.values():
+                    b.exits = {at: (j, to, p if (to, x) == (a.id, t) else x) for at, (j, to, x) in b.exits.items()}
+
+    def _forget_misled(self, a: Area) -> None:
+        """A story walked the hero on into a room before we first saw where he stood, and the way back was assumed there, in the direction
+        he had come from last. The real one has been walked since: opposite to the way in, and out at the same door. Of 362
+        assumed exits on the maps stored with 69 recordings only two are like this, coming out 2 and 3 steps from the real one, and
+        both times we had walked on over the tile where the exit should be. Two doors of one gate tower, 4 steps apart outside, are
+        both real: there the assumed one is opposite to the way in as well."""
+        for t in a.guesses & set(a.exits):
+            k, i, q = a.exits[t]
+            way_in = self.areas[i].exits.get(q) if i in self.areas and i != a.id else None
+            if not way_in or way_in[1] != a.id or add(DIRS[way_in[0]], DIRS[k]) == (0, 0):
+                continue
+            walked = (e for p, e in a.exits.items() if p not in a.guesses)
+            if any(to == i and dist(at, q) <= 4 and add(DIRS[way_in[0]], DIRS[j]) == (0, 0) for j, to, at in walked):
+                a.forget_exit(t)
+
+    def _forget_doubles(self) -> None:
+        """A bridge was once taken for another that looks the same, and the whole town behind it drawn a second time, beside itself on
+        its own map, until a step led "out" of the second drawing into the first. Such an exit is known by what lies around it: the same
+        picture as around the place it leads to. What is on the second drawing belongs to the first."""
+        for a in list(self.areas.values()):
+            for t, (_, i, q) in list(a.exits.items()):
+                if i != a.id or t not in a.exits or t not in a.visited or q not in a.visited or not (off := a.double(t, q)):
+                    continue
+                tiles = {p for p in a.visited - {(0, 0)} if a.match(a.view(p), add(p, off)) >= KNOWN_AREA}
+                queue = [t]  # near the exit both drawings are on screen
+                for p in queue:
+                    queue += [x for d in DIRS.values() if (x := add(p, d)) in a.visited - tiles and x not in queue]
+                if (0, 0) in queue or q in queue or q in tiles:
+                    continue
+                tiles |= set(queue)
+                here, rest = np.array(sorted(tiles)), np.array(sorted(a.visited - tiles))
+
+                def moved(p: Pos) -> Pos:
+                    return add(p, off) if abs(here - p).sum(1).min() < abs(rest - p).sum(1).min() else p  # noqa: B023 (used at once)
+
+                for b in self.areas.values():
+                    self._forget_bridge(a, b, tiles, off)
+                a.exits = {p: e for p, e in a.exits.items() if p not in tiles and not (e[1] == a.id and e[2] in tiles)}
+                a.guesses &= set(a.exits)
+                self.mended.add(a.id)
+                self.moved |= {(a.id, p): (a.id, add(p, off)) for p in tiles}
+                for b in self.areas.values():
+                    if any(j == a.id and x in tiles for _, j, x in b.exits.values()):
+                        b.exits = {p: (k, j, add(x, off) if j == a.id and x in tiles else x) for p, (k, j, x) in b.exits.items()}
+                        self.mended.add(b.id)
+                a.erase(tiles)
+                a.forget_floors()
+                a.visited |= {add(p, off) for p in tiles}
+                a.blocked = {moved(p) for p in a.blocked} - a.visited
+                a.walls = {(moved(p), moved(x)) for p, x in a.walls}
+                a.marks = {n: moved(p) for n, p in a.marks.items()}
+
+    def _forget_bridge(self, a: Area, b: Area, tiles: set[Pos], off: Pos) -> None:
+        """Exits from b to the second drawing on a, see above, that begin in a picture like the one they lead to: no exits, but steps
+        on the bridge that was taken for another, and so was all that was walked between two of them."""
+        into = {} if a is b else {p: add(x, off) for p, (_, i, x) in b.exits.items() if i == a.id and x in tiles}
+        # 0.93 and 0.79 from the bridge, where nothing but the posts was to be seen. From inside a house 0.2 at most.
+        looks = {p: a.locate(b.view(p), _around({x}, 9)) for p, x in into.items()}
+        false = {p: at for p, (q, at) in looks.items() if at and q >= SAME_PLACE}
+        for p, at in false.items():
+            b.forget_exit(p)
+            line = {x for x in b.visited for y in false if dist(p, x) + dist(x, y) == dist(p, y) and 0 in add(p, y, -1)} - {(0, 0)}
+            for n in [n for n, x in b.marks.items() if x in line]:
+                x = b.marks.pop(n)
+                a.marks.setdefault(n, add(at, add(x, p, -1)))
+            for x in sorted(line, key=lambda x: dist(x, p)):
+                self.moved.setdefault((b.id, x), (a.id, add(at, add(x, p, -1))))
+            b.erase(line)
+            self.mended.add(b.id)
+
     def save(self, *others: Area) -> None:
         """Save the area we are in, and any others that changed."""
         if self.folder and self.area:
+            others = (*others, *(self.areas[i] for i in self.mended if i in self.areas))
+            self.mended.clear()
             for a in {a.id: a for a in (self.area, *others)}.values():
                 a.save(self.folder)
             (self.folder / "here.json").write_text(json.dumps([self.area.id, self.pos]))
@@ -633,6 +1011,7 @@ class World:
     def stand(self, area: Area, p: Pos, frame: np.ndarray, q: float = 1.0, paint: bool = True) -> None:
         if self.last and self.last[0] != area.id and self.last[0] in self.areas:
             self.areas[self.last[0]].trim()
+        area.tread(self.last[1] if self.last and self.last[0] == area.id else None, p, self.area is not area)
         self.area, self.pos, self.last = area, p, (area.id, p)
         area.visited.add(p)
         area.blocked.discard(p)
@@ -680,8 +1059,9 @@ class World:
         self.stand(self.areas[i], p, frame, q)
         return True
 
-    def came_through(self, frame: np.ndarray) -> bool:
-        """Is this where an exit beside the last place we knew leads, and not that last place itself?"""
+    def came_through(self, frame: np.ndarray, before: np.ndarray | None = None) -> bool:
+        """Is this where an exit beside the last place we knew leads, and not that last place itself? `before`: an earlier picture
+        that has to show the same tile."""
         if not self.last or self.last[0] not in self.areas:
             return False
         i, p = self.last
@@ -689,7 +1069,8 @@ class World:
             if dist(at, p) <= 3 and to in self.areas:
                 q, here = self.areas[to].locate(frame, _around({arrive}, 4))
                 if q >= KNOWN_AREA and here is not None and (to != i or dist(here, p) > 4):
-                    return True
+                    if before is None or self.areas[to].match(before, here) >= KNOWN_AREA:
+                        return True
         return False
 
     def new_area(self, frame: np.ndarray) -> Area:
@@ -765,6 +1146,7 @@ class World:
         old.several |= new.several
         old.guesses |= {add(p, off) for p in new.guesses}
         old.walls |= {(add(p, off), add(q, off)) for p, q in new.walls}
+        old.storeys += [({add(p, off) for p in tiles}, {(add(p, off), add(q, off)) for p, q in steps}) for tiles, steps in new.storeys]
         if not old.name:
             old.name = new.name
         elif new.name and old.name not in new.name:  # notes and travel_to may still use it
@@ -779,10 +1161,10 @@ class World:
                     changed.append(a)
         same = [(p, q) for p, (_, i, q) in old.exits.items() if i == old.id]
         for p, q in [(p, q) for p, q in same if dist(p, q) <= 3 or len(old.path(p, q, walked_only=True) or ()) == dist(p, q)]:
-            old.guesses.discard(p)
-            del old.exits[p]  # no exit at all, plain ground leads there: we had only failed to recognise where we stood
+            old.forget_exit(p)  # no exit at all, plain ground leads there: we had only failed to recognise where we stood
         if self.area is new:
             self.area, self.pos = old, add(self.pos, off)
+            old.tread(None, self.pos, True)
         if self.last and self.last[0] == new.id:
             self.last = (old.id, add(self.last[1], off))
         self.joined[new.id] = (old.id, off)
@@ -814,6 +1196,7 @@ class World:
         def part(ps: set) -> set:
             return {p for p in ps if moves(p)}
 
+        a.forget_floors()
         b = Area(max(self.areas) + 1, "", tiles, part(a.blocked), several=a.several, guesses=part(a.guesses))
         self.areas[b.id] = b
         b.marks = {n: p for n, p in a.marks.items() if moves(p)}
@@ -856,8 +1239,7 @@ class World:
         a.guesses.discard(p)
         # The guess was made where we had arrived. If the way back began one step further, that is the same way.
         if (before := add(p, DIRS[k], -1)) in a.guesses and a.exits[before][:2] == (k, to):
-            a.guesses.discard(before)
-            del a.exits[before]
+            a.forget_exit(before)
 
     def went(self, i: int, p: Pos) -> None:
         """We have just walked out of area i at tile p. The same door may be known from a tile before or after p as well,
@@ -871,6 +1253,7 @@ class World:
             at = add(p, DIRS[k], n)
             if at in a.exits and a.exits[at][0] == k:
                 (self.astray.discard if a.exits[at][1] == to else self.astray.add)((i, at))
+        self._forget_misled(a)
 
     def find_place(self, name: str) -> tuple[Area, Pos | None] | None:
         """A mark by name, or an area by name or #id."""
@@ -890,23 +1273,44 @@ class World:
         # Ground we have walked beats guessing, even through an exit that did not open the last time.
         wrong = {(i, p) for i, p in self.shut if i in self.areas and p in self.areas[i].guesses}
         shut, wrong = self.shut | self.astray, wrong | self.astray
-        for find, shut in ((self._route, shut), (self._route, wrong), (self._area_route, shut), (self._area_route, self.astray), (self._area_route, set())):
+        tries = [(self._route, shut), (self._route, wrong), (self._area_route, shut), (self._area_route, self.astray), (self._area_route, set())]
+        if any(a.floors for a in self.areas.values()):  # what we know about them may be wrong
+            tries[2:2] = [(self._any_floor, shut), (self._any_floor, wrong)]
+        for find, shut in tries:
             if (way := find(goal, tile, shut)) is not None:
+                here = self.area
+                if way and here and here.id == goal and tile in here.visited and self._shared(way) and here.small_gap(self.pos, tile):
+                    return []
                 return way
         return None
 
-    def _route(self, goal: int, tile: Pos | None, shut: set) -> list[Pos] | None:
+    def _shared(self, way: list[Pos]) -> bool:
+        """Does this way lead through another area whose map is shared by places that look the same?"""
+        assert self.area
+        i = self.area.id
+        for p in way:
+            i = self.areas[i].exits[p][1]
+            if i != self.area.id and self.areas[i].several:
+                return True
+        return False
+
+    def _any_floor(self, goal: int, tile: Pos | None, shut: set) -> list[Pos] | None:
+        return self._route(goal, tile, shut, False)
+
+    def _route(self, goal: int, tile: Pos | None, shut: set, floors: bool = True) -> list[Pos] | None:
+        """`floors`: change from one floor to another only through exits."""
         assert self.area
         target = self.areas[goal]
         if tile is not None and tile not in target.visited:
             tile = min(target.visited, key=lambda p: abs(p[0] - tile[0]) + abs(p[1] - tile[1]))
-        start = (self.area.id, self.pos)
+        away: dict[tuple[int, int], set[Pos]] = {}
+        start = (self.area.id, self.pos, self.area.floor if floors else 0, self.area.storey, ())
         cost, prev, heap = {start: 0}, {}, [(0, start)]
         while heap:
             g, at = heapq.heappop(heap)
             if g > cost[at]:
                 continue
-            i, p = at
+            i, p, on, storey, left = at  # left: (area, storey, tile) we went out from last, if there is something to know about that storey
             if i == goal and tile in (None, p):
                 out = []
                 while at in prev:
@@ -915,10 +1319,17 @@ class World:
                         out.append(at[1])
                 return out[::-1]
             a = self.areas[i]
-            steps = [((i, q), 1 + WALL * ((p, q) in a.walls), False) for d in DIRS.values() if (q := add(p, d)) in a.visited]
-            if p in a.exits and a.exits[p][1] in self.areas and at not in shut:
+            if (i, on) not in away:
+                away[i, on] = a.away(on) if floors else set()
+            steps = [((i, q, on, storey, left), 1 + a.wall(p, q, storey), False) for d in DIRS.values() if (q := add(p, d)) in a.visited and q not in away[i, on]]
+            if p in a.exits and a.exits[p][1] in self.areas and (i, p) not in shut:
+                _, j, q = a.exits[p]
                 # Towers that look the same inside share a map: going in at one and out at another is no short cut.
-                steps.append((a.exits[p][1:], 500 if a.several else 5, True))
+                b = self.areas[j]
+                # Out of a door and in again we are on the same floor as before.
+                again = left and left[0] == j and dist(left[2], q) <= 4
+                to = (j, q, b.floor_at(q) if floors else 0, left[1] if again else b.storey_at(q), (i, storey, p) if storey >= 0 and j != i else ())
+                steps.append((to, 500 if a.several else 5, True))
             for to, c, took_exit in steps:
                 if g + c < cost.get(to, 1 << 30):
                     cost[to], prev[to] = g + c, (at, took_exit)
