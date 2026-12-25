@@ -48,6 +48,8 @@ OLD_TOOLS = {
     "name_area": "给地方命名", "save_game": "存档", "load_game": "读档",
 }  # fmt: skip
 OLD_WORDS = {"enter": "确认", "space": "空格"}
+# Keys as they are on the keyboard: in a menu "up" is up, whatever direction the hero would walk.
+KEYS = {"up": "↑", "down": "↓", "left": "←", "right": "→"}
 
 
 @dataclass(frozen=True)
@@ -352,6 +354,8 @@ class Chat:
         kind = e["type"]
         if kind == "call":
             args = {k: v for k, v in e["args"].items() if k != "why"}
+            if isinstance(args.get("keys"), list):
+                args["keys"] = [KEYS.get(str(k), k) for k in args["keys"]]
             say = lambda v: (  # noqa: E731
                 str(v.get("name") or say(next(iter(v.values()), ""))) if isinstance(v, dict) else f"{v:g}" if isinstance(v, float) else self.words.get(str(v), str(v))
             )
@@ -502,11 +506,34 @@ class Notes:
         return img
 
 
+# --- words -------------------------------------------------------------------------
+def reword(events: list[dict], changes: dict[str, str]) -> None:
+    """Put sentences of the model right in the video, old to new; the recording itself stays as it is.
+
+    A word of English slips into one sentence in a hundred.
+    """
+
+    def new(text: str) -> str:
+        for old, right in changes.items():
+            text = text.replace(old, right)
+        return text
+
+    for e in events:
+        if e["type"] in ("say", "user"):
+            e["text"] = new(e["text"])
+        elif e["type"] == "call" and isinstance(e["args"].get("why"), str):
+            e["args"]["why"] = new(e["args"]["why"])
+        elif e["type"] == "journal":
+            e["sections"] = {k: new(v) for k, v in e["sections"].items()}
+
+
 # --- rendering ---------------------------------------------------------------------
 class Run:
     def __init__(self, folder: Path):
         self.folder = folder
         self.events = [json.loads(x) for x in (folder / "steps.jsonl").read_text(encoding="utf-8").splitlines()]
+        changes = folder / "wording.json"
+        reword(self.events, json.loads(changes.read_text(encoding="utf-8")) if changes.exists() else {})
         if not (folder / "game.mkv").exists() or "t" not in self.events[0]:
             raise SystemExit(f"{folder} has no recorded footage (it was made before recording existed, or with --no-record).")
         self.stamps = []
