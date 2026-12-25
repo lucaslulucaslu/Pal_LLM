@@ -33,6 +33,10 @@ DEAF = 2.0  # s for which the game may ignore the arrows once the map is back af
 # trapdoor opened 0.026 and more (12 times); 0.007 at most beside braziers, lava or a table full of candles that flicker by
 # themselves, and where a drugged head makes everything sway (25 times). Whoever walks by leaves up to 0.09, so that is still told.
 STAYS = 0.015
+# How well the picture in which a scene change ended (or somebody began to speak) fits the map within 4 steps of where we stand
+# when the place is first known. In 432 new places of 74 recordings: 0.09 at most all 7 times when the story had gone on to yet
+# another scene. Where it was the same one 0.30 at least: as night had fallen, or a leaf had carried us on; nearly always over 0.8.
+ELSEWHERE = 0.2
 MAX_BUMPS = 6  # obstacles to feel out during one walk before asking the model again
 DOOR_TRIES = 3  # old obstacles to try again when no known way is left: a gate was 3 tiles wide, a wall is not worth more
 CN = {"up": "右上", "right": "右下", "down": "左下", "left": "左上"}  # the arrow keys as seen on screen
@@ -43,6 +47,8 @@ MAX_RIDE = 40.0  # s the game may carry the hero along before we stop watching; 
 
 
 class Game:
+    _behind: np.ndarray | None = None  # what we saw when the last scene change ended in a place we did not know
+
     def __init__(self, win, world: World, state_dir: Path | None = None):
         self.win, self.world = win, world
         self.saves_path = state_dir / "saves.json" if state_dir else None
@@ -164,11 +170,22 @@ class Game:
                 # Doors nearly always lead back: assume so until we have walked it. Within one map the way we came may itself end
                 # that close to where it began: a way back begins nearer to where we are now.
                 back = [at for at, (_, to, q) in w.area.exits.items() if to == i and dist(q, p) <= 6]
-                if self._back != "" and not any(w.area.id != i or dist(at, w.pos) < dist(at, p) for at in back):
+                known = any(w.area.id != i or dist(at, w.pos) < dist(at, p) for at in back)
+                if self._back != "" and not known and not self._led_on():
                     w.connect(w.area.id, w.pos, self._back or OPPOSITE[k], i, p)
                     w.area.guesses.add(w.pos)
                 w.save(w.areas[i])
         self._left = self._back = None
+
+    def _led_on(self) -> bool:
+        """Has the story taken us on to another scene since the last scene change? Up the outside of a tower, onto its roof and
+        then inside, as recorded. Then there is no door behind us."""
+        w = self.world
+        if self._behind is None or not w.area:
+            return False
+        near = [add(w.pos, (i, j)) for i in range(-4, 5) for j in range(-4, 5) if abs(i) + abs(j) <= 4]
+        # Not Area.locate: with so many tiles it looks at a few pixels first, and a swaying picture does not get past that.
+        return max(w.area.match(self._behind, p) for p in near) < ELSEWHERE
 
     def wait_still(self, still: float = 0.4, timeout: float = 4.0, tol: float = 0.02, enough=None) -> np.ndarray:
         """Wait until the picture stops changing (fades, animations). `enough` is asked about every picture as bright as the
@@ -431,6 +448,7 @@ class Game:
         assert w.area
         self._left, name = (w.area.id, at or w.pos, key), w.area.label
         i, p, _ = self._left
+        self._behind = None
         w.save()
         w.lost()
         # Where a known exit leads we need not wait for the picture to rest: 0.5 s after the hero had come out of a house somebody
@@ -455,6 +473,7 @@ class Game:
                 # away). A leaf that carries us does not make it dark.
                 if way and self.darkest < FADED * float(f.mean()):
                     self._back = ""
+                self._look_behind(f)
                 return self.read_dialogue(f"在{name}的 {self._left[1]} 向{CN[key]}走时换了场景，出现了文字。")
             faded = self.darkest < FADED * float(f.mean())
             if self._place(f, faded=faded):
@@ -471,7 +490,12 @@ class Game:
                 return Report(f"在{name}的 {self._left[1]} 向{CN[key]}走时进入了战斗。")
             self.win.sleep(0.25)
             f = self.win.capture()
+        self._look_behind(f)
         return Report(f"在{name}的 {self._left[1]} 向{CN[key]}走时整个画面变了{ride}：到了新地方，或者是过场动画。")
+
+    def _look_behind(self, f: np.ndarray) -> None:
+        """Remember the picture for _led_on. A black one or a battlefield says nothing about where we came out."""
+        self._behind = None if in_battle(f) or f.max(2).mean() < 6 else self._view(f)
 
     def walk_path_to(self, goal: Pos, walked_only: bool = False, better=None, most: int = 10**6, known: float = 1.0) -> tuple[str, Report]:
         """Returns (status, report); status "arrived" | "blocked" | "cut" | "text".
