@@ -89,7 +89,8 @@ class Hands:
         self._held: dict[str, float] = {}  # key → when it was last sent
         self._awake = False  # does the game take itself for the active one?
         self._lent = (0, 0)  # where we have put the user's cursor
-        self.waited = 0.0  # s spent on waiting for the end of a game of the user's
+        self.waited = 0.0  # s spent on waiting for the user
+        self.disturbed = False  # has the user pressed a button while the cursor was on our game?
 
     def look(self) -> None:
         """Call often. A window that was really in front hears from Windows when it no longer is."""
@@ -176,20 +177,23 @@ class Hands:
 
     def _my_turn(self, still: float = 0.6, most: float = 30.0) -> tuple[int, int]:
         """Wait until the user leaves the mouse alone for a moment, and holds no button. Returns where the cursor is."""
-        end, since, was = time.monotonic() + most, time.monotonic(), None
+        start = since = time.monotonic()
+        was = None
         while True:
             if self.leave_to_user():
-                end, was = time.monotonic() + most, None
+                start, was = time.monotonic(), None
             p, now = self._cursor(), time.monotonic()
             if p != was or any(_u.GetAsyncKeyState(b) & 0x8000 for b in (1, 2, 4)):
                 was, since = p, now
-            if now - since >= still or now > end:
+            if now - since >= still or now - start > most:
+                self.waited += max(0.0, now - start - still)
                 return was
             time.sleep(0.01)
 
     def back(self, was: tuple[int, int] | None) -> None:
         if was:  # the user may have started to move it
             p = self._cursor()
+            self.disturbed |= any(_u.GetAsyncKeyState(b) for b in (1, 2, 4))  # not 0: down, or was down since we asked last
             _u.SetCursorPos(was[0] + p[0] - self._lent[0], was[1] + p[1] - self._lent[1])
 
     def button(self, button: str, x: int, y: int, down: bool) -> None:

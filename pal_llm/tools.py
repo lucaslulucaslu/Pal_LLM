@@ -17,7 +17,7 @@ from .journal import Journal, Notes
 from .kit import INT, STR, Kit, Report, Tool
 from .pictures import content, encode
 from .problems import KINDS, Problems
-from .prompts import AGAIN, CONTROLS_OFF, GAME_CLOSED, NO_PROGRESS, STUCK, WAITED, WRAP_UP
+from .prompts import AGAIN, CONTROLS_OFF, DISTURBED, GAME_CLOSED, NO_PROGRESS, STUCK, WAITED, WRAP_UP
 from .recorder import RunLog
 from .shortcuts import Shortcuts, repeated
 
@@ -130,8 +130,10 @@ class Toolbox:
                     self.kit.resume(name)
                 rep = fn()
                 rep = Report(rep) if isinstance(rep, str) else rep
-                if (s := self.kit.win.hands.waited - waited) >= 1:
+                if (s := hands.waited - waited) >= 3:
                     rep.text += "\n" + WAITED.format(s=s)
+                if hands.disturbed:
+                    rep.text, hands.disturbed = rep.text + "\n" + DISTURBED, False
                 if picture is not True:
                     return rep, picture() if picture else None
                 hold()
@@ -142,9 +144,10 @@ class Toolbox:
                 self.kit.pause()
                 self.log.write("freeze", t=t, n=n, held=True)
 
+            hands = self.kit.win.hands
             if picture is True:  # better now than in the middle of the action: the game is still held
-                await anyio.to_thread.run_sync(self.kit.win.hands.leave_to_user)
-            t, waited = time.time(), self.kit.win.hands.waited
+                await anyio.to_thread.run_sync(hands.leave_to_user)
+            t, waited = time.time(), hands.waited
             try:
                 rep, img = await anyio.to_thread.run_sync(work)
                 if question := self.kit.question():

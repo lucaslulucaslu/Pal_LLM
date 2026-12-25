@@ -5,7 +5,7 @@ finished is swapped in between two stretches. If it breaks the program, it is ta
 fail clearly more often with it, somebody who looks at the change and at what failed decides whether it has to go.
 
 Work comes from the player's messages, from faults the engineer meets on the way, and from a look at what failed when nobody
-complained. In a game that is still new it is also asked, whenever nothing else waits, which tool would help most."""
+complained. In a game that is still new it is also asked, in turn with that look, which tool would help most."""
 
 from __future__ import annotations
 
@@ -98,6 +98,22 @@ def used(run: Path, failed: tuple[str, ...]) -> str:
     return "，".join(f"{k} {n} 次（{bad} 次没办成）" for k, (n, bad) in sorted(count.items(), key=lambda x: -x[1][0]))
 
 
+def checked_last(problems: Problems) -> bool:
+    """Was the last thing asked of the engineer here a look at what failed? Some tools honestly fail dozens of times in every
+    stretch, such as a step towards somebody still out of reach, and nobody would ever ask for a new tool."""
+    asked = [x["kind"] for x in problems.items if x.get("by") == "season"]
+    return asked[-1:] == ["check"]
+
+
+def what_broke(run: Path, known: list[dict]) -> str:
+    """Errors of the program itself, for a stretch after which something else waits already: the player may have got round them
+    without a word. An error like one in a `known` message is not told again."""
+    broke = [e for e in read(run / "steps.jsonl") if e["type"] == "result" and e.get("error")]
+    new = {e["n"] for e in broke if not any(e["tool"] in x["text"] and e["error"].split(":")[0] in x["text"] for x in known)}
+    lines = [x for x in failures(run, ())[2][: len(broke)] if int(x[1:].split("]")[0]) in new]
+    return f"这一段里有 {len(new)} 个动作是程序自己出错，玩家不一定提过。查出原因，改好。\n  " + "\n  ".join(lines) if new else ""
+
+
 def blame(s: Settings, change: Workshop, before: Path, run: Path, failed: tuple[str, ...]) -> tuple[bool, str]:
     """More failed after this change: must it go?"""
     said = [f"[{e['n']}] t={e['t']:.0f} 玩家给工程师留话：{e['args'].get('text', '')}" for e in read(run / "steps.jsonl") if e["type"] == "call" and e["tool"] == "tell_engineer"]
@@ -153,10 +169,16 @@ def season(s: Settings, project: Path, hours: float, minutes: float, first: list
                     rest, wanted = REST + 1, 0
                 job = None
             rest = max(0, rest - 1)
-            if job is None and run and not _problems(s).open():
-                if text := what_failed(run, failed):
+            waiting = _problems(s).open()
+            if job or waiting:
+                if run and (text := what_broke(run, told.open() + waiting)):
                     _problems(s).add("check", text, run=run.name, t=0, n=0, by="season")
-                elif game.grow and not rest and now["actions"] >= TOO_SHORT:
+            elif run:
+                build = game.grow and not rest and now["actions"] >= TOO_SHORT
+                turn = build and checked_last(_problems(s)) and not failures(run, failed)[1]  # not another look before that
+                if not turn and (text := what_failed(run, failed)):
+                    _problems(s).add("check", text, run=run.name, t=0, n=0, by="season")
+                elif build:
                     wanted = _problems(s).add("build", what_to_build(run, earlier), run=run.name, t=0, n=0, by="season")
             earlier = run
         if job:
