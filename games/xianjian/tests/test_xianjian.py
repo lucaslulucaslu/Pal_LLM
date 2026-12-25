@@ -1433,6 +1433,47 @@ def test_where_a_story_has_led_the_hero_is_no_way_back(win):
     assert "还不知道怎么" in g.travel("yard").text and win.pos == before
 
 
+@pytest.mark.parametrize("spoken", [False, True])
+@pytest.mark.parametrize("on", [False, True])
+def test_there_is_no_way_back_from_a_scene_the_story_went_on_to(win, on, spoken):
+    """As recorded: a step onto the platform before a tower, up its outside, onto the roof, and then we stood in a hall inside.
+    The way back to the platform was assumed there."""
+    win.rooms[3], win.free[3] = room(3), win.free[2]
+    g = Game(win, World())
+    g.world.new_area(win.capture()).name = "platform"
+    if spoken:
+        sleep, said = win.sleep, []
+
+        def story(s):
+            sleep(s)
+            if win.room == 2 and not said and win.t > win.fade_until:
+                said.append(win.t)
+                win.pages, win.page_t = [1, 2], win.t
+
+        win.sleep = story
+    r = g.walk_steps("right", 9)
+    assert win.room == 2 and g.world.area is None and len(r.pages) == 2 * spoken, r.text
+    if on:
+        win.room, win.pos = 3, (2, 2)
+    g.wait(1)
+    assert g._begin_walk() is None
+    w = g.world
+    assert w.area.id == 2 and w.areas[1].exits == {(0, 8): ("right", 2, (0, 0))}
+    assert w.area.exits == ({} if on else {(0, 0): ("left", 1, (0, 8))}) and w.area.guesses == set(w.area.exits)
+
+
+@pytest.mark.parametrize("behind, now, exits", [("tower_roof", "tower_inside", 0), ("tower_inside", "tower_inside", 1), ("swaying_garden_a", "swaying_garden_b", 1)])
+def test_recorded_scenes_the_story_went_on_to_or_not(sample, behind, now, exits):
+    """In the garden everything sways, but it is the same place."""
+    game = Game.__new__(Game)
+    game.world, game.night, game._left, game._back = World(), False, (1, (-11, 39), "up"), None
+    game.world.areas[1] = Area(1, "", {(-11, 39)})
+    game._look_behind(sample(behind))
+    game.world.new_area(game._view(sample(now)))
+    game._link()
+    assert len(game.world.area.exits) == exits and game.world.areas[1].exits == {(-11, 39): ("up", 2, (0, 0))}
+
+
 def test_legs_do_not_choose_anything_or_walk_in_a_fight(win):
     g = Game(win, World())
     g.walk_steps("up", 1)
