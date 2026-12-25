@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+from pal_llm.kit import Report
 
 from . import vision
 from .battle import Battle, Round, is_defeat
@@ -20,21 +21,16 @@ STEP_TIMEOUT = 0.45  # s without a step while holding an arrow = blocked (one st
 # Part of the picture that changes within 0.15 s after the arrow was released, where it fits the map badly. On stairs which
 # the game climbs for us 0.24 and more. Of 1600 other walks only 7 ended with so bad a fit, and there it was at most 0.13.
 CARRIED = 0.18
+# Darkest picture on the way from one place to another, as a share of how bright it is there. In 33 passages that end within 4
+# steps on the same map it was 0.22 at most, seen every 0.13 s; where we had only lost track for a moment 0.93 and more.
+FADED = 0.5
 DEAF = 2.0  # s for which the game may ignore the arrows once the map is back after a fight; the first step came after 1.4 to 1.8
 MAX_BUMPS = 6  # obstacles to feel out during one walk before asking the model again
 DOOR_TRIES = 3  # old obstacles to try again when no known way is left: a gate was 3 tiles wide, a wall is not worth more
 CN = {"up": "右上", "right": "右下", "down": "左下", "left": "左上"}  # the arrow keys as seen on screen
 OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
 MAX_RUNS = 30  # straight stretches per walk; a safety net against correcting back and forth forever
-
-
-@dataclass
-class Report:
-    """What happened, for the model."""
-
-    text: str
-    pages: list[np.ndarray] = field(default_factory=list)  # dialogue pages read on the way
-    ok: bool = True  # False: nothing was done
+MAX_WAIT = 60.0  # s; what is waited for ends it earlier: a text, a lost fight
 
 
 class Game:
@@ -47,6 +43,7 @@ class Game:
         self.fight = Battle(win)
         self._left: tuple[int, Pos, str] | None = None  # where and how we last walked off a map
         self.night = False
+        self.darkest = 0.0  # mean brightness of the darkest picture during the last wait_still
         self.resume()
         self.sync()
 
@@ -94,8 +91,8 @@ class Game:
         self.night = self.night if night is None else night
         return vision.daylight(f, self.night)
 
-    def _place(self, f: np.ndarray, near: bool = False) -> bool:
-        """Where are we? `near`: look only around the last place we knew."""
+    def _place(self, f: np.ndarray, near: bool = False, faded: bool = False) -> bool:
+        """Where are we? `near`: look only around the last place we knew. `faded`: see _link."""
         w = self.world
         if in_battle(f):
             w.lost()
@@ -112,37 +109,47 @@ class Game:
             w.lost()
         if w.recognise(f, near):
             self.fight.over = True
-            self._link()
+            self._link(faded)
             return True
         return False
 
-    def _link(self) -> None:
-        """We arrived somewhere after walking off a map: remember the connection."""
+    def _link(self, faded: bool = False) -> None:
+        """We arrived somewhere after walking off a map: remember the connection. `faded`: on that very step the picture went
+        dark and came back, with no fight or text in between."""
         w = self.world
         if self._left and w.area:
             i, p, k = self._left
-            same_spot = w.area.id == i and abs(w.pos[0] - p[0]) + abs(w.pos[1] - p[1]) <= 4  # e.g. after a battle
+            same_spot = w.area.id == i and dist(w.pos, p) <= 4  # e.g. after a battle
+            # A passage can be as short as 2 steps, but it takes us on. Out of a door and in again we were back behind p.
+            if same_spot and faded and dist(w.pos, p) >= 2 and self._along(p, w.pos, DIRS[k]) > 0:
+                same_spot = False
             if not same_spot:
                 w.connect(i, p, k, w.area.id, w.pos)
                 w.went(i, p)
-                # Doors nearly always lead back: assume so until we have walked it.
-                if not any(to == i and dist(q, p) <= 6 for _, to, q in w.area.exits.values()):
+                # Doors nearly always lead back: assume so until we have walked it. Within one map the way we came may itself end
+                # that close to where it began: a way back begins nearer to where we are now.
+                back = [at for at, (_, to, q) in w.area.exits.items() if to == i and dist(q, p) <= 6]
+                if not any(w.area.id != i or dist(at, w.pos) < dist(at, p) for at in back):
                     w.connect(w.area.id, w.pos, OPPOSITE[k], i, p)
                     w.area.guesses.add(w.pos)
                 w.save(w.areas[i])
         self._left = None
 
-    def wait_still(self, still: float = 0.4, timeout: float = 4.0, tol: float = 0.02) -> np.ndarray:
-        """Wait until the picture stops changing (fades, animations)."""
+    def wait_still(self, still: float = 0.4, timeout: float = 4.0, tol: float = 0.02, enough=None) -> np.ndarray:
+        """Wait until the picture stops changing (fades, animations). `enough` is asked about every picture as bright as the
+        one before it: is there no need to wait any longer?"""
         f, since, end = self.win.capture(), self.win.now(), self.win.now() + timeout
+        self.darkest = float(f.mean())
         while self.win.now() < end:
             self.win.sleep(0.1)
             g = self.win.capture()
+            self.darkest = min(self.darkest, float(g.mean()))
             # A fade changes every pixel by very little at a time: watch the brightness as well.
-            if (changed(f, g) > tol and not vision.only_ripples(f, g)) or abs(float(g.mean()) - float(f.mean())) > 0.01 * float(f.mean()):
+            fades = abs(float(g.mean()) - float(f.mean())) > 0.01 * float(f.mean())
+            if fades or (changed(f, g) > tol and not vision.only_ripples(f, g)):
                 since = self.win.now()
             f = g
-            if self.win.now() - since >= still:
+            if self.win.now() - since >= still or (enough and not fades and enough(f)):
                 break
         return f
 
@@ -335,14 +342,25 @@ class Game:
         w = self.world
         assert w.area
         self._left, name = (w.area.id, at or w.pos, key), w.area.label
+        i, p, _ = self._left
         w.save()
         w.lost()
-        f = self.wait_still(0.5, 6.0)
+        # Where a known exit leads we need not wait for the picture to rest: 0.5 s after the hero had come out of a house somebody
+        # walked into him and pushed him back through the door.
+        f = self.wait_still(0.5, 6.0, enough=lambda g: w.came_through(self._view(g)))
         for _ in range(6):  # the new scene may still be fading in
             if read_text_state(f).kind != "none":
                 return self.read_dialogue(f"在{name}的 {self._left[1]} 向{CN[key]}走时换了场景，出现了文字。")
-            if self._place(f):
+            faded = self.darkest < FADED * float(f.mean())
+            if self._place(f, faded=faded):
                 w.save()
+                if w.area.id == i and w.area.exits.get(p) != (key, i, w.pos):  # _link found no passage from there to here
+                    if not faded:
+                        # We never left, a few pictures just did not fit (lava, 2 steps). Stairs the game climbs for us do not get
+                        # dark either, but took us 5 steps and more in all recordings, so _link keeps them as a passage.
+                        return Report(f"向{CN[key]}走时一时认不准位置，停了下来。这不是走出了{name}，人还在里面：现在在 {w.pos}，离最后认准的那一格 {dist(w.pos, p)} 步。")
+                    # Out and in again, pushed by somebody for example.
+                    return Report(f"向{CN[key]}走出了{name}，又回到了原处：现在在{w.area.label}的 {w.pos}，离走出去的那一格 {dist(w.pos, p)} 步。")
                 return Report(f"向{CN[key]}走出了{name}，来到认识的地方{w.area.label}。")
             if in_battle(f):
                 return Report(f"在{name}的 {self._left[1]} 向{CN[key]}走时进入了战斗。")
@@ -522,7 +540,7 @@ class Game:
             names = [n for a in w.areas.values() for n in (*a.marks, a.name or a.label)]
             return Report(f"没有叫“{place}”的地方。已知：{'、'.join(names) or '无'}。")
         area, tile = found
-        taken: dict[tuple[int, Pos], int] = {}
+        taken: dict[tuple[int, Pos], list[Pos]] = {}  # exit → where we were each time we set out for it
         for _ in range(20):
             assert w.area
             w.area.busy.clear()
@@ -539,10 +557,13 @@ class Game:
                     continue  # it is on another floor: there are stairs
                 return Report(f"前往{place}：{rep.text}", rep.pages)
             door = (w.area.id, route[0])
-            taken[door] = taken.get(door, 0) + 1
-            if taken[door] > 1 and door in w.astray:
+            starts = taken.setdefault(door, [])
+            starts.append(w.pos)
+            if len(starts) > 1 and door in w.astray:
                 return Report(f"没走到{place}：{w.area.label}的 {route[0]} 那个出口现在通到别处，不知道还有什么别的路。")
-            if taken[door] > 2:
+            # Several flights of stairs on the way to one exit are no circle: each time we set out from somewhere else, 10 steps
+            # on at the least. In a circle we come out of the same door again.
+            if sum(dist(p, w.pos) <= 3 for p in starts) > 2:
                 break
             key = w.area.exits[route[0]][0]
             status, rep = self._walk_known(route[0], better)
@@ -719,7 +740,8 @@ class Game:
         return self._settled(f"按了 {' '.join(keys)}。")
 
     def wait(self, seconds: float) -> Report:
-        end = self.win.now() + max(0.2, min(15.0, seconds))
+        seconds = max(0.2, min(MAX_WAIT, seconds))
+        end = self.win.now() + seconds
         lost = "全员倒下，这一仗输了。画面停住后按 space，游戏会读回最近的存档。"
         red = is_defeat(self.win.capture())  # no news. The words of the defeat are there after 1.8 s, if the game goes on
         while self.win.now() < end:
@@ -753,17 +775,17 @@ class Game:
             pages += rep.pages
             if end != "turn" or self.fight.fallen:
                 break
-        return Report("\n".join(lines), pages, ok=r is not None)
+        return Report("\n".join(lines), pages, r is not None, rep.stop)
 
     def battle_orders(self, orders: list[dict]) -> Report:
         return self._no_fight() or self._after_round(*self.fight.orders(orders))[0]
 
     def _after_round(self, text: str, r: Round | None) -> tuple[Report, str]:
         """Read what comes up and see the round through. The second value: how it ended, "turn" if the same orders can simply
-        be given again. Not so if somebody spoke: the player should know first."""
+        be given again. Not so if somebody spoke, or if this is another fight already: the player should know first."""
         if r is None or r.end in ("turn", "lost"):
             return Report(text, ok=r is not None), r.end if r else ""
-        pages, spoken = [], False
+        pages, spoken, stop, rounds = [], False, "", self.fight.history
         for _ in range(8):  # one round can bring several messages
             prompt = r.end in ("text", "speech")  # experience, money, level-ups, or somebody speaks
             spoken = spoken or r.end == "speech"
@@ -779,13 +801,16 @@ class Game:
             # would not see it. If this is a map far from the last place, all stands still later and we search then.
             if self._place(self.win.capture(), near=prompt and not self.fight.ended):
                 return Report(text + "已回到地图。", pages), "map"
+            if self.fight.history is not rounds:  # Battle.begin: an enemy beside us attacked 1 to 2 s after the spoils
+                stop, rounds = "又进了一场新的战斗", self.fight.history
+                text += "这一仗打完了，紧接着又进了一场新的战斗。"
             if not prompt or self.fight.ended:
                 break
             more, r = self.fight.rest_of_round()
             text += more
             if r.end in ("turn", "lost"):
                 break
-        return Report(text, pages), "speech" if spoken else r.end
+        return Report(text, pages, stop=stop), "speech" if spoken else "next" if stop else r.end
 
     # --- saving ----------------------------------------------------------------
     # Text rows of the menus: (x0, x1, y centres) in native pixels.
@@ -861,7 +886,7 @@ class Game:
         slot = min((2, 3, 4, 5), key=lambda s: self.saves.get(str(s), {}).get("time", 0))
         if not (self._slot_menu(0) and self._choose(self.SLOTS, slot - 1)):
             self._close_menus()
-            return Report("存档失败：菜单没打开（只有在地图上走动时才能存，战斗和对话中不行）。")
+            return Report("存档失败：菜单没打开（只有在地图上走动时才能存，战斗和对话中不行）。", ok=False)
         self.win.tap("enter")
         self.win.sleep(0.8)
         self._close_menus()

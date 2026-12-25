@@ -60,6 +60,33 @@ def test_a_knock_on_the_table_does_not_light_the_monitors(desk):
     assert 90 < desk.clock.now < 91
 
 
+def test_a_game_that_borrows_the_cursor_does_not_light_the_monitors(desk, monkeypatch):
+    """逸剑风云决 takes it to the right screen for every click, 60 ms each, now near, now far. At 90 s somebody comes."""
+    def cursor():
+        t = desk.clock.now
+        if t % 5 < 0.06 and t > 5:
+            return (200, 0) if t % 10 < 5 else (-200, 0) if t % 15 < 5 else (3000, 400)
+        return max(0, int((t - 90) * 2000)), 0
+
+    monkeypatch.setattr(monitors, "_cursor", cursor)
+    monkeypatch.setattr(monitors, "last_input", lambda: max(0, int((desk.clock.now - 90) * 1000)))
+    assert monitors.wait_for_somebody(calm=0.5) == "移动了鼠标"
+    assert 90 < desk.clock.now < 91
+
+
+def test_nobody_is_left_in_the_dark(desk, monkeypatch, tmp_path):
+    def broken():
+        raise RuntimeError
+
+    desk.key = lambda t: t > 20
+    monitors.dark(tmp_path / "not there yet" / "dark.log")
+    assert desk.orders[-1] == monitors.ON and (tmp_path / "not there yet" / "dark.log").exists()
+    monkeypatch.setattr(monitors, "wait_for_somebody", broken)
+    with pytest.raises(RuntimeError):
+        monitors.dark()
+    assert desk.orders[-2:] == [monitors.STANDBY, monitors.ON]
+
+
 def test_somebody_who_goes_on_working_gets_the_light_back(desk):
     desk.mouse = lambda t: int(t * 100)
     assert "一直有人在用" in monitors.wait_for_somebody()

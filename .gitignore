@@ -10,4 +10,6 @@ state/
 workshop/
 looks/
 exam/papers/
+# pictures of a game, for tests: they belong to its makers
+games/*/samples/
 .ruff_cache/

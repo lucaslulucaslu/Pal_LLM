@@ -9,23 +9,36 @@ import numpy as np
 import pytest
 
 from engineer import job, lab
+from engineer import judge as judges
 from engineer import season as seasons
 from engineer.agent import Engineer, _begun, hand_over
 from engineer.cage import _inside
 from engineer.job import Verdict, Workshop, health
+from pal_llm import games
 from pal_llm.config import Settings
+from pal_llm.kit import Kit
 from pal_llm.problems import Problems
 
+CONFTEST = "import pytest\nfrom common import *  # noqa: F403\n"
 PROGRAM = {
     "pal_llm/__init__.py": "",
-    "pal_llm/probes.py": "from .eyes import dark\n\n\ndef look(f):\n    return {'dark': dark(f)}\n",
-    "pal_llm/eyes.py": "def dark(f):\n    return bool(f.mean() < 100)\n",
-    "tests/test_eyes.py": "import numpy as np\nfrom pal_llm.eyes import dark\n\n\ndef test_black():\n    assert dark(np.zeros((2, 2)))\n",
+    "pal_llm/config.py": "PROJECT_ROOT = None\n",
+    "pal_llm/games.py": "import importlib\n\n\nclass Info:\n    def __init__(self, id):\n        self.id = id\n\n    def kit(self):\n        return importlib.import_module(f'games.{self.id}.kit').Kit\n\n\nload = Info\n",
+    "games/__init__.py": "",  # as in the real one: without it an installed `games` would win
+    "games/toy/game.toml": 'name = "玩具"\nwindow = "Toy"\n',
+    "games/toy/manual.md": "看画面。\n",
+    "games/toy/kit.py": "from .eyes import dark\n\n\nclass Kit:\n    facts = {'dark': '暗吗？'}\n\n    @classmethod\n    def see(cls, f):\n        return {'dark': dark(f)}\n",
+    "games/toy/eyes.py": "def dark(f):\n    return bool(f.mean() < 100)\n",
+    "games/toy/tests/test_eyes.py": "import numpy as np\nfrom games.toy.eyes import dark\n\n\ndef test_black():\n    assert dark(np.zeros((2, 2)))\n",
+    "tests/common.py": (Path(__file__).parent / "common.py").read_text(encoding="utf-8"),
+    "tests/conftest.py": "",
+    "tests/test_all.py": "def test_there_is_a_game():\n    from pal_llm.games import load\n\n    assert load('toy').kit().facts\n",
 }
+EYES, TEST = "games/toy/eyes.py", "games/toy/tests/test_eyes.py"
 
 
 @pytest.fixture
-def shop(tmp_path):
+def shop(tmp_path, monkeypatch):
     for name, text in PROGRAM.items():
         p = tmp_path / "project" / name
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -33,7 +46,8 @@ def shop(tmp_path):
     run = tmp_path / "runs" / "20260101-000000"
     run.mkdir(parents=True)
     record(run)
-    return Workshop(tmp_path / "project", tmp_path / "runs")
+    monkeypatch.setattr(games, "FOLDER", tmp_path / "project" / "games")
+    return Workshop(tmp_path / "project", tmp_path / "runs", "toy")
 
 
 def record(run: Path):
@@ -74,8 +88,8 @@ def test_a_run_that_is_still_going_on_is_read_again(tmp_path, monkeypatch):
 
 
 def test_scripts_see_the_recordings_and_the_changed_program(shop):
-    (shop.code / "pal_llm/eyes.py").write_text("def dark(f):\n    return 'mine'\n")
-    rc, out = script(shop, "from lab import *\nfrom pal_llm.eyes import dark\nr = runs()[0]\nprint(len(events(r)), frame(r, 10.5).mean(), dark(0))\nprint([t for t, _ in frames(r, 3, 6)])")
+    (shop.code / EYES).write_text("def dark(f):\n    return 'mine'\n")
+    rc, out = script(shop, "from lab import *\nfrom games.toy.eyes import dark\nr = runs()[0]\nprint(len(events(r)), frame(r, 10.5).mean(), dark(0))\nprint([t for t, _ in frames(r, 3, 6)])")
     assert rc == 0 and "120 50.0 mine" in out and "[3.0, 4.0, 5.0, 6.0]" in out, out
 
 
@@ -113,24 +127,35 @@ def test_a_stopped_script_is_not_waited_for_because_of_what_it_has_started(shop,
     assert rc == 124 and "started" in out and "已停止" in out and time.time() - t < 10
 
 
+def test_the_real_window_is_out_of_reach_but_not_the_tests_of_it(tmp_path):
+    """The engineer's first tool for a new game was held up: the tests of keys and mouse could not run in its workshop."""
+    shop = Workshop(Path(job.__file__).parents[1], tmp_path / "runs", "none", tmp_path / "shop")
+    rc, out = shop.pytest(str(shop.code / "tests" / "test_controls.py"))
+    assert rc == 0, out
+    deeds = "controls.Hands(1).down('a')", "controls.Hands(1).back((0, 0))", "controls.FrontHands(1).down('a')", "screen.GameWindow('')", "controls.METHODS['front'](1).wheel(1, 1, True)"
+    for deed in deeds:
+        rc, out = script(shop, f"from pal_llm import controls, screen\n{deed}")
+        assert rc and "out of reach" in out, (deed, out)
+
+
 def test_a_folder_with_a_similar_name_is_outside(tmp_path):
     root = [str(tmp_path / "shop").lower()]
     assert _inside(tmp_path / "shop" / "a", root) and not _inside(tmp_path / "shop2" / "a", root)
 
 
 def change(shop, limit, test="def test_grey():\n    assert not dark(np.full((2, 2), 97.0))\n"):
-    (shop.code / "pal_llm/eyes.py").write_text(f"def dark(f):\n    return bool(f.mean() < {limit})\n")
-    (shop.code / "tests/test_eyes.py").write_text(PROGRAM["tests/test_eyes.py"] + "\n\n" + test)
+    (shop.code / EYES).write_text(f"def dark(f):\n    return bool(f.mean() < {limit})\n")
+    (shop.code / TEST).write_text(PROGRAM[TEST] + "\n\n" + test)
 
 
 def test_a_good_change_passes_is_swapped_in_and_can_be_taken_back(shop):
     change(shop, 95)
     v = shop.check()
-    assert v.ok and "test_grey" in v.text and "1 张看法变了" in v.text and v.picture, v.text
-    live = shop.project / "pal_llm/eyes.py"
-    assert shop.swap() == ["pal_llm/eyes.py", "tests/test_eyes.py"] and "< 95" in live.read_text()
+    assert v.ok and "test_grey" in v.text and "有 1 张变了" in v.text and v.picture, v.text
+    live = shop.project / EYES
+    assert shop.swap() == [EYES, TEST] and "< 95" in live.read_text()
     shop.back()
-    assert live.read_text() == PROGRAM["pal_llm/eyes.py"]
+    assert live.read_text() == PROGRAM[EYES]
 
 
 @pytest.mark.parametrize(
@@ -149,27 +174,42 @@ def test_a_bad_change_does_not_pass(shop, limit, test, why):
     assert not v.ok and why in v.text, v.text
 
 
+def test_a_test_that_fails_anyway_does_not_hold_up_a_change(shop):
+    for root in (shop.base, shop.code):
+        (root / "tests" / "test_sick.py").write_text("def test_sick():\n    assert False\n")
+    change(shop, 95)
+    v = shop.check()
+    assert v.ok and "原有的 2 项测试都通过" in v.text and "不算在你头上：tests/test_sick.py::test_sick" in v.text, v.text
+    change(shop, 0)
+    v = shop.check()
+    assert not v.ok and "原有的测试有 1 项不再通过：games/toy/tests/test_eyes.py::test_black" in v.text, v.text
+
+
 def test_names_of_tests_may_hold_anything(shop):
+    names = "tests/test_names.py"
     text = "import pytest\n\n\n@pytest.mark.parametrize('x', ('中文', 'a/b', 'c\\\\d', 'e f'))\ndef test_it(x):\n    assert x in ('中文', 'a/b')\n"
-    (shop.code / "tests/test_names.py").write_text(text, encoding="utf-8")
-    ids = [i for i in shop.test_ids(shop.code / "tests") if i.startswith("test_names.py::")]
-    failed, _ = shop.test(ids, shop.code / "tests")
+    (shop.code / names).write_text(text, encoding="utf-8")
+    ids = [i for i in shop.test_ids(shop.code) if i.startswith(names + "::")]
+    failed, _ = shop.test(ids, shop.code)
     assert len(ids) == 4 and sorted(failed) == sorted(i for i in ids if "c" in i.split("[")[1] or "e f" in i)
 
 
 def test_what_the_engineer_is_judged_by_is_not_his_to_change(shop):
-    (shop.code / "pal_llm/probes.py").write_text("def look(f):\n    return {}\n")
-    assert "不能改" in shop.check().text
-    shutil.copy2(shop.base / "pal_llm/probes.py", shop.code / "pal_llm/probes.py")
+    for name in ("pal_llm/games.py", "games/toy/game.toml", "games/other/kit.py", "main.py"):
+        p = shop.code / name
+        p.parent.mkdir(exist_ok=True)
+        p.write_text("# mine\n")
+        assert "不能改" in shop.check().text, name
+        shutil.copy2(shop.base / name, p) if (shop.base / name).exists() else p.unlink()
     change(shop, 96)
-    p = shop.code / "pal_llm/eyes.py"
+    p = shop.code / EYES
     p.write_text("import subprocess\n" + p.read_text())
     assert "subprocess" in shop.check().text
 
 
 def test_nothing_is_swapped_over_somebody_elses_change(shop):
     change(shop, 96)
-    live = shop.project / "pal_llm/eyes.py"
+    live = shop.project / EYES
     live.write_text("# better\n" + live.read_text())
     with pytest.raises(RuntimeError):
         shop.swap()
@@ -178,17 +218,17 @@ def test_nothing_is_swapped_over_somebody_elses_change(shop):
 
 def test_nothing_is_swapped_in_when_another_part_of_the_program_has_changed(shop):
     change(shop, 96)
-    (shop.project / "pal_llm/probes.py").write_text("# taken back meanwhile\n")
+    (shop.project / "pal_llm/games.py").write_text("# taken back meanwhile\n")
     with pytest.raises(RuntimeError):
         shop.swap()
-    assert "96" not in (shop.project / "pal_llm/eyes.py").read_text()
+    assert "96" not in (shop.project / EYES).read_text()
 
 
 def test_what_was_learned_about_the_game_goes_along_but_is_no_change(shop, tmp_path):
     known = shop.project / "looks" / "wheel.png"
     known.parent.mkdir()
     known.write_bytes(b"old")
-    shop = Workshop(shop.project, shop.runs, tmp_path / "second")
+    shop = Workshop(shop.project, shop.runs, "toy", tmp_path / "second")
     assert (shop.code / "looks/wheel.png").read_bytes() == b"old"
     change(shop, 95)
     (shop.code / "looks/wheel.png").write_bytes(b"from a script")
@@ -218,10 +258,10 @@ def allowed(engineer, tool, **a) -> bool:
 
 def test_file_tools_stay_in_the_workshop(engineer, tmp_path):
     shop = engineer.shop
-    assert allowed(engineer, "Read", file_path=str(shop.base / "pal_llm/eyes.py")) and allowed(engineer, "Read", file_path="code/pal_llm/eyes.py")
+    assert allowed(engineer, "Read", file_path=str(shop.base / EYES)) and allowed(engineer, "Read", file_path="code/pal_llm/eyes.py")
     assert allowed(engineer, "Read", file_path=str(shop.runs / "20260101-000000/steps.jsonl")) and allowed(engineer, "Grep", pattern="C:.*x")
-    assert allowed(engineer, "Edit", file_path=str(shop.code / "pal_llm/eyes.py")) and allowed(engineer, "Write", file_path="scratch/a.py")
-    for path in (shop.base / "pal_llm/eyes.py", shop.runs / "20260101-000000/steps.jsonl", shop.project / "pal_llm/eyes.py", shop.dir / "log.jsonl", shop.code / "../base/x.py"):
+    assert allowed(engineer, "Edit", file_path=str(shop.code / EYES)) and allowed(engineer, "Write", file_path="scratch/a.py")
+    for path in (shop.base / EYES, shop.runs / "20260101-000000/steps.jsonl", shop.project / EYES, shop.dir / "log.jsonl", shop.code / "../base/x.py"):
         assert not allowed(engineer, "Write", file_path=str(path)), path
     assert not allowed(engineer, "Read", file_path=str(tmp_path / "project/pal_llm/eyes.py")) and not allowed(engineer, "Read", file_path="../../x")
     assert not allowed(engineer, "Glob", pattern="../../**/*") and not allowed(engineer, "Glob", pattern="C:/Users/*")
@@ -248,7 +288,7 @@ class Trial:
     """Stretches of play that go as told, and an engineer with a change for every message."""
 
     def __init__(self, tmp_path, monkeypatch, *stretches, messages=1):
-        self.stretches, self.path = list(stretches), tmp_path
+        self.stretches, self.path, self.patch = list(stretches), tmp_path, monkeypatch
         self.log: list[str] = []
         self.told: list[tuple] = []
         self.s = Settings()
@@ -256,7 +296,7 @@ class Trial:
         self.dir = tmp_path / "shop"
         for i in range(messages):
             self.problems().add("broken", f"看错了 {i}")
-        for name in ("stretch", "work", "hand_over"):
+        for name in ("stretch", "work", "hand_over", "spoiled"):
             monkeypatch.setattr(seasons, name, getattr(self, name))
 
     def problems(self):
@@ -268,7 +308,7 @@ class Trial:
             self.job.wait(5)
         run = runs / f"r{len(self.stretches)}"
         run.mkdir(parents=True)
-        lines = [{"type": "result", "n": i, "t": i, "tool": "walk_to", "result": "没走到" if i < bad else "ok"} for i in range(100)] + ([{"type": "stop", "why": why, "as_planned": why == UP}] if why else [])
+        lines = [{"t": 0, "type": "run", "tools": {"walk_to": "走"}}, *({"type": "call", "n": i, "t": i, "tool": "walk_to", "args": {}} for i in range(100))] + [{"type": "result", "n": i, "t": i, "tool": "walk_to", "result": "没做成" if i < bad else "好", "ok": i >= bad} for i in range(100)] + ([{"t": 99, "type": "stop", "why": why, "as_planned": why == UP}] if why else [])
         (run / "steps.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8")
         self.log.append("play")
         return run
@@ -289,11 +329,25 @@ class Trial:
         self.log.append("swap")
         return self
 
+    guilty = True
+
+    def diff(self):
+        return "-old\n+new"
+
+    def spoiled(self, s, diff, before, after, failures):
+        assert diff == "-old\n+new" and failures.count("没做成") == 30, failures
+        assert (before, after) == ("walk_to 100 次（3 次没办成）", "walk_to 100 次（30 次没办成）")
+        self.log.append("blame")
+        return self.guilty, "因为"
+
     def back(self):
         self.log.append("back")
-        return ["pal_llm/eyes.py"]
+        return ["kit.py"]
 
-    def go(self):
+    def go(self, grow=False):
+        info = games.GameInfo("toy", "玩具", "Toy", grow=grow)
+        self.patch.setattr(games, "load", lambda id: info)
+        self.patch.setattr(games.GameInfo, "kit", lambda self: Kit)
         seasons.season(self.s, self.path, 1, 60)
         return " ".join(self.log)
 
@@ -303,7 +357,7 @@ class Trial:
     (
         ([(3, UP), (4, UP), (3, "asked to stop")], 1, "play swap play play", 0),  # all is well until somebody ends it
         ([(3, UP), (4, UP), (30, UP), (3, FULL)], 1, "play swap play play play swap", 0),  # bad luck later on is not blamed on the change, but looked into
-        ([(3, UP), (30, UP), (3, FULL)], 1, "play swap play back play swap", 0),  # it made things worse: back, and the engineer hears of it
+        ([(3, UP), (30, UP), (3, FULL)], 1, "play swap play blame back play swap", 0),  # it made things worse: back, and the engineer hears of it
         ([(3, UP), (3, ""), (3, FULL)], 1, "play swap play back play swap", 0),  # it broke the program
         ([(3, ""), (3, UP)], 0, "play", 0),  # broken without any change: no use going on
         ([(3, FULL), (3, UP)], 0, "play", 0),  # the plan is used up
@@ -313,6 +367,55 @@ def test_a_season(tmp_path, monkeypatch, stretches, messages, log, still_open):
     t = Trial(tmp_path, monkeypatch, *stretches, messages=messages)
     assert t.go() == log
     assert len(t.problems().open()) == still_open
+
+
+def test_a_new_tool_is_not_measured_by_what_the_old_ones_said(tmp_path):
+    """A walk of so many steps took the place of holding a key, which never fails. It said honestly when a wall came first, and
+    was taken from the player, who had used it all the time."""
+
+    def run(name, tools, *results):
+        (tmp_path / name).mkdir()
+        lines = [{"t": 0, "type": "run", "tools": dict.fromkeys(tools, "")}]
+        lines += [{"t": 1, "type": "result", "n": 1, "tool": k, "result": "", "ok": ok} for k, ok, n in results for _ in range(n)]
+        (tmp_path / name / "steps.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        return tmp_path / name
+
+    old = run("old", ("hold", "press"), ("hold", True, 300), ("press", True, 100))
+    walk = run("walk", ("hold", "press", "walk"), ("walk", False, 120), ("walk", True, 60), ("press", True, 100))
+    press = run("press", ("hold", "press", "walk"), ("walk", True, 100), ("press", False, 20), ("press", True, 100))
+    assert not seasons.worse(old, walk, ())
+    assert seasons.worse(old, press, ())
+
+
+def test_a_change_that_cannot_be_the_cause_stays(tmp_path, monkeypatch, capsys):
+    """The last fight of 仙剑 came right after a change: the player opened list after list, and a good repair was taken back."""
+    t = Trial(tmp_path, monkeypatch, (3, UP), (30, UP), (3, "asked to stop"))
+    t.guilty = False
+    assert t.go() == "play swap play blame play swap" and "不用退回：因为" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "reply, guilty, why",
+    (
+        ('好。{"take_back": false, "why": "只改了措辞"}', False, "只改了措辞"),
+        ('{"take_back": true, "why": "第 3 件"}', True, "第 3 件"),
+        ("说不好", True, "没能问清（AttributeError）"),
+        ('{"why": "不知道"}', True, "没能问清（KeyError）"),
+        (ConnectionError(), True, "没能问清（ConnectionError）"),
+    ),
+)
+def test_who_is_to_blame(monkeypatch, reply, guilty, why):
+    seen = []
+
+    async def answer(s, role, parts, effort):
+        seen.append(parts[0]["text"])
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(judges, "_reply", answer)
+    assert judges.spoiled(Settings(), "+x = {1}", "walk 9 次", "walk 8 次", "[3] 没做成") == (guilty, why)
+    assert all(x in seen[0] for x in ("+x = {1}", "换之前：walk 9 次", "换之后：walk 8 次", "[3] 没做成"))
 
 
 def test_an_engineer_who_loses_the_connection_leaves_the_messages_open(tmp_path, monkeypatch):
@@ -331,7 +434,7 @@ def test_a_season_starts_the_player_with_the_same_options(monkeypatch, tmp_path)
 
     s = Settings()
     s.state_dir, s.runs_dir = tmp_path / "state", tmp_path / "runs"
-    monkeypatch.setattr(cli, "Settings", lambda: s)
+    monkeypatch.setattr(cli, "Settings", lambda **_: s)
     lines, seen = [], []
     monkeypatch.setattr(seasons.subprocess, "run", lambda cmd, **_: lines.append(cmd[2:]))
     monkeypatch.setattr(agent, "run", seen.append)
@@ -344,7 +447,35 @@ def test_what_the_player_does_not_complain_about_is_looked_into(tmp_path, monkey
     t = Trial(tmp_path, monkeypatch, (3, UP), (9, UP), (2, UP), (2, "asked to stop"), messages=0)
     assert t.go() == "play play play swap play" and t.told == [(["check"], 0)]
     item = t.problems().items[0]
-    assert "9 个动作" in item["text"] and "没走到" in item["text"] and item["run"] == "r2"
+    assert "9 个动作" in item["text"] and "没做成" in item["text"] and item["run"] == "r2"
+
+
+def test_one_error_of_the_program_itself_is_enough(tmp_path):
+    """A shortcut broke down once in every stretch, and the engineer never heard of it."""
+    call = {"t": 1, "type": "call", "n": 1, "tool": "run_shortcut", "args": {"why": "存档"}}
+    result = {"t": 2, "type": "result", "n": 1, "tool": "run_shortcut"}
+    for more, heard in (({"error": "TypeError: '<'"}, True), ({"result": "没有存成。", "ok": False}, False), ({"result": "好了"}, False)):
+        (tmp_path / "steps.jsonl").write_text("".join(json.dumps(x) + "\n" for x in (call, {**result, **more})))
+        text = seasons.what_failed(tmp_path, ())
+        assert bool(text) == heard and ("TypeError" in text and "1 个是程序自己出错" in text) == heard, text
+
+
+def test_in_a_new_game_the_engineer_is_asked_what_to_build(tmp_path, monkeypatch):
+    t = Trial(tmp_path, monkeypatch, (0, UP), (0, UP), (0, UP), (0, UP), (0, UP), (0, FULL), messages=0)
+    closed = []
+
+    def hand_over(ids, good, problems):
+        for i in ids:
+            closed.append(problems.items[i - 1]["text"])
+            problems.close(i, "done" if len(closed) == 1 else "declined", "好了")
+        t.log.append("swap")
+        return t if len(closed) == 1 else None
+
+    monkeypatch.setattr(seasons, "hand_over", hand_over)
+    t.go(grow=True)
+    assert [k for k, _ in t.told] == [["build"], ["build"], ["build"]] or [k for k, _ in t.told] == [["build"], ["build"]]
+    assert "walk_to：100 次" in closed[0], "it is told where the actions go"
+    assert len(t.told) < 5, "no more questions for a while after it has said that nothing is needed"
 
 
 def test_what_the_engineer_leaves_behind(tmp_path, engineer):
@@ -373,11 +504,27 @@ def test_the_next_attempt_goes_on_from_an_unfinished_one(tmp_path, engineer):
     engineer._write("say", text="原因是灰得太暗")
     engineer.log.flush()
     hand_over(engineer, False, p)
-    new = Workshop(engineer.shop.project, engineer.shop.runs, engineer.shop.dir.parent / "next")
+    new = Workshop(engineer.shop.project, engineer.shop.runs, "toy", engineer.shop.dir.parent / "next")
     assert _begun(new, p.open()[1:]) == "" and not list(new.scratch.iterdir())  # somebody else's message
     assert "原因是灰得太暗" in _begun(new, p.open())
     assert (new.scratch / "measure.py").exists() and "< 96" in (new.scratch / "unfinished.diff").read_text(encoding="utf-8")
     assert not new.changed()
+
+
+def test_what_an_engineer_leaves_for_the_next_one_comes_along(tmp_path, engineer):
+    """A finished tool that could not get through the gate was written a second time: the next one could not see it."""
+    p = Problems(tmp_path / "problems.jsonl")
+    p.add("build", "做个工具")
+    engineer.list = p.open()
+    (engineer.shop.scratch / "tool" / "tests").mkdir(parents=True)
+    (engineer.shop.scratch / "tool" / "kit.py").write_text("mine")
+    engineer.answers = {1: {"done": False, "text": "关卡过不了", "cause": ""}}
+    engineer.noticed = [{"text": "关卡坏了", "run": "", "t": 0, "n": 0}]
+    engineer.log.flush()
+    hand_over(engineer, False, p)
+    new = Workshop(engineer.shop.project, engineer.shop.runs, "toy", engineer.shop.dir.parent / "next")
+    assert "第 2 条是以前的工程师留的" in _begun(new, p.open())
+    assert (new.scratch / f"from_{engineer.shop.dir.name}" / "tool" / "kit.py").read_text() == "mine"
 
 
 def test_a_message_nobody_can_deal_with_is_given_up(tmp_path, engineer):
@@ -388,3 +535,78 @@ def test_a_message_nobody_can_deal_with_is_given_up(tmp_path, engineer):
         hand_over(engineer, False, p)
         assert len(p.open()) == left
     assert "试了 3 次" in p.news()
+
+
+# --- a game that is still new ---------------------------------------------------------
+KIT = """
+from .eyes import dark
+
+
+class Kit:
+    facts = {'dark': '暗吗？', 'bright': '亮吗？'}
+
+    @classmethod
+    def see(cls, f):
+        return {'dark': dark(f), 'bright': bool(f.mean() > LIMIT)}
+"""
+
+
+def eyes(limit):
+    """Somebody else, who calls a picture bright from this limit on."""
+    return lambda questions, pictures: [{"dark": bool(p.mean() < 100), "bright": bool(p.mean() > limit)} for p in pictures]
+
+
+@pytest.mark.parametrize("limit, ok", ((150, True), (60, False)))
+def test_whatever_is_newly_recognised_is_checked_by_somebody_else(shop, limit, ok):
+    (shop.code / "games/toy/kit.py").write_text(KIT.replace("LIMIT", "150"), encoding="utf-8")
+    (shop.code / TEST).write_text(PROGRAM[TEST] + "\n\ndef test_bright():\n    from games.toy.kit import Kit\n\n    assert Kit.see(np.full((2, 2), 200.0))['bright']\n")
+    assert "还没有人核对" in shop.check().text
+    v = shop.check(eyes(limit))
+    assert v.ok is ok and "bright：和另一双眼睛核对了" in v.text, v.text
+    assert ok or v.picture and "别人看是 True" in v.text
+
+
+def test_a_large_change_of_opinion_needs_somebody_who_agrees(shop):
+    change(shop, 30)
+    (shop.code / TEST).write_text(PROGRAM[TEST] + "\n\ndef test_grey():\n    assert not dark(np.full((2, 2), 40.0))\n")
+    assert not shop.check(eyes(0)).ok
+    v = shop.check(lambda questions, pictures: [{"dark": bool(p.mean() < 30)} for p in pictures])
+    assert v.ok, v.text
+
+
+def test_the_manual_alone_needs_no_tests(shop):
+    (shop.code / "games/toy/manual.md").write_text("先看画面。\n", encoding="utf-8")
+    assert shop.check().ok and shop.swap() == ["games/toy/manual.md"]
+
+
+def test_a_test_of_a_growing_kit_may_be_outdated(shop):
+    (shop.code / EYES).write_text("def dark(f):\n    return bool(0 < f.mean() < 95)\n")
+    (shop.code / TEST).write_text("import numpy as np\nfrom games.toy.eyes import dark\n\n\ndef test_nothing_at_all():\n    assert not dark(np.zeros((2, 2)))\n")
+    assert "原有的测试有 1 项" in shop.check().text
+    v = shop.check(lambda questions, pictures: [{"dark": bool(0 < p.mean() < 95)} for p in pictures], (f"{TEST}::test_black",))
+    assert v.ok and "不再适用" in v.text, v.text
+    assert "最多写三项" in shop.check(None, ("tests/test_all.py::test_there_is_a_game",)).text
+
+
+def test_recorded_pictures_for_tests(shop):
+    rc, out = script(shop, "from lab import *\nprint(keep(frame(runs()[0], 10.5), 'grey'))")
+    assert rc == 0 and (shop.code / "games/toy/samples/grey.png").exists(), out
+    (shop.code / "games/toy/tests/conftest.py").write_text("from common import *\n")
+    (shop.code / TEST).write_text(PROGRAM[TEST] + "\n\ndef test_grey(sample):\n    assert sample('grey').mean() == 50\n\n\ndef test_none(sample):\n    sample('none')\n")
+    ids = shop.test_ids(shop.code)
+    assert f"{TEST}::test_grey" in ids and shop.test(ids, shop.code)[0] == []
+
+
+def test_where_the_actions_go(shop, monkeypatch):
+    monkeypatch.setattr(lab, "RUNS", shop.runs)
+    run = shop.runs / "20260102-000000"
+    run.mkdir()
+    lines, n = [], 0
+    for _ in range(6):
+        for tool, args in (("press_keys", {"keys": ["e"]}), ("press_keys", {"keys": ["space"]}), ("click", {"x": n, "y": 3})):
+            n += 1
+            lines += [{"t": n, "type": "call", "n": n, "tool": tool, "args": {"why": str(n), **args}}, {"t": n, "type": "result", "n": n, "tool": tool, "ok": tool != "click" or n > 5, "seconds": 2}]
+    (run / "steps.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    text = lab.usage(run.name)
+    assert "press_keys：12 次" in text and "click：6 次，共 12 秒，没办成 1 次" in text
+    assert "一再重复" in text and text.count("click") >= 2

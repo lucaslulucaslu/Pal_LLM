@@ -1,4 +1,4 @@
-"""What the player remembers between conversations: four short sections, kept up to date by the model."""
+"""What the player remembers between conversations: a few short sections, kept up to date by the model."""
 
 from __future__ import annotations
 
@@ -7,17 +7,19 @@ import json
 from pathlib import Path
 
 SECTIONS = {
+    "controls": "操作：哪个键、点哪里会发生什么，菜单怎么走，还没弄清的有哪些",
     "quest": "任务：当前任务、未完成的任务、谁托付的、下一步做什么",
     "places": "地点：各地怎么相通，哪里有什么人和东西",
     "story": "剧情：到目前为止发生的事，简短概括",
-    "lessons": "经验：这个游戏里什么管用、什么不管用（操作、战斗、死路）",
+    "lessons": "经验：这个游戏里什么管用、什么不管用（打法、死路、规则）",
 }
 
 
 class Journal:
-    def __init__(self, path: Path | None = None):
-        self.path = path
-        self.sections = {k: "" for k in SECTIONS}
+    def __init__(self, path: Path | None = None, about: dict[str, str] | None = None):
+        """`about`: the sections and what belongs in each."""
+        self.path, self.about = path, about or SECTIONS
+        self.sections = {k: "" for k in self.about}
         if path and path.exists():
             self.sections.update(json.loads(path.read_text(encoding="utf-8")))
 
@@ -70,7 +72,7 @@ class Notes:
     def news(self, *sections: str) -> str:
         """What another conversation has changed since this one last knew it. Told once."""
         out = []
-        for k in sections or SECTIONS:
+        for k in sections or self.journal.about:
             gone, new = differences(self.known[k], self.journal.sections[k])
             self.known[k] = self.journal.sections[k]
             if gone or new:

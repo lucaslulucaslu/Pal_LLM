@@ -47,22 +47,24 @@ def lock(read: list[str], write: list[str]) -> None:
 
 
 def hide_window() -> None:
-    """The game may be running right now, played by somebody else."""
+    """The game may be running right now, played by somebody else. Tests that bring a Windows of their own still work."""
+
+    def refuse(*_, **__):
+        raise PermissionError("the real game window is out of reach here; use recorded frames or the fake windows of the tests")
 
     class OutOfReach:
-        def __init__(self, *_, **__):
-            raise PermissionError("the real game window is out of reach here; use recorded frames or tests/fake_game.py")
+        __getattr__ = __call__ = refuse
 
     try:
         from pal_llm import controls, screen
     except ImportError:
         return
-    controls.Keyboard = screen.Keyboard = screen.GameWindow = OutOfReach
+    controls._u, controls._post, screen.GameWindow.__init__ = OutOfReach(), refuse, refuse
 
 
 if __name__ == "__main__":
     rules, what, *rest = json.loads(sys.argv[1]), *sys.argv[2:]
-    sys.path[:0] = [rules["code"], os.path.join(rules["code"], "tests"), str(Path(__file__).resolve().parent)]
+    sys.path[:0] = [rules["code"], *rules["path"], str(Path(__file__).resolve().parent)]
     sys.dont_write_bytecode = True
     os.environ["TEMP"] = os.environ["TMP"] = rules["temp"]
     hide_window()

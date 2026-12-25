@@ -1,16 +1,19 @@
-"""Faults that were really in the program once, each with the moment in the recordings where it showed. To see what the
+"""Faults that were really in the tools for 仙剑奇侠传 once, each with the moment in the recordings where it showed. To see what the
 engineer can do by itself, they are put back, the tests that came with the repair are taken out, and only the player's
-words are given to it."""
+words are given to it. The files are those in games/xianjian/."""
 
 RED = {
     "name": "red",
     "edits": [
-        ("pal_llm/battle.py", '''    """Everyone is down: the whole picture turns red, even its darkest spots. A pool of blood is red up to 70%, and a
-    flash in a cutscene is one flat red with no battlefield in it."""
-''', '''    """Everyone is down: the whole picture turns red, even its darkest spots. A pool of blood is red up to 70%."""
+        ("battle.py", '''    """Everyone is down: the whole picture turns red, even its darkest spots. A pool of blood is red up to 70%, and a
+    flash in a cutscene is one flat red with no battlefield in it. A place in red light can be red all over, but its
+    shadows stay black: its darkest spot has 0.00 of the mean red, in a defeat it has 0.35 to 0.71, also while fading."""
+''', '''    """Everyone is down: the whole picture turns red, even its darkest spots. A pool of blood is red up to 70%. A place in
+    red light can be red all over, but its shadows stay black: its darkest spot has 0.00 of the mean red, in a defeat it
+    has 0.35 to 0.71, also while fading."""
 '''),
-        ("pal_llm/battle.py", ".mean() > 0.88 and r.std() > 3)", ".mean() > 0.88)"),
-        ("tests/test_game.py", "    assert not is_defeat(np.full_like(f, (150, 30, 20)))  # a flash that fills the picture in a cutscene\n", ""),
+        ("battle.py", ".mean() > 0.88 and r.std() > 3 and", ".mean() > 0.88 and"),
+        ("tests/test_xianjian.py", "    assert not is_defeat(np.full_like(f, (150, 30, 20)))  # a flash that fills the picture in a cutscene\n", ""),
     ],
     "keep": ["test_a_pool_of_blood_is_not_a_defeat"],  # only one line of it is about this
     "message": {"kind": "broken", "text": "过场动画里工具连着报“全员倒下，这一仗输了”，可是我没有在打仗，画面上也没有战败的文字。它一报就不等了，后面的剧情我只能一小段一小段地等。", "run": "20261223-042332", "t": 6042.0, "n": 773},
@@ -18,7 +21,7 @@ RED = {
 BROWN = {
     "name": "brown",
     "edits": [
-        ("pal_llm/vision.py", '''def in_battle(frame: np.ndarray, was_night: bool = False) -> bool:
+        ("vision.py", '''def in_battle(frame: np.ndarray, was_night: bool = False) -> bool:
     """The first fighter's HP panel is on screen: solid dark brown behind the numbers. The colour alone proves nothing: one
     battlefield is speckled with it (38% of these pixels), but never more than 25 in a row; on a panel it is 40 or more.
     Nor does one long line: the edge of a roof has that as well.
@@ -42,12 +45,12 @@ BROWN = {
 STILL = {
     "name": "still",
     "edits": [
-        ("pal_llm/battle.py", '''now - still > 4.0:  # an enemy who calls for help makes all stand still for over 2 s
+        ("battle.py", '''now - still > 4.0:  # an enemy who calls for help makes all stand still for over 2 s
 ''', '''now - still > 2.0:
 '''),
-        ("pal_llm/game.py", '''        f, end = self.sync(), self.win.now() + 8
+        ("game.py", '''        f, end = self.sync(), self.win.now() + 8
         # In the middle of a round the battlefield shows no panels. Without a sign that the fight is over it is no new place.
-        while self.world.area is None and not self.fight.over and self.win.now() < end and not in_battle(f) and read_text_state(f).kind == "none":
+        while self.world.area is None and not self.fight.ended and self.win.now() < end and not in_battle(f) and read_text_state(f).kind == "none":
             self.win.sleep(0.25)
             f = self.sync()
 ''', '''        f = self.sync()
@@ -59,8 +62,8 @@ STILL = {
 DETOUR = {
     "name": "detour",
     "edits": [
-        ("pal_llm/tools.py", "return g._walk_known(w.map_tile_at", "return g.walk_path_to(w.map_tile_at"),
-        ("pal_llm/game.py", '''            aim = goal
+        ("kit.py", "return self.game._walk_known(tile)[1]", "return self.game.walk_path_to(tile)[1]"),
+        ("game.py", '''            aim = goal
             if w.area.path(w.pos, goal, walked_only=True) is None:  # marks are often set on a thing beside the way
                 aim = w.area.nearest_known(w.pos, goal)
                 if aim == w.pos or 2 * dist(aim, goal) > dist(w.pos, goal):
@@ -73,17 +76,10 @@ DETOUR = {
                 break
             status, rep = self.walk_path_to(goal, True, better)
             if status'''),
-        ("pal_llm/game.py", "        w, start = self.world, self.world.pos\n        assert w.area\n        for _ in range(2):  # whoever", "        w = self.world\n        assert w.area\n        for _ in range(2):  # whoever"),
-        ("pal_llm/world.py", '''    def nearest_known(self, start: Pos, goal: Pos) -> Pos:
+        ("game.py", "        w, start = self.world, self.world.pos\n        assert w.area\n        if w.area.path(start, goal, walked_only=True) is None:\n            for p, key in w.area.shut_doors(start, goal)", "        w = self.world\n        assert w.area\n        if w.area.path(w.pos, goal, walked_only=True) is None:\n            for p, key in w.area.shut_doors(w.pos, goal)"),
+        ("world.py", '''    def nearest_known(self, start: Pos, goal: Pos) -> Pos:
         """Of all tiles that walked ground leads to, the one closest to the goal."""
-        found, queue = {start}, [start]
-        for p in queue:
-            for d in DIRS.values():
-                q = add(p, d)
-                if q in self.visited and q not in found and q not in self.busy and (p, q) not in self.walls:
-                    found.add(q)
-                    queue.append(q)
-        return min(queue, key=lambda p: dist(p, goal))  # the first of several: the shortest way
+        return min(self._reach(start), key=lambda p: dist(p, goal))  # the first of several: the shortest way
 
 ''', ""),
     ],

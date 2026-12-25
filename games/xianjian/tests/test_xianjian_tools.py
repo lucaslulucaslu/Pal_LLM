@@ -7,19 +7,18 @@ import pytest
 from fake_fight import FakeFight
 from fake_game import FakeWindow
 
-from pal_llm.game import Game
+from games.xianjian.kit import Kit
 from pal_llm.journal import Journal
+from pal_llm.kit import Report
 from pal_llm.problems import Problems
 from pal_llm.recorder import RunLog
 from pal_llm.shortcuts import Shortcuts, repeated
-from pal_llm.tools import MOVES, Toolbox
-from pal_llm.world import World
+from pal_llm.tools import Toolbox
 
 
 @pytest.fixture
 def box(tmp_path):
-    game = Game(FakeWindow(), World())
-    b = Toolbox(game, Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), 100, Shortcuts(tmp_path / "shortcuts.json"), Problems(tmp_path / "problems.jsonl"))
+    b = Toolbox(Kit(FakeWindow()), Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), 100, Shortcuts(tmp_path / "shortcuts.json"), Problems(tmp_path / "problems.jsonl"))
     b.server()
     return b
 
@@ -29,19 +28,19 @@ def step(tool, then=None, **args):
 
 
 def make(box, name, *steps):
-    return box.shortcuts.make(name, "test", list(steps), box.moves)
+    return box.shortcuts.make(name, "test", list(steps), box.moves, box.kit.states)
 
 
 def use(box, name, times=1, **values):
     return box._run_shortcut({"name": name, "times": times, "values": values})
 
 
-def test_every_move_can_be_used(box):
-    assert set(box.moves) == set(MOVES)
+def test_what_a_shortcut_can_be_made_of(box):
+    assert {"walk_to", "press_keys", "battle_orders", "save_game"} < set(box.moves) and not {"look", "load_game", "view_map", "run_shortcut"} & set(box.moves)
 
 
 def test_search_a_shelf_until_the_wall(box):
-    win = box.game.win
+    win = box.kit.win
     win.free[1] -= {(1, r) for r in range(-8, 9)} | {(0, 5)}
     win.talkers = {(1, 2): [1], (1, 3): [2]}
     make(box, "shelf", step("interact", direction="up"), step("walk_steps", direction="right", steps=1))
@@ -51,7 +50,7 @@ def test_search_a_shelf_until_the_wall(box):
 
 
 def test_a_fight_ends_it(box):
-    win = box.game.win
+    win = box.kit.win
     make(box, "go", step("walk_steps", direction="right", steps=2), step("wait", seconds=1), step("walk_steps", direction="left", steps=2))
     walk = box.moves["wait"]
     box.moves["wait"] = lambda a: (setattr(win, "fight", FakeFight()), walk(a))[1]
@@ -61,8 +60,8 @@ def test_a_fight_ends_it(box):
 
 
 def test_the_same_round_until_the_fight_is_over(box):
-    win = box.game.win
-    box.game.walk_steps("up", 1)
+    win = box.kit.win
+    box.kit.game.walk_steps("up", 1)
     win.fight = FakeFight(enemies=((40, 60, 80),), blow=1)
     attack = {"act": "attack"}
     make(box, "round", step("battle_orders", orders=[attack, attack]))
@@ -70,9 +69,21 @@ def test_the_same_round_until_the_fight_is_over(box):
     assert "已经不在战斗中" in r.text and "第 3 遍" in r.text, r.text
 
 
+def test_no_orders_in_the_next_fight(box):
+    """It began right after the spoils, so the shortcut saw a fight before and after the step."""
+    win = box.kit.game.win
+    box.kit.game.walk_steps("up", 1)
+    win.fight, win.hunter = FakeFight(enemies=((40, 60, 40),), blow=1), 0.5
+    attack = {"act": "attack"}
+    make(box, "round", step("battle_orders", orders=[attack, attack]))
+    r = use(box, "round", 10)
+    assert "停在第 2 遍第 1 步" in r.text and "又进了一场新的战斗。完整做了 1 遍" in r.text, r.text
+    assert win.fight and not win.fight.log and box.shortcuts.all["round"]["stopped"] == 0
+
+
 def test_an_order_that_fails_ends_it(box):
-    win = box.game.win
-    box.game.walk_steps("up", 1)
+    win = box.kit.win
+    box.kit.game.walk_steps("up", 1)
     win.fight = FakeFight()
     make(box, "spell", step("battle_orders", orders=[{"act": "magic", "row": 1, "col": 3}]))
     r = use(box, "spell", 3)
@@ -83,16 +94,16 @@ def test_holes_are_filled_in(box):
     make(box, "there", step("walk_steps", direction="{way}", steps="{n}"), step("mark_place"))
     assert not box.shortcuts.all, "marks are no moves"
     assert "要填：way、n" in make(box, "there", step("walk_steps", direction="{way}", steps="{n}"))
-    assert "还要填 n" in use(box, "there", way="right").text and box.game.win.pos == (0, 0)
-    assert use(box, "there", way="right", n=3).ok and box.game.win.pos == (0, 3)
+    assert "还要填 n" in use(box, "there", way="right").text and box.kit.win.pos == (0, 0)
+    assert use(box, "there", way="right", n=3).ok and box.kit.win.pos == (0, 3)
     assert "要填：way、n" in Shortcuts(box.shortcuts.path).render()
 
 
 def test_it_stops_when_things_are_not_as_expected(box):
-    box.game.walk_steps("up", 1)
+    box.kit.game.walk_steps("up", 1)
     make(box, "menu", step("press_keys", "menu", keys=["enter"]), step("walk_steps", direction="right", steps=1))
     r = use(box, "menu")
-    assert "应该菜单、选项或列表开着，现在却是在地图上" in r.text and box.game.win.pos == (1, 0), r.text
+    assert "应该菜单、选项或列表开着，现在却是在地图上" in r.text and box.kit.win.pos == (1, 0), r.text
 
 
 def test_doing_the_same_again_and_again_is_pointed_out(box):
@@ -103,7 +114,7 @@ def test_doing_the_same_again_and_again_is_pointed_out(box):
     async def go():
         for _ in range(4):
             for key in ("right", "left"):
-                out = await box._act("walk_steps", {"why": "", "direction": key, "steps": 1}, lambda key=key: box.game.walk_steps(key, 1))
+                out = await box._act("walk_steps", {"why": "", "direction": key, "steps": 1}, lambda key=key: box.kit.game.walk_steps(key, 1))
                 said.append("连着做了 3 遍" in json.dumps(out["content"][0], ensure_ascii=False))
 
     anyio.run(go)
@@ -116,3 +127,34 @@ def test_the_player_hears_from_the_engineer_once(box):
     assert p.open()[0]["run"] == box.log.dir.name and p.open()[0]["n"] == 0
     p.close(1, "done", "walk_steps now counts right")
     assert not p.open() and "第 1 条" in p.news() and not Problems(p.path).news()
+
+
+def told(reply: dict) -> str:
+    return reply["content"][0]["text"]
+
+
+def test_loading_an_old_game_does_not_undo_what_was_learned(box, monkeypatch):
+    """The notes said "slot 2 is a dead end"; loading put the older notes back, which called it the best one."""
+    game, saved = box.kit.game, "找灵珠\n进度2最新\n问掌柜"
+    monkeypatch.setattr("pal_llm.tools.create_sdk_mcp_server", lambda name, version, tools: {t.name: t.handler for t in tools})
+    game.saves["3"] = {"time": 0, "label": "x", "journal": {"quest": saved}, "place": ""}
+    monkeypatch.setattr(game, "load_game", lambda slot: (slot == 3, Report("已读取。" if slot == 3 else "没有这个进度。")))
+    box.new_session()
+    tools, now = box.server(), "找灵珠\n进度2是死局"
+    box.journal.write("quest", now)
+    box.notes.news()
+    r = told(anyio.run(tools["load_game"], {"why": "", "slot": 3}))
+    assert "进度2最新\n问掌柜" in r and "找灵珠" not in r and box.journal.sections["quest"] == now
+    assert "笔记本" not in told(anyio.run(tools["load_game"], {"why": "", "slot": 4}))
+
+
+def test_no_keys_after_a_save_that_failed(box):
+    """The next fight had begun before the shortcut did, so there was no change to stop it."""
+    win = box.kit.win
+    use_walk = box.moves["walk_steps"]
+    use_walk({"direction": "up", "steps": 1})
+    win.fight = FakeFight()
+    make(box, "save", step("save_game", label="here"), step("press_keys", "menu", keys=["down", "enter"]))
+    r = use(box, "save")
+    assert "停在第 1 步" in r.text and "存档失败" in r.text and not r.ok, r.text
+    assert "enter" not in win.taps

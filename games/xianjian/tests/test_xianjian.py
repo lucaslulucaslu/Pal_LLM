@@ -3,10 +3,11 @@ import pytest
 from fake_fight import FakeFight, wheel_looks
 from fake_game import FakeWindow, room
 
-from pal_llm import battle, vision
-from pal_llm.game import Game
-from pal_llm.vision import BODY, NAME, SX, SY, daylight, in_battle, read_text_state, tint
-from pal_llm.world import DIRS, KNOWN_AREA, LIKELY, Area, World, _mask, add, on_screen, tile_at
+from games.xianjian import battle, vision
+from games.xianjian.game import Game
+from games.xianjian.kit import Kit
+from games.xianjian.vision import BODY, NAME, SX, SY, daylight, in_battle, read_text_state, tint
+from games.xianjian.world import DIRS, KNOWN_AREA, LIKELY, Area, World, _mask, add, dist, on_screen, tile_at
 
 
 @pytest.fixture
@@ -296,6 +297,19 @@ def test_repeating_goes_on_after_a_message(win):
     assert win.taps.count("r") == 3 and len(r.pages) == 1 and "第2人：体力 60→50/80" in r.text, r.text
 
 
+def test_the_next_fight_right_after_the_spoils_is_another_one(win):
+    """The same orders were given again in it, and nothing said that the first one was won."""
+    g, _ = fight(win, enemies=[(60, 60, 10)])
+    win.hunter = 0.5
+    r = g.battle("r", 3)
+    assert win.taps.count("r") == 1 and win.fight and r.stop, r.text
+    assert "这一仗打完了，紧接着又进了一场新的战斗" in r.text and "已回到地图" not in r.text, r.text
+    win.hunter = None
+    win.fight.speech = [1]  # a message in the middle of a fight is no end of it
+    r = g.battle_orders([{"act": "attack"}, {"act": "attack"}])
+    assert "新的战斗" not in r.text and not r.stop and len(g.fight.history) == 1, r.text
+
+
 def test_repeating_stops_when_somebody_falls_or_speaks(win):
     g, f = fight(win, enemies=[(40, 60, 500), (90, 50, 500)], party=((100, 100, 50, 50), (15, 80, 90, 90)))
     r = g.battle("r", 4)
@@ -333,6 +347,14 @@ def test_defeat_is_noticed(win):
     assert g.fight.lost and "输了" in r.text and "我方掉血：100(" in g.fight.history[0]
 
 
+def test_the_report_says_how_long_it_waited(win):
+    """It waited 15 s and said 30, and the player thought that the credits hardly moved."""
+    g = Game(win, World())
+    for asked, waited in ((30, 30), (500, 60)):
+        t = win.t
+        assert g.wait(asked).text == f"等了 {waited} 秒。" and waited <= win.t - t < waited + 1
+
+
 def test_waiting_while_the_picture_is_red_lets_the_game_go_on(win):
     g, f = fight(win, blow=100)
     f.speech = []  # no flames that look like a message
@@ -345,7 +367,7 @@ def test_waiting_while_the_picture_is_red_lets_the_game_go_on(win):
 
 
 def test_a_pool_of_blood_is_not_a_defeat():
-    from pal_llm.battle import is_defeat
+    from games.xianjian.battle import is_defeat
 
     rng = np.random.default_rng(3)
     f = np.full((200, 320, 3), (92, 4, 4), np.uint8)
@@ -392,7 +414,7 @@ def test_recording_keeps_frames_events_and_map(win, tmp_path, monkeypatch):
     world = World()
     g = Game(win, world)
     log = RunLog(tmp_path)
-    rec = Recorder(win, world, log)
+    rec = Recorder(win, Kit(win, game=g), log)
     rec.start()
     for key in ("up", "right", "down"):
         g.walk_steps(key, 2)
@@ -495,9 +517,9 @@ def test_music_of_a_held_game_has_no_seam(tmp_path):
 
 
 def test_the_video_shows_the_notes_that_matter_now():
-    from pal_llm.video import FRESH, Notes
+    from pal_llm.video import FRESH, Notes, layout
 
-    n = Notes()
+    n = Notes(layout(320, 200).notes)
     lessons = [f"- 第{i}条：" + c * 60 for i, c in enumerate("甲乙丙丁戊己")] + ["- 大蟒：怕火，用炎咒打，不怕冰。" + "庚" * 40]
     notes = {
         "quest": "找到出口",
@@ -1342,6 +1364,120 @@ def test_travel_uses_stairs_within_one_map(win):
     assert win.pos == (-8, -8), rep.text
 
 
+def test_a_short_passage_within_one_map_leads_back_as_well(win):
+    """It ended 5 steps from where it began, and was taken for its own way back."""
+    win.doors = {(1, (0, 5)): (1, (-1, 8)), (1, (-1, 7)): (1, (0, 4))}
+    win.free[1] -= {(u, r) for u in range(-8, 9) for r in (5, 6, 7)}
+    game = Game(win, World())
+    game.walk_steps("right", 2)
+    game.world.area.marks["below"] = (0, 0)
+    game.walk_steps("right", 5)
+    w = game.world
+    assert win.pos == w.pos == (-1, 8)
+    assert w.area.exits[(-1, 8)] == ("left", 1, (0, 4)) and w.area.guesses == {(-1, 8)}
+    assert w.route(1, (0, 0)) == [(-1, 8)]
+    rep = game.travel("below")
+    assert win.pos == (0, 0) and set(w.area.exits) == {(0, 4), (-1, 8)}, rep.text
+
+
+@pytest.mark.parametrize("end", [(0, 8), (0, 6), (-1, 5)])
+def test_a_passage_of_a_few_steps_is_an_exit(win, end):
+    """It ended 4 steps on or less, and was taken for the place we had left, as after a fight."""
+    win.doors = {(1, (0, 5)): (1, end)}
+    win.free[1] -= {(u, 5) for u in range(-8, 9)} - {end}
+    game = Game(win, World())
+    rep = game.walk_steps("right", 8)
+    w = game.world
+    assert win.pos == w.pos == end and "走出了" in rep.text, rep.text
+    assert w.area.exits == {(0, 4): ("right", 1, end), end: ("left", 1, (0, 4))} and w.area.guesses == {end}
+
+
+@pytest.mark.parametrize("end", [(0, 1), (2, 4), (0, 4), (0, 5)])
+def test_led_back_to_where_we_were_there_is_no_exit(win, end):
+    """The picture went dark too, but we came out behind or beside the place, or on it."""
+    win.doors = {(1, (0, 5)): (1, end)}
+    game = Game(win, World())
+    game.walk_steps("right", 5)
+    assert win.pos == game.world.pos == end and not game.world.area.exits
+
+
+def test_found_again_a_few_steps_on_without_a_dark_picture_is_no_exit(win):
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    noise, end = room(77)[:200, :320], win.t + 2.0  # something covers the whole picture while we walk
+    win.colours = lambda f: noise if end - 1.7 < win.t < end else f
+    rep = game.walk_steps("right", 6)
+    w = game.world
+    assert win.pos == w.pos and dist(w.pos, (0, 1)) >= 2 and "走出了" in rep.text, rep.text
+    assert not w.area.exits
+
+
+@pytest.mark.parametrize("carried", [False, True])
+def test_the_report_tells_losing_track_from_being_carried_on(win, carried):
+    """Lost for a moment beside lava, it said "left #1, came to the known place #1". Stairs the game climbs for us do not get
+    dark either, but there we come out further on."""
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    noise, end = room(77)[:200, :320], win.t + 2.0
+
+    def colours(f):
+        if end - 1.7 < win.t < end:
+            win.pos = (5, 4) if carried else win.pos
+            return noise
+        return f
+
+    win.colours = colours
+    rep = game.walk_steps("right", 6)
+    w = game.world
+    assert win.pos == w.pos and len(w.area.exits) == 2 * carried
+    if carried:
+        assert "走出了#1，来到认识的地方#1" in rep.text and "不是" not in rep.text, rep.text
+    else:
+        assert f"这不是走出了#1，人还在里面：现在在 {w.pos}，" in rep.text and "来到" not in rep.text, rep.text
+
+
+@pytest.mark.parametrize("end", [(0, 1), (0, 4), (0, 8)])
+def test_the_report_says_when_we_are_back_where_we_left(win, end):
+    """The picture went dark: somebody outside pushed us in again through the door. (0, 8) lies further on: a passage."""
+    win.doors = {(1, (0, 5)): (1, end)}
+    game = Game(win, World())
+    rep = game.walk_steps("right", 5)
+    assert win.pos == game.world.pos == end
+    assert ("走出了#1，又回到了原处：现在在#1" in rep.text) == (end != (0, 8)) == ("来到认识的地方" not in rep.text), rep.text
+
+
+def test_moved_a_few_steps_in_a_fight_is_no_exit(win):
+    game = Game(win, World())
+    game.walk_steps("right", 1)
+    game._left = (1, (0, 1), "right")
+    win.fight = FakeFight()
+    game.sync()
+    assert game.world.area is None
+    win.fight, win.pos = None, (0, 4)
+    game.sync()
+    assert game.world.pos == (0, 4) and not game._left and not game.world.area.exits
+
+
+def test_several_stairs_on_the_way_to_one_exit_are_no_circle(win):
+    game = Game(win, World())
+    game.walk_steps("left", 8)
+    game.walk_steps("right", 16)
+    game.walk_steps("right", 1)  # through the door
+    game.walk_steps("left", 1)  # and back
+    game.world.areas[2].name = "cave"
+    assert win.room == game.world.area.id == 1
+    # Three terraces. Only the last one, with the door, has been walked on.
+    game.world.area.visited = {(0, -8)} | {(0, r) for r in range(3, 9)}
+    win.free[1] -= {(u, r) for u in range(-8, 9) for r in (-5, -4, 1, 2)}
+    win.doors |= {(1, (0, -5)): (1, (0, -3)), (1, (0, 1)): (1, (0, 3))}
+    win.pos = (0, -8)
+    game.world.lost()
+    game.sync()
+    assert game.world.pos == (0, -8)
+    rep = game.travel("cave")
+    assert win.room == 2 and "已经在" in rep.text, rep.text
+
+
 def test_an_exit_within_one_map_shows_where_it_comes_out(win):
     win.doors[(1, (0, 5))] = (1, (-6, -8))
     game = Game(win, World())
@@ -1379,6 +1515,32 @@ def test_a_step_too_far_into_a_hole_is_no_second_exit(win):
     w = game.world
     assert win.pos == w.pos == (-6, -8)
     assert {p: e for p, e in w.area.exits.items() if p not in w.area.guesses} == {(0, 4): ("right", 1, (-6, -8))}
+
+
+def test_out_of_a_door_we_are_there_before_somebody_pushes_us_in_again(win):
+    """We waited for the picture to rest, though the place behind the door was known and in full view."""
+    game = Game(win, World())
+    game.walk_to(*click((0, 8)))
+    game.walk_steps("right", 1)
+    game.walk_steps("right", 1)
+    game.walk_steps("left", 3)
+    assert win.room == game.world.area.id == 1
+    win.shoves[(2, (0, -8))] = (0.4, "left")
+    rep = game.travel("#2")
+    assert win.room == 2 and game.world.area.id == 2, rep.text
+    assert "已经在#2" in rep.text, rep.text
+
+
+@pytest.mark.parametrize("n", [4, 5])
+def test_the_place_we_left_is_not_taken_for_the_one_behind_the_exit(win, n):
+    """An exit that comes out close by on the same map: only a tile more than 4 steps away shows that we went through."""
+    game = Game(win, World())
+    game.walk_steps("up", n)
+    w = game.world
+    w.connect(1, (0, 0), "down", 1, (n, 0))
+    f = win.capture()
+    w.last = (1, (0, 0))
+    assert w.came_through(f) == (n > 4)
 
 
 def bricks(win):
@@ -1429,7 +1591,7 @@ def test_a_door_kept_twice_is_put_right_when_the_map_is_loaded(tmp_path):
 def test_labels_on_the_maps_keep_apart_and_inside(win, monkeypatch):
     from PIL import ImageDraw
 
-    from pal_llm.vision import enlarge
+    from games.xianjian.vision import enlarge
 
     game = Game(win, World())
     game.walk_steps("right", 3)
@@ -1458,8 +1620,8 @@ def test_labels_on_the_maps_keep_apart_and_inside(win, monkeypatch):
 def test_the_big_map_shows_where_ground_was_never_tried():
     """A strip walked along, with a branch of the same floor to either side that runs off what was seen. The lower one
     begins with a kind of floor walked on so rarely that it proves little."""
-    from pal_llm.vision import FEET
-    from pal_llm.world import ENDS, UNSURE, UNTRIED
+    from games.xianjian.vision import FEET
+    from games.xianjian.world import ENDS, UNSURE, UNTRIED
 
     a = Area(1, "", {(u, r) for u in (0, 1) for r in range(40)}, {(12, 6)})
     y, x = np.mgrid[: a.seen.shape[0], : a.seen.shape[1]]
@@ -1562,7 +1724,7 @@ def toolbox(g, tmp_path):
     from pal_llm.recorder import RunLog
     from pal_llm.tools import Toolbox
 
-    return Toolbox(g, Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), 100)
+    return Toolbox(Kit(g.win, game=g), Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), 100)
 
 
 def test_after_a_defeat_the_player_looks_back_first(win, tmp_path):

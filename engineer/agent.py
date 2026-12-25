@@ -24,56 +24,78 @@ from claude_agent_sdk import (
     tool,
 )
 
+from pal_llm import games
 from pal_llm.config import Settings, prepare_auth
 from pal_llm.problems import Problems
 
 from . import lab
-from .job import PROTECTED, Verdict, Workshop
+from .job import OPEN, Verdict, Workshop
+from .judge import model_judge
 
 STR, NUM, INT = {"type": "string"}, {"type": "number"}, {"type": "integer"}
 PAST = 15  # how many earlier jobs it gets to know about
 TRIES = 3  # then a message is given up
 FILE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write"]
 
-SYSTEM_PROMPT = f"""\
-你是工程师。另一个 AI（玩家）正在玩一个电脑游戏，它只能通过你维护的程序看画面、按键。玩家发现工具不对劲，或者想要新工具时，会留话给你。\
+SYSTEM_PROMPT = """\
+你是工程师。另一个 AI（玩家）正在玩电脑游戏《{name}》，它只能通过你维护的程序看画面、按键。玩家发现工具不对劲，或者想要新工具时，会留话给你。\
 你的工作是从录像里查出真正的原因，改好程序，让它以后不再出这种问题。没有人能回答你的问题，自己拿主意。
 
 # 规矩
 - 程序只能依据画面上看得见的东西。不能读游戏的文件和内存，不能上网，不能查攻略。
 - 你帮的是玩家的眼睛和手脚，不替它想剧情、找路、定打法。工具的说明和报告里只写事实，不写游戏该怎么玩。
 - 原因要亲眼查证：先在录像里找到出事的那几秒，看画面、跑脚本、量数字，再动手。玩家说的是它的感受，不一定是原因。
-- 改动要小，写得和周围的程序一样。别的游戏以后也要用这套程序，能不写死这个游戏的东西就不写。
+- 改动要小，写得和周围的程序一样。
+- 程序分两层。pal_llm/ 是所有游戏共用的，games/{id}/ 只管这个游戏：kit.py 是工具包（可以拆成几个文件），manual.md 是给玩家的说明书，tests/ 是测试。\
+这个游戏特有的东西只写在 games/{id}/ 里。共用的 {open} 也能改，但要对每个游戏都成立。
 - 数值要在好的和坏的画面上都量过，取在中间，并在注释里写清为什么。
-- 每处改动都要有测试，放在 code/tests：旧程序过不了，新程序能过。可以用 tests/fake_game.py 和 tests/fake_fight.py 里的假游戏，也可以扩充它们。
+- 每处改动都要有测试，放在 code/games/{id}/tests：旧程序过不了，新程序能过。可以用那里和 code/tests 里现成的假窗口，也可以扩充它们。\
+用录像里的真画面做测试最可靠：脚本里 keep(画面, "名字") 存下来，测试里用 sample("名字") 取回。
+- 加了、改了、去掉了工具，就同时改 manual.md 和工具自己的说明：有什么、怎么用、会报告什么。
 - 有的话不用改程序：玩家看错了、已经有办法、或代价太大。那就不改，说明理由。
 - 例行检查时，单子上多数是玩家自己指错了地方，工具照实回答而已。只找程序真有的毛病，没有就说没有，别为了交差去改。
 - 查的时候碰到别的毛病，这次又不处理，就在 finish 的 noticed 里写下来，下次会有人接手。
 
 # 工作间
 - code/ 是你改的副本，base/ 是原样，scratch/ 放你的脚本。只能读写这里，录像只读。
-- 不能改的文件：{"、".join(sorted(PROTECTED))}，还有 code/pal_llm 和 code/tests 以外的一切。
 - 录像里的时间 t 是秒，动作有编号 n。steps 看玩家做了什么、程序回了什么；pictures 看画面；find 在记录里搜字。
-- run_script 运行 scratch/ 里的脚本。脚本里可以 from lab import frames, frame, events, action, runs, world_before, sheet，也可以 import pal_llm，用到的是你改过的副本。\
+- run_script 运行 scratch/ 里的脚本。脚本里可以 from lab import runs, events, action, frames, frame, state_before, sheet, keep，也可以 import pal_llm 和 games.{id}，用到的是你改过的副本。\
 脚本要在一分钟左右跑完。print 的内容会给你看；存到 scratch/ 的图片可以用 Read 打开。
+- usage 统计玩家在一次录像里把动作花在哪些工具上、哪些步骤一再重复。
 - run_tests 跑测试。check 是正式的关卡：原有的测试、新的测试、以前所有录像的对照都要过。过了关才会换给玩家用。
 - 全部弄完后用 finish 交代每一条的结果，一次交代完。
 
+# 工具包
+先读 code/pal_llm/kit.py，那里写着一个工具包能做什么、怎么扩充。还没有工具的游戏从最省步数、最有把握的一件做起，做小、做稳，一次一件，用过见效了再做下一件。
+- facts 和 see() 是程序从一张画面里认出来的东西，每一样都要写清楚问的是什么。先在录像里找这种画面固定不变的标志（边框、图标、固定位置的颜色），在有它和没有它的画面上都量过。\
+新加的判断，关卡会抽录像里的画面，交给另一个只看图、不知道你答案的模型来答，九成一致才算数。
+- 工具在真的游戏里动作之前，没有办法完全验证：动作要看着画面做，没有按预期反应就停下，如实报告停在哪一步，不要接着盲按。
+- 拿不准的识别不要影响玩家：认不出就回答 None，让玩家自己看。
+
 全程用中文，话说得简短。"""
 
-CALLED = {"broken": "工具不对劲", "wish": "想要的", "check": "例行检查"}
+
+def system_prompt(info: games.GameInfo) -> str:
+    out = SYSTEM_PROMPT
+    for k, v in {"name": info.name, "id": info.id, "open": "、".join(sorted(OPEN))}.items():
+        out = out.replace("{" + k + "}", v)
+    return out
+
+CALLED = {"broken": "工具不对劲", "wish": "想要的", "check": "例行检查", "build": "扩建工具"}
 
 TASK = """\
 玩家留下了这些话：
 
 {problems}
 
-{past}{begun}请逐条查清并处理。先看 code/pal_llm 里有哪些文件，再从录像查起。"""
+{past}{begun}请逐条查清并处理。先看 code/games/{game} 里有哪些文件，再从录像查起。"""
 
 
 class Engineer:
     def __init__(self, s: Settings, shop: Workshop, problems: list[dict], minutes: float = 60, say=print):
         self.s, self.shop, self.list, self.minutes, self.say = s, shop, problems, minutes, say
+        self.game = games.load(shop.game)
+        self.judge = model_judge(s)
         lab.RUNS = shop.runs
         self.verdict: Verdict | None = None
         self.checked = ""  # the change the verdict is about
@@ -120,7 +142,9 @@ class Engineer:
         every = (a["end"] - a["start"]) / n
         got = [(f"t={t:.2f}", f) for t, f in lab.frames(a["run"], a["start"], a["end"], every)][:n] or [(f"t={a['start']:.2f}", lab.frame(a["run"], a["start"]))]
         im = lab.sheet(got, 1 if len(got) == 1 else 2 if len(got) <= 4 else 4)
-        return _content("画面是游戏原来的大小 320x200。录像只在画面变了时才存一张。", im.resize((im.width * 2, im.height * 2), 0) if len(got) <= 4 else im)
+        h, w = got[0][1].shape[:2]
+        small = w <= 400 and len(got) <= 4
+        return _content(f"录像的画面是 {w}x{h}，拼图里可能缩小了，只要一张就是原大。录像只在画面变了时才存一张。", im.resize((im.width * 2, im.height * 2), 0) if small else im)
 
     def _script(self, a: dict) -> str:
         p = (self.shop.scratch / a["name"]).resolve()
@@ -130,18 +154,20 @@ class Engineer:
         return _short(out or "（没有输出）") + (f"\n退出码 {rc}" if rc else "")
 
     def _tests(self, a: dict) -> str:
-        tests = self.shop.code / "tests"
-        ids = [i for i in self.shop.test_ids(tests) if a.get("only", "") in i]
+        ids = [i for i in self.shop.test_ids(self.shop.code) if a.get("only", "") in i]
         if not ids:
-            return "没有这样的测试，或者测试文件读不进来。\n" + self.shop.pytest("--collect-only", str(tests))[1][-1500:]
-        failed, out = self.shop.test(ids, tests)
+            return "没有这样的测试，或者测试文件读不进来。\n" + self.shop.pytest("--collect-only", str(self.shop.code / "tests"), str(self.shop.code / "games" / self.shop.game))[1][-1500:]
+        failed, out = self.shop.test(ids, self.shop.code)
         return f"{len(ids)} 项里 {len(failed)} 项没过。" + _short("\n" + out if failed else "")
 
-    def _check(self) -> dict:
-        self.verdict, self.checked = self.shop.check(), self.shop.diff()
+    def _usage(self, a: dict) -> str:
+        return lab.usage(a["run"])
+
+    def _check(self, a: dict) -> dict:
+        self.verdict, self.checked = self.shop.check(self.judge, tuple(a.get("outdated") or ())), self.shop.diff()
         self._write("check", ok=self.verdict.ok, text=self.verdict.text)
         self.say(f"关卡：{self.verdict.text[:600]}")
-        note = "\n下面是看法变了的画面，请亲眼核对是不是都变对了。" if self.verdict.picture else ""
+        note = "\n下面是这些画面，请亲眼核对：看法变了的是不是都变对了，和别人看法不一样的是谁错了。" if self.verdict.picture else ""
         return _content(_short(self.verdict.text) + note, self.verdict.picture)
 
     def _finish(self, a: dict) -> str:
@@ -179,8 +205,9 @@ class Engineer:
                 define("find", "在记录里搜一段字，可以用来找同样的毛病还在哪里出现过。不填 run 就搜全部录像。", {"text": STR, "run": STR}, self._find, ["text"]),
                 define("pictures", "录像里 start 到 end 秒的画面，均匀取 count 张（最多 20）。", {"run": STR, "start": NUM, "end": NUM, "count": INT}, self._pictures, ["run", "start", "end"]),
                 define("run_script", "运行 scratch/ 里的一个脚本，seconds 最多 180。只能用一个进程，不能开子进程：要看的录像多，就每段抽样，或分几次跑。", {"name": STR, "seconds": INT}, self._script, ["name"]),
-                define("run_tests", "跑 code/tests 里的测试，可以只跑名字里含 only 的。", {"only": STR}, self._tests, []),
-                define("check", "正式的关卡。要一两分钟。", {}, lambda a: self._check()),
+                define("usage", "一次录像里玩家用了哪些工具、各几次、花了多久，哪些步骤一再重复。", {"run": STR}, self._usage),
+                define("run_tests", "跑测试，可以只跑名字里含 only 的。", {"only": STR}, self._tests, []),
+                define("check", "正式的关卡。要一两分钟。outdated 是这个游戏里不再适用的旧测试，一般不用填；只在你有意改掉了那项行为时才写上它的全名。", {"outdated": {"type": "array", "items": STR}}, self._check, []),
                 define("finish", "交代每一条的结果。", {"answers": {"type": "array", "items": answer}, "noticed": {"type": "array", "items": other}}, self._finish, ["answers"]),
             ],
         )
@@ -206,7 +233,7 @@ class Engineer:
         return ClaudeAgentOptions(
             model=self.s.model,
             effort=self.s.engineer_effort,
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=system_prompt(self.game),
             tools=FILE_TOOLS,
             mcp_servers={"shop": self._server()},
             allowed_tools=["mcp__shop", *FILE_TOOLS],
@@ -222,7 +249,7 @@ class Engineer:
         """`past`: what was dealt with before. Returns whether there is a change that passed the gate."""
         told = "\n".join(f"- 第 {x['id']} 条（{CALLED[x['kind']]}）：{x['text']}\n  录像 {x.get('run')}，第 {x.get('n')} 个动作，t={x.get('t')}" for x in self.list)
         before = "\n".join(f"- {x['text'][:80]} → {'改了' if x['state'] == 'done' else '没改'}：{(x.get('cause') or x.get('answer') or '')[:300]}" for x in past)
-        prompt, end = TASK.format(problems=told, past=before and f"以前处理过的（新的在后）：\n{before}\n\n", begun=_begun(self.shop, self.list)), time.time() + 60 * self.minutes
+        prompt, end = TASK.format(game=self.shop.game, problems=told, past=before and f"以前处理过的（新的在后）：\n{before}\n\n", begun=_begun(self.shop, self.list)), time.time() + 60 * self.minutes
         self._write("task", text=prompt)
         async with ClaudeSDKClient(self._options()) as client:
             for _ in range(6):
@@ -282,7 +309,7 @@ def work(s: Settings, project: Path, problems: list[dict], minutes: float = 60, 
     """Work through these messages in a copy of the program. The player may be playing meanwhile. Returns the engineer,
     with its answers, and whether it has a change that passed."""
     prepare_auth(s.auth)
-    shop = Workshop(project, s.runs_dir)
+    shop = Workshop(project, s.runs_dir, s.game)
     print(f"🔧 工程师开工：{len(problems)} 条留言，工作间 {shop.dir}", flush=True)
     # The player talks on the same screen: mark every line as the engineer's.
     e = Engineer(s, shop, problems, minutes, say=lambda x: print("\n".join(f"   🔧│ {line}" for line in x.strip("\n").splitlines()), flush=True))
@@ -298,7 +325,14 @@ def _leave(e: Engineer) -> None:
 
 
 def _begun(shop: Workshop, problems: list[dict]) -> str:
-    """What the last unfinished attempt at these messages has left: its change, its scripts and its last remarks."""
+    """What was done before about these messages, brought into the new workshop: by the last unfinished attempt at them (its
+    change, its scripts and its last remarks), and by engineers who left a message themselves (all of their scratch)."""
+    left = []
+    for name in dict.fromkeys(x["shop"] for x in problems if x.get("shop")):
+        if (old := shop.dir.parent / name / "scratch").is_dir():
+            shutil.copytree(old, shop.scratch / f"from_{name}", dirs_exist_ok=True)
+            ids = "、".join(str(x["id"]) for x in problems if x.get("shop") == name)
+            left.append(f"第 {ids} 条是以前的工程师留的，他的脚本和没用上的东西都在 scratch/from_{name}/，先看看哪些能用。\n\n")
     ids = {x["id"] for x in problems}
     for note in sorted(shop.dir.parent.glob("*/unfinished.json"), reverse=True):
         if not ids & set(json.loads(note.read_text(encoding="utf-8"))):
@@ -306,11 +340,12 @@ def _begun(shop: Workshop, problems: list[dict]) -> str:
         for f in [*(note.parent / "scratch").glob("*.py"), note.with_suffix(".diff")]:
             shutil.copy2(f, shop.scratch)
         said = "\n".join(x["text"] for x in lab.read(note.with_name("log.jsonl")) if x["type"] == "say")
-        return (
+        left.append(
             "上次有人做过，时间不够没做完。他的改动在 scratch/unfinished.diff（还没用到 code/ 里，也没过关），脚本也在 scratch/。"
             f"先看看哪些能用，别从头再来。他最后说的话：\n{said[-1500:]}\n\n"
         )
-    return ""
+        break
+    return "".join(left)
 
 
 def hand_over(e: Engineer, good: bool, problems: Problems) -> Workshop | None:
@@ -330,6 +365,6 @@ def hand_over(e: Engineer, good: bool, problems: Problems) -> Workshop | None:
         problems.close(id, "done" if x["done"] else "declined", x["text"], x["cause"])
         print(f"🔧 第 {id} 条{'已处理' if x['done'] else '没有改'}：{x['text']}", flush=True)
     for x in e.noticed:
-        n = problems.add("broken", x["text"], run=x["run"], t=x["t"], n=x["n"], by="engineer")
+        n = problems.add("broken", x["text"], run=x["run"], t=x["t"], n=x["n"], by="engineer", shop=e.shop.dir.name)
         print(f"🔧 另外发现，记为第 {n} 条：{x['text']}", flush=True)
     return e.shop if good else None

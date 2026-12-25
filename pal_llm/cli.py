@@ -9,15 +9,20 @@
   uv run pal-llm season --hours 8        # play for hours while the engineer looks after the tools
   uv run pal-llm dark                    # monitors off, game and recording go on
   uv run pal-llm snap                    # save what the model would see now
+  uv run pal-llm new my_game --name 某游戏 --window "Some Game"   # a game the program has never seen
+  uv run pal-llm --game my_game season   # … and play it
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
 
+from . import games
 from .config import PROJECT_ROOT, Settings
 
 
@@ -39,16 +44,31 @@ def cmd_stop(a, s: Settings) -> None:
 
 
 def cmd_snap(a, s: Settings) -> None:
-    from .game import Game
     from .screen import GameWindow
-    from .world import World
 
-    g = Game(GameWindow(s.window_title), World(s.state_dir / "areas"))
+    info = games.load(s.game)
+    kind = info.kit()
+    kit = kind(GameWindow(s.window_title or info.window, kind.native, info.input), info, s.state_dir)
     out = s.runs_dir / "snaps" / f"{time.strftime('%Y%m%d-%H%M%S')}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
-    g.picture().save(out)
-    print(g.world.describe())
+    kit.picture().save(out)
+    print(kit.opening())
     print(f"Saved {out}")
+
+
+def cmd_new(a, s: Settings) -> None:
+    info = games.create(a.id, a.name, a.window, a.goal, a.start, a.input)
+    print(f"登记好了：{info.folder}\n先打开游戏，再运行：uv run pal-llm --game {info.id} check")
+
+
+def cmd_backup(a, s: Settings) -> None:
+    """A copy of the player's own saved games, before anybody else plays."""
+    folder = Path(os.path.expandvars(games.load(s.game).saves))
+    if not str(folder) or not folder.is_dir():
+        raise SystemExit(f"games/{s.game}/game.toml 里的 saves 没有写，或者不是一个文件夹：{folder}")
+    to = PROJECT_ROOT / "workshop" / "saves" / s.game / time.strftime("%Y%m%d-%H%M%S")
+    shutil.copytree(folder, to)
+    print(f"存档已复制到 {to}")
 
 
 def cmd_dark(a, s: Settings) -> None:
@@ -75,7 +95,7 @@ def cmd_season(a, s: Settings) -> None:
     from engineer.season import season
 
     same = ["--auth", s.auth, "--model", s.model, "--effort", s.effort, "--usage-stop", str(s.usage_stop)]
-    season(s, PROJECT_ROOT, a.hours, a.minutes, ["--window", s.window_title], same)
+    season(s, PROJECT_ROOT, a.hours, a.minutes, ["--game", s.game, *(["--window", s.window_title] if s.window_title else [])], same)
 
 
 def cmd_video(a, s: Settings) -> None:
@@ -92,10 +112,13 @@ def cmd_video(a, s: Settings) -> None:
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    s = Settings()
-    ap = argparse.ArgumentParser(prog="pal-llm", description="Vision-only Claude agent for 仙剑奇侠传")
+    argv = sys.argv[1:] if argv is None else argv
+    which = argparse.ArgumentParser(add_help=False)
+    which.add_argument("--game", default=Settings().game, metavar="GAME", help=f"one of: {', '.join(games.known())}")
+    s = Settings(game=which.parse_known_args(argv)[0].game)
+    ap = argparse.ArgumentParser(prog="pal-llm", description="Claude plays computer games by looking at the screen", parents=[which])
     efforts = ["low", "medium", "high", "xhigh", "max"]
-    ap.add_argument("--window", dest="window_title", default=s.window_title, help="window title prefix")
+    ap.add_argument("--window", dest="window_title", default=s.window_title, help="window title prefix, if not the one in game.toml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     claude = argparse.ArgumentParser(add_help=False)  # options of every command that talks to the model
@@ -120,7 +143,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("engineer", parents=[claude], help="let the engineer work through what the player has reported")
     p.add_argument("--effort", dest="engineer_effort", choices=efforts, default=s.engineer_effort)
     p.add_argument("--note", help="report something yourself first")
-    p.add_argument("--kind", choices=["broken", "wish"], default="broken")
+    p.add_argument("--kind", choices=["broken", "wish", "build"], default="broken")
     p.add_argument("--run", help="the recording it is about (default: the latest)")
     p.add_argument("--at", type=float, default=0, help="second in that recording")
     p.add_argument("--minutes", type=float, default=60, help="how long the engineer may work")
@@ -132,6 +155,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--hours", type=float, default=8)
     p.add_argument("--minutes", type=float, default=60, help="length of one stretch of play")
     p.set_defaults(func=cmd_season)
+
+    p = sub.add_parser("new", help="a folder in games/ for a game the program has never seen")
+    p.add_argument("id", help="short name of its folder: small letters, digits, _")
+    p.add_argument("--name", required=True, help="what the game is called")
+    p.add_argument("--window", dest="window", required=True, help="how the title of its window begins")
+    p.add_argument("--goal", default="通关")
+    p.add_argument("--start", default="", help="how to begin a new game, if there is anything to be careful about")
+    p.add_argument("--input", choices=["background", "borrow", "front"], default="background", help="how keys and mouse reach the game, see controls.py")
+    p.set_defaults(func=cmd_new)
+
+    p = sub.add_parser("backup", help="copy the game's saves (game.toml: saves) before a run")
+    p.set_defaults(func=cmd_backup)
 
     p = sub.add_parser("snap", help="save the picture the model would see")
     p.set_defaults(func=cmd_snap)

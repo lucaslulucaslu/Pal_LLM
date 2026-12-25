@@ -6,6 +6,7 @@ that needs a decision, and says after which step. Knows nothing about the partic
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -13,8 +14,6 @@ MAX_STEPS = 12
 MAX_TIMES = 20
 MAX_ACTIONS = 80  # one call must come back some time
 MAX_SECONDS = 150.0
-WALKS = ("walk_to", "walk_steps", "walk_on_map", "travel_to")
-STATES = {"map": "在地图上", "menu": "菜单、选项或列表开着", "text": "有文字", "battle": "在战斗中", "lost": "全员倒下", "elsewhere": "不在认识的地图上"}
 
 
 class Shortcuts:
@@ -29,8 +28,8 @@ class Shortcuts:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self.all, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    def make(self, name: str, what: str, steps: list[dict], moves: dict) -> str:
-        """`moves`: the actions a step may use."""
+    def make(self, name: str, what: str, steps: list[dict], moves: dict, states: dict[str, str]) -> str:
+        """`moves`: the actions a step may use. `states`: the situations it may expect, see Kit.situation."""
         name = name.strip()
         if not name or not steps:
             return "没有做成：要有名字，也至少要有一步。"
@@ -39,8 +38,8 @@ class Shortcuts:
         for i, s in enumerate(steps, 1):
             if s.get("tool") not in moves:
                 return f"没有做成：第 {i} 步的 {s.get('tool')} 不能用在快捷动作里。能用的：{'、'.join(moves)}。"
-            if s.get("then") not in (None, *STATES):
-                return f"没有做成：第 {i} 步的 then 只能是 {'、'.join(STATES)}。"
+            if s.get("then") not in (None, *states):
+                return f"没有做成：第 {i} 步的 then 只能是 {'、'.join(states) or '空着'}。"
         old = name in self.all
         self.all[name] = {"what": what.strip(), "steps": [{k: v for k, v in s.items() if k in ("tool", "args", "then")} for s in steps], "used": 0, "stopped": 0}
         self._save()
@@ -76,39 +75,39 @@ class Shortcuts:
             for n, s in self.all.items()
         )
 
-    def run(self, name: str, values: dict, times: int, moves: dict, state, place, note=lambda *_: None) -> tuple[str, list, bool]:
-        """`state()` names the situation on screen, `place()` where the hero stands. Returns (report, pages, went to the end)."""
+    def run(self, name: str, values: dict, times: int, moves: dict, kit, note=lambda *_: None) -> tuple[str, list, bool]:
+        """`kit` tells when to stop, see Kit.halt. Returns (report, pages, went to the end)."""
         s = self.all.get(name.strip())
         if not s:
             return f"没有叫“{name}”的快捷动作。已有：{'、'.join(self.all) or '无'}。", [], False
         if missing := [h for h in self.holes(name.strip()) if h not in values]:
             return f"没有执行：还要填 {'、'.join(missing)}。", [], False
+        # All of them before the first step: a "-35" once broke off the fifth, and the menu opened by the first stayed open.
+        kinds, filled = {t.name: {"type": "object", "properties": t.props} for t in kit.tools()}, []
+        for i, step in enumerate(s["steps"], 1):
+            try:
+                filled.append(_fill(step.get("args", {}), values, kinds.get(step["tool"], {})))
+            except ValueError as e:
+                return f"没有执行，一步都没做：第 {i} 步（{step['tool']}）的 {e}。", [], False
         times, lines, pages, stop = max(1, min(MAX_TIMES, times)), [], [], ""
-        began, start, done, n = time.monotonic(), state(), 0, 0
+        began, start, done, n, before = time.monotonic(), kit.situation(), 0, 0, None
         for round_ in range(1, times + 1):
             for i, step in enumerate(s["steps"], 1):
-                args, before = _fill(step.get("args", {}), values), place()
+                args, last, before = filled[i - 1], before, kit.mark()
+                if n and kit.notice(last, before):  # this step may close it, and only the screen at the end is shown
+                    pages.append(before)
+                    lines[-1] = (*lines[-1][:2], lines[-1][2] + "这时出现了牌子，留了画面。")
                 note(step["tool"], args)
                 rep = moves[step["tool"]](args)
-                text, new, ok = (rep, [], True) if isinstance(rep, str) else (rep.text, rep.pages, rep.ok)
-                n, now = n + 1, state()
+                text, new, ok, news, acted = (rep, [], True, "", False) if isinstance(rep, str) else (rep.text, rep.pages, rep.ok, rep.stop, rep.acted)
+                n, now = n + 1, kit.situation()
                 lines.append((round_, i, text))
                 pages += new
-                if now == "lost":
-                    stop = "全员倒下"
-                elif not ok:
-                    stop = "这一步没做成"
-                elif now == "battle" and start != "battle":
-                    stop = "进了战斗"
-                elif start == "battle" and now != "battle":
-                    stop = "已经不在战斗中"
-                elif step.get("then") and now != step["then"]:
-                    stop = f"这一步之后应该{STATES[step['then']]}，现在却是{STATES[now]}"
-                elif now == "menu" and step["tool"] != "press_keys" and not step.get("then"):
-                    stop = "有选项或列表开着，要你来选"
-                elif step["tool"] in WALKS and place() == before:
-                    stop = "人没有走动"
-                elif n >= MAX_ACTIONS or time.monotonic() - began > MAX_SECONDS:
+                same = ok and not acted and step["tool"] not in kit.waits and kit.same(before, kit.mark())  # may take a second
+                stop = news if ok and news else kit.halt(start, now, step, same, ok)
+                if not stop and step.get("then") and now != step["then"]:
+                    stop = f"这一步之后应该{kit.states.get(step['then'], step['then'])}，现在却是{kit.states.get(now, now)}"
+                if not stop and (n >= MAX_ACTIONS or time.monotonic() - began > MAX_SECONDS):
                     stop = "已经做了很久"
                 if stop:
                     break
@@ -125,17 +124,36 @@ class Shortcuts:
         return "\n".join([head, *(f"  {x[0]}.{x[1]} {x[2]}" if x else "  ……" for x in shown)]), pages, not stop
 
 
-def _fill(v, values: dict):
-    if isinstance(v, dict):
-        return {k: _fill(x, values) for k, x in v.items()}
-    if isinstance(v, list):
-        return [_fill(x, values) for x in v]
-    if isinstance(v, str) and "{" in v:
+def _fill(v, values: dict, kind: dict, name: str = ""):
+    """`kind`: the JSON schema of this argument. ValueError, with words for the player, if it wants a number and gets none."""
+    if isinstance(v, str) and "{" in v and values:
+        hole = v
         if v[0] == "{" and v[-1] == "}" and v[1:-1] in values:
-            return values[v[1:-1]]  # keeps a number a number
-        for k, x in values.items():
-            v = v.replace("{" + k + "}", str(x))
+            v = values[v[1:-1]]  # keeps a number a number
+        else:
+            for k, x in values.items():
+                v = v.replace("{" + k + "}", str(x))
+        return _fill(v, {}, kind, f"{name}（{hole}）")
+    if kind.get("type") in ("number", "integer"):
+        return _number(v, kind["type"] == "integer", name)
+    if kind.get("type") == "string" and isinstance(v, (int, float)):
+        return str(v)  # the key 3
+    if isinstance(v, dict):
+        return {k: _fill(x, values, kind.get("properties", {}).get(k, {}), k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_fill(x, values, kind.get("items", {}), name) for x in v]
     return v
+
+
+def _number(v, whole: bool, name: str) -> float:
+    """Players also write "-35" for -35."""
+    try:
+        n = math.nan if isinstance(v, bool) else float(v)
+    except (TypeError, ValueError):
+        n = math.nan
+    if not math.isfinite(n) or whole and n % 1:
+        raise ValueError(f"{name}要填{'整数' if whole else '数字'}，现在是“{v}”")
+    return n if n % 1 else int(n)
 
 
 def repeated(signs: list[str], times: int = 3) -> int:

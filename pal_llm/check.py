@@ -8,17 +8,12 @@ import time
 from collections.abc import Callable, Iterator
 
 import anyio
-import numpy as np
 
+from . import games
 from .config import Settings, prepare_auth
 
 GOOD, NOTE, BAD = "✓", "！", "✗"
-GB_PER_HOUR = 0.6  # of recording
-
-
-def exact(frame: np.ndarray) -> float:
-    """Share of pixels in the game's own colours, which are multiples of 4. Smoothing, HDR and colour filters spoil them."""
-    return float((frame % 4 == 0).all(2).mean())
+GB_PER_HOUR = 1.5  # of recording, at most; pixel graphics need less
 
 
 def windows() -> tuple[str, str]:
@@ -29,38 +24,32 @@ def windows() -> tuple[str, str]:
 def disk(s: Settings) -> tuple[str, str]:
     s.runs_dir.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(s.runs_dir).free / 1e9
-    text = f"磁盘剩 {free:.0f} GB，录像每小时约 {GB_PER_HOUR} GB"
+    text = f"磁盘剩 {free:.0f} GB，录像每小时最多约 {GB_PER_HOUR} GB"
     return (GOOD, text) if free > 20 else (NOTE, text + "，可能不够录很久。")
 
 
 def game(s: Settings) -> Iterator[tuple[str, str]]:
     from .screen import AlreadyRunning, GameWindow, SingleInstance
-    from .vision import to_native
 
+    info = games.load(s.game)
+    kind = info.kit()
     try:
-        one = SingleInstance()
+        one = SingleInstance(f"pal_llm_{s.game}")
     except AlreadyRunning:
         yield NOTE, "已经有一局在玩，跳过对游戏窗口的检查。"
         return
     try:
-        w = GameWindow(s.window_title)
+        w = GameWindow(s.window_title or info.window, kind.native, info.input)
     except RuntimeError as e:
-        yield BAD, f"找不到游戏窗口，或者控制不了它。先打开游戏；标题不同就设 PAL_WINDOW_TITLE。（{e}）"
+        yield BAD, f"找不到游戏窗口，或者控制不了它。先打开游戏；标题不同就改 games/{s.game}/game.toml 里的 window。（{e}）"
         return
     yield GOOD, f"游戏窗口：{w.title}"
     shots = []
     for _ in range(5):  # one may fall into a fade
-        shots.append(w.capture_full())
+        shots.append(w.capture())
         time.sleep(0.3)
-    width, height = shots[0].size
-    if abs(width / height - 4 / 3) > 0.02 or height < 400:
-        yield BAD, f"窗口大小是 {width}x{height}。要 4:3，至少 640x480：关掉全屏，把 sdlpal.cfg 里的 WindowWidth / WindowHeight 设成 1024 / 768。"
-    else:
-        yield GOOD, f"窗口大小 {width}x{height}"
-    if max(exact(to_native(x)) for x in shots) < 0.95:
-        yield BAD, "画面的颜色和游戏原来的不一样：关掉平滑、HDR（sdlpal.cfg 里 EnableGLSL=0、EnableHDR=0）、滤镜和 Windows 的 HDR。"
-    else:
-        yield GOOD, "画面颜色没有走样"
+    for well, text in kind.check(shots, w.capture_full().size):
+        yield GOOD if well else BAD, text
     try:
         w.hold()
         time.sleep(0.3)
@@ -77,11 +66,25 @@ def sound(pid: int) -> tuple[str, str]:
 
     try:
         snd.com_here()
-        if snd.sliders(pid):
-            return GOOD, "能录到游戏的声音"
+        if levels := [snd.read(x) for x in snd.sliders(pid)]:
+            if all(mute or not level for level, mute in levels) or _heard(snd.Tap(pid)):  # a run turns a muted slider up a little by itself
+                return GOOD, "能录到游戏的声音"
+            return NOTE, "游戏连着两秒没有出声。它此刻要是该有音乐，就是窗口不在最前面时会自己静音，录像会没有声音：看看游戏设置里有没有“后台播放声音”。虚幻引擎的游戏可以在它的 Engine.ini 里加 [Audio] 和 UnfocusedVolumeMultiplier=1.0。"
     except Exception as e:
         return NOTE, f"录不了声音（{type(e).__name__}: {e}），录像会没有声音。"
     return NOTE, "游戏还没有出过声。进到有音乐的画面再查一次；一直这样就看看游戏里是不是关了声音。"
+
+
+def _heard(tap, seconds: float = 2.0) -> bool:
+    end = time.monotonic() + seconds
+    try:
+        while time.monotonic() < end:
+            if any(x.any() for _, x in tap.packets()):
+                return True
+            time.sleep(0.005)
+        return False
+    finally:
+        tap.close()
 
 
 async def _hello(s: Settings) -> tuple[str, str]:
@@ -123,5 +126,5 @@ def check(s: Settings, say: Callable[[str], None] = print) -> bool:
     for mark, text in steps():
         say(f"{mark} {text}")
         well = well and mark != BAD
-    say("\n可以开始：uv run pal-llm run" if well else "\n先把打 ✗ 的解决掉，再查一次。")
+    say(f"\n可以开始：uv run pal-llm --game {s.game} run" if well else "\n先把打 ✗ 的解决掉，再查一次。")
     return well

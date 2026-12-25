@@ -19,14 +19,11 @@ import numpy as np
 from av.video.reformatter import ColorRange, Colorspace
 from PIL import Image, ImageDraw
 
-from .battle import CN_ACT
-from .vision import font
+from .journal import SECTIONS as USUAL
+from .pictures import font
+from .tools import OURS
 
 SIZE = (1920, 1080)  # 16:9, as on YouTube
-GAME = (0, 0, 1120, 840)
-MAP = (1120, 0, 800, 350)
-CHAT = (1120, 350, 800, 490)
-NOTES = {k: (480 * i, 840, 480, 240) for i, k in enumerate(("quest", "places", "story", "lessons"))}
 
 BG, PANEL, LINE, NOW = (16, 18, 24), (24, 27, 35), (52, 58, 74), (46, 44, 50)
 TEXT, DIM, GOLD, MODEL, PROGRAM = (232, 232, 228), (142, 148, 162), (246, 206, 110), (232, 156, 118), (118, 176, 232)
@@ -43,13 +40,39 @@ QUICK = {"save_game": 3.0}  # routine that may run faster
 FRESH = 6.0  # s a change in the notes stays marked
 LEAF = 12.0  # s before a long note turns its page
 
-TOOLS = {
-    "look": "看画面", "walk_to": "走过去", "walk_steps": "走几步", "talk_to": "搭话", "interact": "互动", "press_keys": "按键",
-    "battle_round": "战斗", "battle_orders": "下指令", "wait": "等待", "view_map": "看地图", "walk_on_map": "按地图走", "travel_to": "前往", "mark_place": "做标记",
-    "name_area": "给地方命名", "save_game": "存档", "load_game": "读档", "write_journal": "记笔记",
+SECTIONS = {k: v.partition("：")[0] for k, v in USUAL.items()}
+# Recordings of before 2026-12-25 do not say what their tools and keys are called. They are all of 仙剑.
+OLD_TOOLS = {
+    "walk_to": "走过去", "walk_steps": "走几步", "walk_legs": "走几段", "talk_to": "搭话", "interact": "互动", "press_keys": "按键", "wait": "等待",
+    "battle_round": "战斗", "battle_orders": "下指令", "view_map": "看地图", "walk_on_map": "按地图走", "travel_to": "前往", "mark_place": "做标记",
+    "name_area": "给地方命名", "save_game": "存档", "load_game": "读档",
 }  # fmt: skip
-WORDS = {"enter": "确认", "space": "空格"}
-SECTIONS = {"quest": "任务", "places": "地点", "story": "剧情", "lessons": "经验"}
+OLD_WORDS = {"enter": "确认", "space": "空格"}
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where everything goes, (x, y, width, height) each. The game keeps its shape: 4:3 gets 1120x840, 16:9 gets 1280x720."""
+
+    game: tuple[int, int, int, int]
+    map: tuple[int, int, int, int] | None
+    chat: tuple[int, int, int, int]
+    notes: dict[str, tuple[int, int, int, int]]
+
+
+def layout(width: int, height: int, maps: bool = True, sections: tuple[str, ...] = ("quest", "places", "story", "lessons")) -> Layout:
+    """For a game with frames of this size."""
+    ratio = 4 / 3 if width == 320 and height == 200 else width / height  # that size was made for a 4:3 screen
+    w = min(1280, round(840 * ratio / 2) * 2)
+    h = round(w / ratio / 2) * 2
+    side, below, each = SIZE[0] - w, SIZE[1] - h, SIZE[0] // len(sections)
+    top = (350 if h > 800 else 270) if maps else 0
+    return Layout(
+        (0, 0, w, h),
+        (w, 0, side, top) if maps else None,
+        (w, top, side, h - top),
+        {k: (each * i, h, each, below) for i, k in enumerate(sections)},
+    )
 
 
 # --- timing ----------------------------------------------------------------------
@@ -252,9 +275,11 @@ def _panel(size: tuple[int, int], title: str, right: str = "") -> tuple[Image.Im
     return img, d
 
 
-def game_picture(frame: np.ndarray) -> Image.Image:
+def game_picture(frame: np.ndarray, size: tuple[int, int]) -> Image.Image:
     h, w = frame.shape[:2]
-    W, H = GAME[2:]
+    W, H = size
+    if h > H / 2:  # no pixel graphics
+        return Image.fromarray(frame).resize((W, H), Image.Resampling.LANCZOS)
     # Whole-number enlargement first keeps the pixels crisp, then a slight squeeze to 4:3.
     k = -(-H // h)
     img = Image.fromarray(frame).resize((w * k, h * k), Image.Resampling.NEAREST)
@@ -267,13 +292,18 @@ class MapView:
     TILE = (16, 8)  # native pixels per half tile of the isometric grid
     ZOOM = (0.8, 0.96)
 
-    def __init__(self, folder: Path):
-        self.folder, self._file, self._img = folder, None, None
+    def __init__(self, folder: Path, size: tuple[int, int]):
+        self.folder, self.size, self._file, self._img = folder, size, None, None
 
     def draw(self, m: dict | None, pos: tuple[int, tuple[int, int]] | None) -> Image.Image:
-        size = MAP[2:]
+        size = self.size
         img, d = _panel(size, "小地图", (m or {}).get("label", ""))
         if not m:
+            return img
+        if "walked" not in m:  # a plain picture
+            big = Image.open(self.folder / m["file"]).convert("RGB")
+            big.thumbnail((size[0] - 2, size[1] - 40), Image.Resampling.LANCZOS)
+            img.paste(big, ((size[0] - big.width) // 2, 39 + (size[1] - 40 - big.height) // 2))
             return img
         if self._file != m["file"]:
             self._file = m["file"]
@@ -308,8 +338,8 @@ class MapView:
 class Chat:
     """The conversation between the program and the model, newest at the bottom, the step being played in large."""
 
-    def __init__(self):
-        self.words = WORDS
+    def __init__(self, size: tuple[int, int]):
+        self.size, self.words, self.tools = size, {}, OURS
         self.entries: list[tuple[str, tuple, tuple, int]] = []  # text, colour, bar colour, most rows
         self.plan: tuple[str, str] | None = None  # the step being played: what for, how
         self.after = 0  # entries since then
@@ -322,18 +352,20 @@ class Chat:
         kind = e["type"]
         if kind == "call":
             args = {k: v for k, v in e["args"].items() if k != "why"}
-            if e["tool"] == "battle_orders":
-                args = {"orders": [o.get("name") or CN_ACT.get(o["act"], o["act"]) for o in args["orders"]]}
-            say = lambda v: f"{v:g}" if isinstance(v, float) else self.words.get(str(v), str(v))  # noqa: E731
+            say = lambda v: (  # noqa: E731
+                str(v.get("name") or say(next(iter(v.values()), ""))) if isinstance(v, dict) else f"{v:g}" if isinstance(v, float) else self.words.get(str(v), str(v))
+            )
             shown = "，".join(" ".join(map(say, v)) if isinstance(v, list) else say(v) for v in args.values())
             if self.plan:  # the step before becomes an ordinary entry
                 at = len(self.entries) - self.after
                 self.entries.insert(max(0, at), (f"Claude　{self.plan[0]}\n{self.plan[1]}", TEXT, MODEL, 5))
-            self.plan, self.after = (e["args"].get("why", ""), f"→ {TOOLS.get(e['tool'], e['tool'])}　{shown}"), 0
+            self.plan, self.after = (e["args"].get("why", ""), f"→ {self.tools.get(e['tool'], e['tool'])}　{shown}"), 0
         elif kind == "run":
-            self.words = {**WORDS, **e.get("words", {})}
+            self.words, self.tools = {**({} if "tools" in e else OLD_WORDS), **e.get("words", {})}, {**OURS, **e.get("tools", OLD_TOOLS)}
             return False
         elif kind == "say":
+            if not re.search(r"[\u4e00-\u9fff]", e["text"]):
+                return False  # a word of English to itself, three times in ten thousand
             self.add("Claude", e["text"], TEXT, MODEL)
         elif kind == "result":
             self.add("程序", e.get("result") or e.get("error", ""), DIM, PROGRAM, 4)
@@ -344,8 +376,8 @@ class Chat:
         return True
 
     def draw(self, right: str = "") -> Image.Image:
-        img, d = _panel(CHAT[2:], "对话", right)
-        y, w, top = CHAT[3] - 10, CHAT[2], 42
+        img, d = _panel(self.size, "对话", right)
+        y, w, top = self.size[1] - 10, self.size[0], 42
         cut = lambda rows, n: rows if len(rows) <= n else [*rows[: n - 1], rows[n - 1][:-1] + "…"]  # noqa: E731
         older = len(self.entries) - self.after
         for i in range(len(self.entries), -1, -1):
@@ -376,7 +408,7 @@ class Chat:
 
 
 class Notes:
-    """The four sections of the journal, each showing the part that matters now.
+    """The sections of the journal, each showing the part that matters now.
 
     The quest from its top, the place where the hero is, the latest of the story, and of the lessons those that
     share the most words with the step being played. Whatever has just been written is shown and marked first.
@@ -384,7 +416,8 @@ class Notes:
 
     SIZE, PITCH, TOP = 17, 24, 40
 
-    def __init__(self):
+    def __init__(self, boxes: dict[str, tuple[int, int, int, int]]):
+        self.boxes = boxes
         self.sections: dict[str, str] = {}
         self.new: dict[str, tuple[set[str], float]] = {}  # lines just written, marked until
         self.found: tuple[int, float] | None = None  # page of the lessons, kept until
@@ -431,7 +464,7 @@ class Notes:
 
     def view(self, k: str, v: float, place: tuple[int, str] | None, topic: str) -> tuple[list[tuple[str, bool]], str, bool]:
         """Rows (text, just written), the page as "2/5", and whether anything on it is new."""
-        width, room = NOTES[k][2] - 34, (NOTES[k][3] - self.TOP - 6) // self.PITCH
+        width, room = self.boxes[k][2] - 34, (self.boxes[k][3] - self.TOP - 6) // self.PITCH
         text, page = self.sections.get(k, ""), 0
         lines, until = self.new.get(k, (set(), -1.0))
         fresh = lines if v < until else set()
@@ -461,9 +494,9 @@ class Notes:
         return rows, f"{page + 1}/{len(pages)}" if len(pages) > 1 else "", bool(fresh)
 
     def draw(self, k: str, rows: list[tuple[str, bool]], page: str, fresh: bool) -> Image.Image:
-        img, d = _panel(NOTES[k][2:], "记忆 · " + SECTIONS[k], "" if fresh else page)
+        img, d = _panel(self.boxes[k][2:], "记忆 · " + SECTIONS.get(k, k), "" if fresh else page)
         if fresh:
-            d.text((NOTES[k][2] - 16, 11), "刚更新", font=font(16), fill=GOLD, anchor="ra")
+            d.text((self.boxes[k][2] - 16, 11), "刚更新", font=font(16), fill=GOLD, anchor="ra")
         for i, (r, new) in enumerate(rows):
             d.text((16, self.TOP + self.PITCH * i), r, font=font(self.SIZE), fill=GOLD if new else TEXT)
         return img
@@ -478,10 +511,28 @@ class Run:
             raise SystemExit(f"{folder} has no recorded footage (it was made before recording existed, or with --no-record).")
         self.stamps = []
         with av.open(str(folder / "game.mkv")) as v:
+            c = v.streams.video[0].codec_context
+            self.size = c.width, c.height
             for p in v.demux(video=0):
                 if p.pts is not None:
                     self.stamps.append(float(p.pts * p.time_base))
         self.stamps.sort()
+        journal = next((e["sections"] for e in self.events if e["type"] == "journal"), {})
+        self.sections = tuple(journal) or tuple(USUAL)
+        # Actions that did not touch the game showed the player something else, or nothing.
+        acted = {e["n"] for e in self.events if e["type"] == "act"}
+        self.shown = {
+            e["n"]: p for e in self.events if e["type"] == "call" and e["n"] not in acted for p in (folder / "frames").glob(f"{e['n']:05d}.*")
+        }
+
+
+def _boxed(img: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """The whole picture in its own shape on a dark ground, unless it fits anyway."""
+    k = min(size[0] / img.width, size[1] / img.height)
+    small = img.resize((round(img.width * k), round(img.height * k)), Image.Resampling.BICUBIC)
+    out = Image.new("RGB", size, BG)
+    out.paste(small, ((size[0] - small.width) // 2, (size[1] - small.height) // 2))
+    return out
 
 
 def render(folders: list[Path], out: Path, first: int = 1, last: int = 10**9) -> float:
@@ -536,7 +587,11 @@ def render(folders: list[Path], out: Path, first: int = 1, last: int = 10**9) ->
 
 def _pictures(run: Run, clock: Clock, still: list[tuple[float, float]], played: float):
     canvas = Image.new("RGB", SIZE, BG)
-    chat, view, notes = Chat(), MapView(run.folder), Notes()
+    size = run.size
+    place_of = layout(*size, any(e["type"] == "map" for e in run.events), run.sections)
+    chat, notes = Chat(place_of.chat[2:]), Notes(place_of.notes)
+    view = MapView(run.folder, place_of.map[2:]) if place_of.map else None
+    GAME = place_of.game
     state = {"map": None, "pos": None, "model": "Claude", "call": None, "topic": "", "said": ""}
     i, said = 0, 0
     drawn: dict[str, object] = {}
@@ -576,20 +631,21 @@ def _pictures(run: Run, clock: Clock, still: list[tuple[float, float]], played: 
             if frame is None and coming:
                 frame, frame_t = coming[1], coming[0]
             call = state["call"]
-            big_map = run.folder / "frames" / f"{call['n']:05d}.png" if call and call["tool"] == "view_map" else None
-            if big_map and big_map.exists():
-                put("game", big_map, GAME, lambda: Image.open(big_map).convert("RGB").resize(GAME[2:], Image.Resampling.BICUBIC))
+            big_map = run.shown.get(call["n"]) if call else None  # a map or an enlargement that the player is looking at
+            if big_map:
+                put("game", big_map, GAME, lambda: _boxed(Image.open(big_map).convert("RGB"), GAME[2:]))
             elif frame is not None:
-                put("game", frame_t, GAME, lambda: game_picture(frame.to_ndarray(format="rgb24")))
+                put("game", frame_t, GAME, lambda: game_picture(frame.to_ndarray(format="rgb24"), GAME[2:]))
             m, pos = state["map"], state["pos"]
-            put("map", (m and m["file"], pos and (pos[0], tuple(pos[1]))), MAP, lambda: view.draw(m, pos))
+            if view:
+                put("map", (m and m["file"], pos and (pos[0], tuple(pos[1]))), place_of.map, lambda: view.draw(m, pos))
             sec = int(played + raw)
             clock_text = f"实际已玩 {sec // 3600}:{sec // 60 % 60:02d}:{sec % 60:02d}"
             head = " · ".join([f"第 {call['n']} 步"] * bool(call) + [state["model"], clock_text])
-            put("chat", (said, head), CHAT, lambda: chat.draw(head))
+            put("chat", (said, head), place_of.chat, lambda: chat.draw(head))
             place = (pos[0], (m or {}).get("names", {}).get(str(pos[0])) or (m["label"] if m and m["area"] == pos[0] else "")) if pos else None
             if k % (FPS // 5) == 0:
-                for name, box in NOTES.items():
+                for name, box in place_of.notes.items():
                     what = notes.view(name, v, place, state["topic"])
                     put(name, what, box, lambda: notes.draw(name, *what))
             yield np.asarray(canvas)

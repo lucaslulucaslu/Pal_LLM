@@ -1,12 +1,12 @@
 """Raw material for a video: every game frame, everything said, the map as it grows, the journal.
 
 Nothing is laid out or cut here; video.py does that afterwards, as often as wanted.
-Knows nothing about the particular game: a window to capture and a world with area and pos.
+Knows nothing about the particular game: a window to capture, and a kit that may know where the hero is.
 
-    runs/<time>/game.mkv      lossless frames at the game's own resolution, with real timestamps
-    runs/<time>/sound.mka     the game's sound on the same clock (see sound.py)
-    runs/<time>/steps.jsonl   events; "t" is seconds on the same clock as the frames
-    runs/<time>/maps/*.png    the stitched map around the hero
+    runs/<game>/<time>/game.mkv      frames as the kit makes them, with real timestamps; without loss for pixel graphics
+    runs/<game>/<time>/sound.mka     the game's sound on the same clock (see sound.py)
+    runs/<game>/<time>/steps.jsonl   events; "t" is seconds on the same clock as the frames
+    runs/<game>/<time>/maps/*.png    the map around the hero, if the kit draws one
 """
 
 from __future__ import annotations
@@ -50,10 +50,9 @@ class RunLog:
 class Recorder:
     FPS = 20
     MAP_EVERY = 1.0  # s between map pictures while walking
-    MAP_SIZE = (1280, 800)  # native pixels around the hero, larger than the video shows, so it can scroll
 
-    def __init__(self, window, world, log: RunLog):
-        self.window, self.world, self.log = window, world, log
+    def __init__(self, window, kit, log: RunLog):
+        self.window, self.kit, self.log = window, kit, log
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="recorder", daemon=True)
@@ -89,40 +88,53 @@ class Recorder:
     def _record(self, out) -> None:
         stream, last, last_pts = None, None, -1
         here, map_key, map_t = None, None, -1e9
-        while not self._stop.is_set():
+        while not self._stop.is_set() and not self.window.gone:
             began = time.perf_counter()
             t, f = self.log.now(), self.window.capture()
             if last is None or not np.array_equal(f, last):
                 if stream is None:
-                    stream = out.add_stream("libx264rgb", rate=self.FPS, options={"crf": "0", "preset": "veryfast", "tune": "zerolatency", "g": "100", "bf": "0"})
+                    exact = self.kit.crisp
+                    options = {"crf": "0" if exact else "17", "preset": "veryfast", "tune": "zerolatency", "g": "100", "bf": "0"}
+                    stream = out.add_stream("libx264rgb" if exact else "libx264", rate=self.FPS, options=options)
                     c = stream.codec_context
-                    c.height, c.width, c.pix_fmt = f.shape[0], f.shape[1], "rgb24"
+                    c.height, c.width, c.pix_fmt = f.shape[0] // 2 * 2, f.shape[1] // 2 * 2, "rgb24" if exact else "yuv444p"
+                    c.thread_count = 0 if exact else 4
                     stream.time_base = c.time_base = MS
-                frame = av.VideoFrame.from_ndarray(f, format="rgb24")
+                frame = av.VideoFrame.from_ndarray(f[: c.height, : c.width], format="rgb24")
+                if not exact:
+                    frame = frame.reformat(format="yuv444p")
                 frame.pts, frame.time_base = max(last_pts + 1, round(t * 1000)), MS
                 last, last_pts = f, frame.pts
                 out.mux(stream.encode(frame))
-            area, pos = self.world.area, self.world.pos
-            now = (area.id, pos) if area else None
+            now, chart = self._ask(self.kit.here), self._ask(self.kit.chart)
             if now != here:
                 here = now
                 self.log.write("pos", area=now[0] if now else None, pos=now[1] if now else None)
-            if area:
-                key = (*now, len(area.visited), len(area.blocked), len(area.marks), len(area.exits), area.name)
-                if key != map_key and time.perf_counter() - map_t >= self.MAP_EVERY:
-                    map_key, map_t = key, time.perf_counter()
-                    self._map(area, pos)
+            if chart and chart[0] != map_key and time.perf_counter() - map_t >= self.MAP_EVERY:
+                map_key, map_t = chart[0], time.perf_counter()
+                self._map(chart[1])
             self._stop.wait(max(0.001, 1 / self.FPS - (time.perf_counter() - began)))
         if stream:
             out.mux(stream.encode(None))
 
-    def _map(self, area, pos) -> None:
+    _asked = False
+
+    def _ask(self, what):
+        """A kit under construction must not end the recording."""
         try:
-            crop, info = area.snapshot(pos, self.MAP_SIZE)
-        except (ValueError, IndexError, RuntimeError):  # the map is being enlarged at this very moment
+            return what()
+        except Exception as e:
+            if not self._asked:
+                self._asked = True
+                self.log.write("error", text=f"kit, for the recording: {type(e).__name__}: {e}")
+            return None
+
+    def _map(self, draw) -> None:
+        try:
+            picture, info = draw()
+        except Exception:  # such as a map that is being enlarged at this very moment
             return
         t = self.log.now()
         name = f"maps/{round(t * 1000):09d}.png"
-        Image.fromarray(crop).quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(self.log.dir / name)
-        names = {i: a.name or a.label for i, a in list(self.world.areas.items())}
-        self.log.write("map", t=t, file=name, area=area.id, label=area.name, pos=pos, names={i: names[i] for _, i in info["exits"] if i in names}, **info)
+        Image.fromarray(picture).quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(self.log.dir / name)
+        self.log.write("map", t=t, file=name, **info)
