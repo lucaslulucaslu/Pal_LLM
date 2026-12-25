@@ -461,6 +461,27 @@ def test_one_error_of_the_program_itself_is_enough(tmp_path):
         assert bool(text) == heard and ("TypeError" in text and "1 个是程序自己出错" in text) == heard, text
 
 
+def test_an_error_of_the_program_is_heard_of_beside_other_messages(tmp_path, monkeypatch):
+    """A walk broke down in a stretch in which the engineer was at work on something else: nobody was told."""
+    t = Trial(tmp_path, monkeypatch, (0, UP), (0, UP), (0, UP), (0, "asked to stop"))
+    play, more = t.stretch, iter(("KeyError: (2, -36)", "KeyError: (5, 7)", None, None))
+
+    def stretch(*a):
+        run = play(*a)
+        if error := next(more):
+            with (run / "steps.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "result", "n": 7, "t": 7, "tool": "walk_to", "error": error}) + "\n")
+            t.problems().add("wish", "别的事")
+        return run
+
+    monkeypatch.setattr(seasons, "stretch", stretch)
+    t.go()
+    checks = [x for x in t.problems().items if x["kind"] == "check"]
+    assert [x["run"] for x in checks] == ["r3"], "the second is like the one the engineer has on the desk"
+    assert "1 个动作是程序自己出错" in checks[0]["text"] and "[7] t=7 walk_to" in checks[0]["text"] and "KeyError: (2, -36)" in checks[0]["text"]
+    assert not t.problems().open()
+
+
 def test_in_a_new_game_the_engineer_is_asked_what_to_build(tmp_path, monkeypatch):
     t = Trial(tmp_path, monkeypatch, (0, UP), (0, UP), (0, UP), (0, UP), (0, UP), (0, FULL), messages=0)
     closed = []
@@ -477,6 +498,15 @@ def test_in_a_new_game_the_engineer_is_asked_what_to_build(tmp_path, monkeypatch
     assert [k for k, _ in t.told] == [["build"], ["build"], ["build"]] or [k for k, _ in t.told] == [["build"], ["build"]]
     assert "walk_to：100 次" in closed[0], "it is told where the actions go"
     assert len(t.told) < 5, "no more questions for a while after it has said that nothing is needed"
+
+
+def test_a_look_at_what_failed_and_the_question_for_a_tool_take_turns(tmp_path, monkeypatch):
+    """逸剑's steps towards somebody failed 30 times in every stretch: for 12 hours no tool was asked for."""
+    t = Trial(tmp_path, monkeypatch, *[(30, UP)] * 7, (30, FULL), messages=0)
+    monkeypatch.setattr(seasons, "worse", lambda *_: False)
+    t.go(grow=True)
+    asked = [k for (k,), _ in t.told]
+    assert asked[:4] == ["check", "build", "check", "build"], asked
 
 
 def test_what_the_engineer_leaves_behind(tmp_path, engineer):

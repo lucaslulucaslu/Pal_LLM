@@ -93,6 +93,8 @@ def test_a_wait_in_the_middle_of_an_action_is_reported(box, monkeypatch):
     monkeypatch.setattr(win, "click", interrupted)
     assert "其中 1000 秒没有操作" in use(box, "click", x=580, y=30)[0]
     assert "没有操作" not in use(box, "press_keys", keys=["e"])[0]
+    hands.disturbed = True
+    assert "按了鼠标键" in use(box, "press_keys", keys=["e"])[0] and "按了鼠标键" not in use(box, "press_keys", keys=["e"])[0]
 
 
 def test_unknown_keys_are_not_pressed(box):

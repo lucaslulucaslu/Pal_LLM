@@ -151,10 +151,22 @@ def test_a_drag_of_the_users_is_not_broken_off(desk):
     assert u.held == 0
 
 
+def test_a_button_of_the_users_that_may_have_hit_the_game(desk):
+    """逸剑风云决: the cursor was only to rest on some goods, and the game asked how many to buy."""
+    w, u, _ = desk()
+    w.capture = lambda: "the picture"
+    w.point(30, 40, 0.01)
+    assert not w.hands.disturbed
+    w.capture = lambda: setattr(u, "held", 9)
+    w.point(30, 40, 0.01)
+    assert w.hands.disturbed
+
+
 def test_a_restless_user_holds_the_game_up_for_seconds_only(desk):
     w, u, _ = desk(path=[(i, 9) for i in range(10**5)])
     t = time.monotonic()
-    assert w.hands._my_turn(most=0.3) and 0.3 <= time.monotonic() - t < 0.6
+    assert w.hands._my_turn(still=0.1, most=0.3) and 0.3 <= time.monotonic() - t < 0.6
+    assert w.hands.waited == pytest.approx(0.2, abs=0.1)
 
 
 def said(sent):
