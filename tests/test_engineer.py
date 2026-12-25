@@ -195,6 +195,43 @@ def test_names_of_tests_may_hold_anything(shop):
     assert len(ids) == 4 and sorted(failed) == sorted(i for i in ids if "c" in i.split("[")[1] or "e f" in i)
 
 
+def test_when_most_tests_fail_anyway_nothing_is_proved(shop):
+    for root in (shop.base, shop.code):
+        (root / "tests" / "test_sick.py").write_text("import pytest\n\n\n@pytest.mark.parametrize('i', range(3))\ndef test_sick(i):\n    assert False\n")
+    change(shop, 95)
+    v = shop.check()
+    assert not v.ok and "什么也证明不了" in v.text, v.text
+
+
+def test_what_the_time_was_too_short_for_is_run_afterwards(shop, monkeypatch):
+    """A busy PC: the tests were cut off after 400 s, and 167 that had passed or never run were reported as broken."""
+    ids, rounds = [f"tests/test_a.py::test_{i}" for i in range(10)], []
+
+    def pytest(*what, code, timeout):
+        part = [w for w in what if "::" in w]
+        rounds.append(len(part))
+        lines = [f"code/tests/test_a.py::{w.partition('::')[2]} {'FAILED' if w.endswith('_1') else 'PASSED'}   [ 1%]" for w in part[:4]]
+        return (124 if len(part) > 4 else int("FAILED" in "".join(lines))), "\n".join(lines) + "\n"
+
+    monkeypatch.setattr(shop, "pytest", pytest)
+    failed, out = shop.test(ids, shop.code, parts=1)
+    assert failed == [ids[1]] and rounds == [10, 1, 5, 1] and "PASSED" not in out
+
+
+def test_a_test_that_never_ends_has_failed_and_no_other(shop, monkeypatch):
+    real, rounds = shop.pytest, []
+
+    def endless(*what, code, timeout):  # what it says until it is stopped in the middle of test_b
+        rounds.append([w[-1] for w in what if "::" in w])
+        rc, out = real(*what, code=code)
+        return (124, out[: out.index("test_long.py::test_b")]) if "b" in rounds[-1] else (rc, out)
+
+    monkeypatch.setattr(shop, "pytest", endless)
+    (shop.code / "tests" / "test_long.py").write_text("def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n")
+    failed, _ = shop.test([f"tests/test_long.py::test_{x}" for x in "abc"], shop.code, parts=1)
+    assert failed == ["tests/test_long.py::test_b"] and rounds == [["a", "b", "c"], ["b"], ["c"]]
+
+
 def test_what_the_engineer_is_judged_by_is_not_his_to_change(shop):
     for name in ("pal_llm/games.py", "games/toy/game.toml", "games/other/kit.py", "main.py"):
         p = shop.code / name

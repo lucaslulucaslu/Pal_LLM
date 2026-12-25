@@ -42,6 +42,7 @@ FORBIDDEN = re.compile(r"\b(socket|urllib|requests|http|ftplib|subprocess|ctypes
 CHANGED_SHARE = 0.03  # a repair that makes the program see more than this share of old frames differently needs somebody else to agree
 NEW_AT_ONCE = 4  # new questions about a picture in one change
 SLOWER = 2.0
+ROUND, ALONE = 400, 120  # s for many tests at once, and for one that may never end; at low priority they run on the slow cores of the PC, three times slower
 QUIET = 0x4000 | 0x08000000 if os.name == "nt" else 0  # below normal priority, no console window: a game may be running
 
 
@@ -101,20 +102,44 @@ class Workshop:
         where = [(file.replace("\\", "/").partition(f"{root.name}/")[2], name) for file, _, name in found]  # a name may hold slashes of its own
         return [f"{file}::{name}" for file, name in where]
 
-    def test(self, ids: list[str], tests: Path, code: Path | None = None, parts: int = 3) -> tuple[list[str], str]:
-        """Run tests from one copy of the program on another. Returns (names of those that failed, output)."""
+    def test(self, ids: list[str], tests: Path, code: Path | None = None, parts: int = 4) -> tuple[list[str], str]:
+        """Run tests from one copy of the program on another. Returns (names of those that failed, output).
 
-        def some(part: list[str]) -> tuple[int, str]:
-            return self.pytest("--tb=short", *(f"{tests}/{i}" for i in part), code=code, timeout=400)
+        What the time was too short for is run afterwards: that says something about the PC, not about the change.
+        Only a test that does not come to an end on its own has failed."""
+        names = {f"{tests.name}/{i}": i for i in ids}
+
+        def once(part: list[str], timeout: float) -> tuple[int, str, set[str], list[str]]:
+            rc, out = self.pytest("-vv", "--tb=short", *(f"{tests}/{i}" for i in part), code=code, timeout=timeout)
+            told = [(names.get(n), how) for n, how in re.findall(r"^(.+?) (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", out, re.M)]
+            bad = {i for i, how in told if how in ("FAILED", "ERROR")}
+            bad = [i for i in part if i in bad or re.search(r"^(FAILED|ERROR) .*" + re.escape(i) + r"( |$)", out, re.M)]
+            return rc, re.sub(r"^.+ (PASSED|SKIPPED|XFAIL|XPASS)\b.*\n", "", out, flags=re.M), {i for i, _ in told if i}, bad
+
+        def some(left: list[str]) -> tuple[list[str], str]:
+            failed, text, alone, endless = [], "", False, 0
+            while left:
+                now = left[:1] if alone else left
+                rc, out, ran, bad = once(now, ALONE if alone else ROUND)
+                text += out + "\n" if rc else ""
+                failed += bad
+                if rc != 124:
+                    failed += now if rc and not bad else []  # broken before the first test: none of them ran
+                    left, alone = left[len(now) :], False
+                elif alone:
+                    failed, left, alone, endless = failed + now, left[1:], False, endless + 1
+                    if endless == 2 and left:  # it will go on like this
+                        text += f"（停不下来的测试太多，还有 {len(left)} 项没有跑）\n"
+                        return failed + left, text
+                else:
+                    left, alone = [i for i in left if i not in ran], True
+            return failed, text
 
         groups = [ids[i::parts] for i in range(min(parts, len(ids)))]
         with ThreadPoolExecutor(max(1, len(groups))) as pool:
             done = list(pool.map(some, groups))
-        failed = []
-        for part, (rc, out) in zip(groups, done):
-            bad = [i for i in part if re.search(r"^(FAILED|ERROR) .*" + re.escape(i) + r"( |$)", out, re.M)]
-            failed += bad or (part if rc else [])  # broken before the first test: none of them ran
-        return failed, "\n".join(out for rc, out in done if rc)
+        failed = {i for bad, _ in done for i in bad}
+        return [i for i in ids if i in failed], "\n".join(text for _, text in done if text)
 
     # --- the gate --------------------------------------------------------------
     def changed(self) -> list[str]:
@@ -238,6 +263,8 @@ class Workshop:
         sick = self.test(failed, self.base, self.base)[0] if failed else []  # with the old program, too: not the fault of the change
         if failed := [i for i in failed if i not in sick]:
             return Verdict(False, [*lines, f"原有的测试有 {len(failed)} 项不再通过：{'、'.join(failed[:8])}", out[-3000:]])
+        if 2 * len(sick) > len(old):  # five hundred tests once ran out of time, with the old program too, and the change passed
+            return Verdict(False, [*lines, f"原有的 {len(old)} 项测试里有 {len(sick)} 项在工作间里用旧程序也过不了，这样什么也证明不了。不是你的改动的错，过一会儿再试。", out[-3000:]])
         lines.append(f"原有的 {len(old) - len(sick)} 项测试都通过。")
         if sick:
             lines.append(f"另有 {len(sick)} 项旧测试在工作间里用旧程序也过不了，不算在你头上：{'、'.join(sick[:8])}。")
