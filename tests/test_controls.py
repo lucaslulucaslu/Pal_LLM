@@ -10,6 +10,9 @@ from pal_llm import controls
 from pal_llm.screen import GameWindow
 
 
+user_plays = controls.user_plays  # the tests get another one, see common.py
+
+
 class User32:
     """The user's cursor moves along `path` until its end, one point per look; by `nudge` more whenever it was put somewhere."""
 
@@ -31,6 +34,38 @@ class User32:
         self.moves.append((x, y))
         self.path = [(x + self.nudge[0], y + self.nudge[1])]
 
+    # Nothing fills a screen unless a test says so: two screens side by side, a window in the first one.
+    idle, clip, window, zoomed, kind = 0, (0, 0, 5120, 1440), (100, 100, 900, 700), False, "Notepad"
+
+    def GetLastInputInfo(self, p):
+        C.cast(p, C.POINTER(controls._LastInput)).contents.tick = 10**6 - 1000 * self.idle
+
+    def GetSystemMetrics(self, i):
+        return {78: 5120, 79: 1440}[i]
+
+    def _rect(self, p, r):
+        p = C.cast(p, C.POINTER(controls.W.RECT)).contents
+        p.left, p.top, p.right, p.bottom = r
+
+    def GetClipCursor(self, p):
+        self._rect(p, self.clip)
+
+    def GetWindowRect(self, hwnd, p):
+        self._rect(p, self.window)
+
+    def IsZoomed(self, hwnd):
+        return self.zoomed
+
+    def GetClassNameW(self, hwnd, name, n):
+        name.value = self.kind
+
+    def MonitorFromWindow(self, hwnd, how):
+        return 1
+
+    def GetMonitorInfoW(self, m, p):
+        s = C.cast(p, C.POINTER(controls._Monitor)).contents.screen
+        s.left, s.top, s.right, s.bottom = 0, 0, 2560, 1440
+
     def ClientToScreen(self, hwnd, p):
         p = C.cast(p, C.POINTER(controls.W.POINT)).contents
         p.x, p.y = p.x + 2700, p.y + 100
@@ -41,6 +76,8 @@ def desk(monkeypatch):
     def make(path=((5, 5),), held=0, borrow=True):
         u, sent = User32(path, held), []
         monkeypatch.setattr(controls, "_u", u)
+        monkeypatch.setattr(controls, "_now", lambda: 10**6)
+        monkeypatch.setattr(controls, "user_plays", user_plays)
         monkeypatch.setattr(controls, "_post", lambda hwnd, *what: sent.append((time.monotonic(), *what)) or 1)
         w = GameWindow.__new__(GameWindow)
         w.hands, w._still, w.release, w._own = controls.Hands(7, borrow), None, lambda: None, lambda x, y: (x, y)
@@ -182,3 +219,43 @@ def test_the_real_keyboard_and_mouse_for_games_that_take_nothing_else(desk):
     h.up("a")
     h.reach(3, 4)
     assert len(sent) == 3 and u.moves == [(2703, 104)]
+
+
+@pytest.mark.parametrize(
+    "what, plays",
+    (
+        ({}, False),
+        ({"window": (0, 0, 2560, 1440)}, True),  # a game without a frame, over the whole screen
+        ({"clip": (0, 0, 2560, 1440)}, True),  # a game in a window that keeps the cursor to itself
+        ({"window": (0, 0, 2560, 1440), "zoomed": True}, False),  # an ordinary window at its largest, with a taskbar that hides
+        ({"window": (0, 0, 2560, 1440), "kind": "WorkerW"}, False),  # the desktop
+        ({"window": (0, 0, 2560, 1440), "front": 7}, False),  # the game itself
+        ({"window": (0, 0, 2560, 1440), "idle": 400}, False),  # a film that has ended, and nobody there
+    ),
+)
+def test_whether_the_user_plays(desk, what, plays):
+    w, u, _ = desk()
+    for k, v in what.items():
+        setattr(u, k, v)
+    assert controls.user_plays(7) is plays
+
+
+def test_no_cursor_is_borrowed_while_the_user_plays(desk, monkeypatch, capsys):
+    """In the middle of a fight in another game nobody may take the mouse, however long that lasts."""
+    w, u, sent = desk()
+    u.window, naps, sleep = (0, 0, 2560, 1440), [], time.sleep
+
+    def nap(s):
+        if s < 1:
+            return sleep(s)
+        assert not u.moves and not sent
+        naps.append(s)
+        if len(naps) == 90:  # longer than a restless user is waited for
+            u.window = (100, 100, 900, 700)
+
+    now = time.monotonic
+    monkeypatch.setattr(controls.time, "sleep", nap)
+    monkeypatch.setattr(controls.time, "monotonic", lambda: now() + len(naps))
+    w.click(30, 40)
+    assert w.hands.waited == pytest.approx(90, abs=1), "it does not count as time to play"
+    assert len(naps) == 90 and u.moves == [(2730, 140), (5, 5)] and capsys.readouterr().out.count("全屏") == 1

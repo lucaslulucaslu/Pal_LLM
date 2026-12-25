@@ -233,7 +233,7 @@ class Kit(kit.Kit):
         }
         return [
             Tool("walk_to", "走过去", "走到当前画面里的某个地面位置。", spot, lambda a: g.walk_to(a["x"], a["y"]), move=True),
-            Tool("walk_steps", "走几步", "朝一个方向走几格，用于微调位置和穿过出口。", {"direction": direction, "steps": INT}, lambda a: g.walk_steps(a["direction"], a["steps"]), move=True),
+            Tool("walk_steps", "走几步", "朝一个方向走几格，用于微调位置和穿过出口。途中被游戏带着移动时，等停下来才返回，并报告移动了多久。", {"direction": direction, "steps": INT}, lambda a: g.walk_steps(a["direction"], a["steps"]), move=True),
             Tool(
                 "walk_legs",
                 "连走几段",
@@ -261,7 +261,7 @@ class Kit(kit.Kit):
                 "下指令",
                 "给每个能行动的人各下一条指令，然后看完这一回合，报告打出的数字和体力变化。按出手选择的顺序（头上有 ▲ 的先）排列。"
                 "act：attack 普攻，magic 仙术，joint 合击（全队一起出手，这一回合只下这一条），item 用道具，throw 投掷道具，defend 防御，best 让游戏自动挑最强的仙术，flee 逃跑。"
-                "magic、item、throw 要用 row、col 指明第几行第几列（从整个列表的第一行数起；列表长了会滚动，滚出画面的行也算），name 写它的名字，记录里会用到；都不填就只打开列表给你看。"
+                "magic、item、throw 要用 row、col 指明第几行第几列（从整个列表的第一行数起；列表长了会滚动，滚出画面的行也算），name 写它的名字，记录里会用到；不填 row 就只打开列表给你看，报告说列表开着，这个人的指令还没下；排在它后面的也不会下。"
                 "x、y 是目标在画面上的位置（敌人或自己人都行），不填就用默认目标。",
                 {"orders": {"type": "array", "items": order}},
                 lambda a: g.battle_orders(a["orders"]),
@@ -280,7 +280,7 @@ class Kit(kit.Kit):
                 picture=lambda: self.world.map_picture((960, 720)),
             ),
             Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。", spot, self._walk_on_map),
-            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
+            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。沿走过的格子走；走过的路断开时，从没走过的格子最少的地方穿过去。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
             Tool("mark_place", "做标记", "给一个位置起名记住：脚下的格子，或当前画面 (x, y) 处的格子。", {"name": STR, **spot}, self._mark, ["name"], picture=False),
             Tool("name_area", "给地方命名", "给当前区域命名。", {"name": STR}, self._name_area, picture=False),
             Tool("save_game", "存档", "存档（只能在地图上）。进度栏位由程序安排。", {"label": STR}, lambda a: g.save_game(a["label"], self._notes()), move=True),

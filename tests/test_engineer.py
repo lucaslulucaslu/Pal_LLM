@@ -30,6 +30,7 @@ PROGRAM = {
     "games/toy/kit.py": "from .eyes import dark\n\n\nclass Kit:\n    facts = {'dark': '暗吗？'}\n\n    @classmethod\n    def see(cls, f):\n        return {'dark': dark(f)}\n",
     "games/toy/eyes.py": "def dark(f):\n    return bool(f.mean() < 100)\n",
     "games/toy/tests/test_eyes.py": "import numpy as np\nfrom games.toy.eyes import dark\n\n\ndef test_black():\n    assert dark(np.zeros((2, 2)))\n",
+    "pal_llm/controls.py": "def user_plays(own): ...\n",  # common.py puts another one there
     "tests/common.py": (Path(__file__).parent / "common.py").read_text(encoding="utf-8"),
     "tests/conftest.py": "",
     "tests/test_all.py": "def test_there_is_a_game():\n    from pal_llm.games import load\n\n    assert load('toy').kit().facts\n",

@@ -61,7 +61,7 @@ class Player:
         s = self.s
         if s.max_actions and self.box.actions >= s.max_actions:
             self._stop(f"{s.max_actions} actions done", as_planned=True)
-        if s.max_minutes and time.time() - self.started >= s.max_minutes * 60:
+        if s.max_minutes and time.time() - self.started - self.window.hands.waited >= s.max_minutes * 60:
             self._stop(f"{s.max_minutes:g} minutes are up", as_planned=True)
         if self.stop_file.exists():
             self.stop_file.unlink()

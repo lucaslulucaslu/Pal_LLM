@@ -7,6 +7,7 @@ from fake_window import FakeWindow
 
 from pal_llm import agent
 from pal_llm.config import Settings
+from pal_llm.controls import Hands
 from pal_llm.games import GameInfo
 from pal_llm.journal import Journal, Notes
 from pal_llm.kit import Kit
@@ -162,6 +163,17 @@ def test_a_game_that_cannot_save_by_itself_gets_a_few_more_actions(player):
     anyio.run(player.play)
     sent = player.clients[0].sent
     assert "还有 2 个动作" in sent[1] and sent[2] == HAND_OVER and player.box.actions == 2
+
+
+def test_waiting_for_the_user_takes_nothing_from_the_time_to_play(player, monkeypatch):
+    monkeypatch.setattr(player.window, "hands", Hands(0), raising=False)
+    player.s.max_minutes, player.started = 45, agent.time.time() - 60 * 60
+    player.window.hands.waited = 20 * 60
+    player._check_limits()
+    assert not player.stop_reason
+    player.window.hands.waited = 10 * 60
+    player._check_limits()
+    assert "45 minutes" in player.stop_reason
 
 
 @pytest.mark.parametrize("how", ["said", "closed"])

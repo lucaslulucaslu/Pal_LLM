@@ -3,6 +3,7 @@
 `Hands` sends everything straight to the window, so it reaches the game (and only the game) while the user works in another
 one. Some games also want to see the real cursor: `borrow` puts it over the window for the moment of a click and back again,
 when the user has left the mouse alone for a while. It is always given back, with whatever way the user has moved it meanwhile.
+Nothing is borrowed while the user plays something that fills a screen or keeps the cursor to itself: the game waits.
 A game that Windows has told that it is no longer the active one may shut its ears, wholly or to some buttons only: `wake`
 tells it that it is active again. Nothing changes for the user, whose own window stays in front.
 `FrontHands` is for games that take nothing but the real keyboard and mouse; the game then has to be in front all the time."""
@@ -31,9 +32,49 @@ BUTTONS = {"left": (0x201, 0x202, 1, 0x02), "right": (0x204, 0x205, 2, 0x08), "m
 AWAKE = (0x1C, 1), (0x06, 1), (0x07, 0)  # what Windows says to a window it activates: WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOUSEACTIVATE = 0x100, 0x101, 0x102, 0x200, 0x20A, 0x21
 
+WAITS = "（你在用全屏的程序，先不借鼠标，等你用完再接着玩。）"
+
 _u = C.windll.user32
 _post = C.WinDLL("user32").PostMessageW
 _post.argtypes = [C.c_void_p, C.c_uint, C.c_size_t, C.c_ssize_t]
+
+
+AWAY = 300  # s without a touch of mouse and keyboard: nobody is playing, whatever is on the screen
+
+
+class _Monitor(C.Structure):
+    _fields_ = [("size", W.DWORD), ("screen", W.RECT), ("work", W.RECT), ("flags", W.DWORD)]
+
+
+class _LastInput(C.Structure):
+    _fields_ = [("size", W.UINT), ("tick", W.DWORD)]
+
+
+def _now() -> int:
+    return C.windll.kernel32.GetTickCount()
+
+
+def user_plays(own: int) -> bool:
+    """Is the user in a game of their own (or a film): something that fills a screen, or keeps the cursor inside its window?"""
+    last = _LastInput(C.sizeof(_LastInput))
+    _u.GetLastInputInfo(C.byref(last))
+    if (_now() - last.tick) % 2**32 > AWAY * 1000:
+        return False
+    r = W.RECT()
+    _u.GetClipCursor(C.byref(r))
+    if r.right - r.left < _u.GetSystemMetrics(78) or r.bottom - r.top < _u.GetSystemMetrics(79):  # less than all screens together
+        return True
+    h = _u.GetForegroundWindow()
+    if h in (None, 0, own) or _u.IsZoomed(C.c_void_p(h)):
+        return False
+    name, m = C.create_unicode_buffer(64), _Monitor(C.sizeof(_Monitor))
+    _u.GetClassNameW(C.c_void_p(h), name, 64)
+    if name.value in ("Progman", "WorkerW"):  # the desktop itself
+        return False
+    _u.GetWindowRect(C.c_void_p(h), C.byref(r))
+    _u.GetMonitorInfoW(C.c_void_p(_u.MonitorFromWindow(C.c_void_p(h), 2)), C.byref(m))
+    s = m.screen
+    return r.left <= s.left and r.top <= s.top and r.right >= s.right and r.bottom >= s.bottom
 
 
 class Hands:
@@ -48,6 +89,7 @@ class Hands:
         self._held: dict[str, float] = {}  # key → when it was last sent
         self._awake = False  # does the game take itself for the active one?
         self._lent = (0, 0)  # where we have put the user's cursor
+        self.waited = 0.0  # s spent on waiting for the end of a game of the user's
 
     def look(self) -> None:
         """Call often. A window that was really in front hears from Windows when it no longer is."""
@@ -121,10 +163,23 @@ class Hands:
         _u.GetCursorPos(C.byref(p))
         return p.x, p.y
 
+    def leave_to_user(self) -> bool:
+        """Wait as long as the user plays a game of their own, if ours needs their cursor. Returns whether they did."""
+        if not self.borrow or not user_plays(self.hwnd):
+            return False
+        print(WAITS, flush=True)
+        since = time.monotonic()
+        while user_plays(self.hwnd):
+            time.sleep(1)
+        self.waited += time.monotonic() - since
+        return True
+
     def _my_turn(self, still: float = 0.6, most: float = 30.0) -> tuple[int, int]:
         """Wait until the user leaves the mouse alone for a moment, and holds no button. Returns where the cursor is."""
         end, since, was = time.monotonic() + most, time.monotonic(), None
         while True:
+            if self.leave_to_user():
+                end, was = time.monotonic() + most, None
             p, now = self._cursor(), time.monotonic()
             if p != was or any(_u.GetAsyncKeyState(b) & 0x8000 for b in (1, 2, 4)):
                 was, since = p, now

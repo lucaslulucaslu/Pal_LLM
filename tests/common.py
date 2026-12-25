@@ -19,6 +19,7 @@ def nothing_real(monkeypatch, tmp_path):
 
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient.connect", refuse)
     monkeypatch.setattr("claude_agent_sdk.query", refuse)
+    monkeypatch.setattr("pal_llm.controls.user_plays", lambda own: False)  # whatever is going on at this PC
 
 
 @pytest.fixture
