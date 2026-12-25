@@ -8,7 +8,8 @@ import pytest
 from fake_window import FakeWindow
 from PIL import Image
 
-from pal_llm import games
+from pal_llm import controls, games
+from pal_llm.controls import Hands
 from pal_llm.journal import SECTIONS, Journal
 from pal_llm.kit import Kit
 from pal_llm.recorder import RunLog
@@ -64,6 +65,34 @@ def test_the_mouse(box):
     assert [e[4] for e in win.log if e[0] == "click"] == [0, 1.5, 3]
     before = len(win.log)
     assert "画面外" in use(box, "click", x=5000, y=30)[0] and len(win.log) == before
+
+
+def test_the_game_is_held_while_the_user_plays_another_one(box, monkeypatch, capsys):
+    """逸剑风云决: a click took 1041 s and nobody was told why. Now the wait comes first, and it is no part of the action."""
+    win, hands, held = box.kit.win, Hands(0, borrow=True), []
+    monkeypatch.setattr(win, "hands", hands, raising=False)
+    plays = iter([True, True, True, False, False])
+    monkeypatch.setattr(controls, "user_plays", lambda own: next(plays))
+    monkeypatch.setattr(controls.time, "sleep", lambda s: held.append(win.held))
+    win.hold()
+    monkeypatch.setattr(hands, "leave_to_user", lambda leave=hands.leave_to_user: leave() and setattr(hands, "waited", 1041.0))
+    text, _ = use(box, "click", x=580, y=30)
+    assert held == [True, True] and win.pressed == 1 and "没有操作" not in text
+    assert capsys.readouterr().out.count("全屏") == 1
+
+
+def test_a_wait_in_the_middle_of_an_action_is_reported(box, monkeypatch):
+    win, hands = box.kit.win, Hands(0)
+    monkeypatch.setattr(win, "hands", hands, raising=False)
+    click = win.click
+
+    def interrupted(*a, **k):
+        hands.waited += 1000
+        click(*a, **k)
+
+    monkeypatch.setattr(win, "click", interrupted)
+    assert "其中 1000 秒没有操作" in use(box, "click", x=580, y=30)[0]
+    assert "没有操作" not in use(box, "press_keys", keys=["e"])[0]
 
 
 def test_unknown_keys_are_not_pressed(box):

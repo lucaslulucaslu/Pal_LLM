@@ -242,6 +242,16 @@ def test_an_order_that_fails_says_so_and_the_rest_can_follow(win):
     assert f.log == [("attack", 0), ("thunder", 0)], r.text
 
 
+def test_opening_a_list_to_look_at_it_is_no_failure(win):
+    g, f = fight(win)
+    r = g.battle_orders([{"act": "attack"}, {"act": "magic"}])
+    assert r.ok and "已下的指令：攻击" in r.text and "仙术的列表开着" in r.text and f.mode == "spells", r.text
+    assert not any(word in r.text for word in Kit.failed), r.text
+    f.mode, f.turn, f.orders = "wheel", 0, []
+    r = g.battle_orders([{"act": "magic"}, {"act": "attack"}])  # nobody gave the second one
+    assert not r.ok and "仙术的列表开着" in r.text and "后面的 1 条没下成" in r.text and f.log == [("attack", 0)], r.text
+
+
 def test_lost_keys_do_not_spoil_an_order(win):
     g, f = fight(win)
     f.icon, f.eaten = "other", 1
@@ -353,6 +363,20 @@ def test_the_report_says_how_long_it_waited(win):
     for asked, waited in ((30, 30), (500, 60)):
         t = win.t
         assert g.wait(asked).text == f"等了 {waited} 秒。" and waited <= win.t - t < waited + 1
+
+
+def test_paintings_dissolving_into_each_other_are_no_message(win, sample):
+    """In the closing film the colours of two paintings mixed to that of paper for a moment, and the wait ended there."""
+    film = sample("paintings_dissolving")
+    assert read_text_state(film).kind == "none"
+    win.colours = lambda f: film
+    t = win.t
+    assert Game(win, World()).wait(15).text == "等了 15 秒。" and win.t - t >= 15
+    film = film.copy()
+    film[40:70, 60:260] = vision.BOX  # a real box in front of the same picture
+    assert read_text_state(film).kind == "message"
+    film[100:130, 60:260] = vision.BOX
+    assert read_text_state(film).kind == "choice"
 
 
 def test_waiting_while_the_picture_is_red_lets_the_game_go_on(win):
@@ -600,6 +624,181 @@ def test_a_place_that_only_looks_alike_is_not_taken_for_a_known_one(win):
     w.lost()
     w.last = last
     assert w.recognise(twin) and w.area is home  # where we just were: something has merely changed
+
+
+def water(h, w):
+    """The pond: the same small tile over and over, in the colours of WATER."""
+    y, x = np.mgrid[:h, :w]
+    return np.where(((x + y) % 2 == 0)[..., None], (32, 35, 37), (20, 21, 21)).astype(np.uint8)
+
+
+def test_plain_water_does_not_show_where_we_are(win):
+    """The corner of an island was taken for four ponds at once, with a perfect fit on a third of the picture."""
+    w, f = World(), win.capture()
+    pond = Area(1, "", {(0, 0)})
+    pond.paint(water(200, 320), (0, 0))
+    w.areas[1], shore = pond, f.copy()
+    shore[:, :120] = water(200, 120)
+    assert pond.match(shore, (8, 8)) == 1.0
+    assert not w.recognise(shore) and w.area is None
+    w.areas[2] = island = Area(2, "", {(0, 0)})
+    island.paint(shore, (0, 0))
+    assert w.recognise(shore) and w.area is island and w.pos == (0, 0)
+
+
+def story(win, way, start=1.0):
+    """From `start` on the hero walks these steps by himself, one every 0.1 s."""
+    begin, home = win.t + start, win.pos
+
+    def walk(f):
+        p = home
+        for k in way[: max(0, int((win.t - begin) / 0.1))]:
+            p = add(p, DIRS[k])
+        win.pos = p
+        return f
+
+    win.colours = walk
+
+
+@pytest.mark.parametrize("talk", [False, True])
+def test_we_keep_up_when_the_story_walks_the_hero_about(win, talk):
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    story(win, ["up"] * 15 + ["right"] * 15, 1.6 if talk else 1.0)
+    if talk:  # he sets off right after the last page
+        win.pages, win.page_t = [1], win.t
+        g.read_dialogue()
+    g.wait(5)
+    w = g.world
+    assert win.pos == (16, 15) and w.area and w.area.id == 1 and w.pos == win.pos
+    assert len(w.area.visited) <= 3  # what he crosses in a story may be no ground to walk on
+    assert w.area.match(win.capture(), w.pos) > 0.95
+
+
+def test_a_portrait_does_not_get_onto_the_map(win):
+    """It is there before a page has enough letters to be taken for text."""
+    g = Game(win, World())
+    g.walk_steps("up", 1)
+    story(win, ["up"] * 3)
+    walk, begin = win.colours, win.t + 1.0
+
+    def talk(f):
+        f = walk(f).copy()
+        if begin + 0.1 < win.t < begin + 0.6:
+            f[0:55, 10:100] = (250, 10, 10)
+            win._text(f, 20, 120, 1, BODY)
+        return f
+
+    win.colours = talk
+    g.wait(3)
+    assert g.world.pos == win.pos == (4, 0) and not (g.world.area.canvas == (250, 10, 10)).all(2).any()
+
+
+def test_the_corner_of_the_island_is_not_the_pond(win, sample):
+    """Recorded: the story takes the hero from the pool to the corner of the island, where most of the picture is water."""
+    pond, walk = sample("pond_water"), [sample(f"story_walk_{k}") for k in range(5)]
+    w = World()
+    w.areas[1] = Area(1, "pond", {(0, 0)})
+    w.areas[1].paint(pond, (0, 0))
+    now = win.t
+    win.colours = lambda f: walk[max(0, min(4, int(win.t - now - 1)))]
+    w.areas[2], w.last = Area(2, "island", {(0, 0)}), (2, (0, 0))
+    w.areas[2].paint(walk[0], (0, 0))
+    g = Game(win, w)
+    assert w.area and w.area.id == 2 and w.areas[1].match(walk[4], (7, 7)) == 1.0
+    g.wait(8)
+    assert w.area and w.area.name == "island" and w.pos == (0, -26) and w.areas[1].visited == {(0, 0)}
+    w.lost()
+    w.last = None
+    del w.areas[2]
+    assert not w.recognise(walk[4])
+
+
+def test_the_water_a_leaf_carried_us_across_is_forgotten(tmp_path):
+    a, b = Area(1, "", {(0, r) for r in range(12)}), Area(2, "", {(0, 0)})
+    a._fit((0, 12))
+    a.canvas[:], a.seen[:] = water(*a.seen.shape), True
+    for p in [(u, r) for u in range(-3, 4) for r in (*range(-3, 3), *range(10, 14))]:  # two shores
+        x, y = a._corner(p)
+        a.canvas[y + 112 - 8 : y + 112 + 9, x + 160 - 16 : x + 160 + 17] = (120, 90, 60)
+    b.seen[500:700, 700:1000], b.canvas[:] = True, (120, 90, 60)
+    leaf = {(0, 2): ("right", 1, (0, 11)), (0, 3): ("right", 2, (0, 0))}  # beside the shore, where it lay
+    a.exits = {**leaf, (0, 6): ("right", 2, (0, 0)), (0, 7): ("left", 1, (0, 1))}  # noted on the way
+    a.guesses, b.exits = {(0, 7)}, {(0, 0): ("up", 1, (0, 6)), (1, 0): ("up", 1, (0, 1))}
+    a.save(tmp_path)
+    b.save(tmp_path)
+    w = World(tmp_path)
+    a, b = w.areas[1], w.areas[2]
+    assert a.exits == leaf and not a.guesses
+    assert {0, 1, 2, 3, 10, 11} <= {r for _, r in a.visited} and not {5, 6, 7} & {r for _, r in a.visited}
+    assert b.exits[(1, 0)] == ("up", 1, (0, 1)) and b.exits[(0, 0)][2] in a.visited  # it comes out at a shore
+    w.area, w.pos = b, (0, 0)
+    assert w.route(1, (0, 1)) and w.route(1, (0, 11))
+
+
+def pond_and_island(shared=None):
+    """One map with two places on it. In the views from both of them there is nothing but water, or `shared`."""
+    a = Area(1, "pond", {(0, r) for r in range(4)} | {(20, r) for r in range(4)}, {(1, 0), (21, 1)})
+    for p in a.visited:
+        a._fit(p)
+    a.seen = a.views(a.visited)
+    a.canvas = water(*a.seen.shape) * a.seen[..., None]
+    for p in ((0, 0), (20, 0)):
+        x, y = a._corner(p)
+        a.canvas[y + 80 : y + 140, x + 120 : x + 200] = (120, 90, 60)
+    if shared is not None:
+        both = a.views({(0, r) for r in range(4)}) & a.views({(20, r) for r in range(4)})
+        a.canvas[both] = shared
+    a.marks = {"leaf": (0, 2), "bridge": (20, 1)}
+    a.exits = {(0, 3): ("up", 1, (20, 0)), (20, 0): ("down", 1, (0, 3)), (20, 3): ("up", 2, (0, 0))}
+    return a
+
+
+def test_another_place_drawn_onto_a_map_gets_its_own(win, tmp_path):
+    w, a, b = World(tmp_path), pond_and_island(), Area(2, "palace", {(0, 0)})
+    w.areas, b.exits = {1: a, 2: b}, {(0, 0): ("down", 1, (20, 3))}
+    game = Game(win, w)
+    game.saves = {"2": {"place": [1, [20, 2]]}, "3": {"place": [1, [0, 1]]}}
+    w.area, w.pos = a, (20, 2)
+    game.compare_maps()
+    new = w.areas[3]
+    assert w.area is new and w.pos == (20, 2) and w.last == (3, (20, 2)) and "#3" in w.describe()
+    for area, u, marks, exits in (
+        (a, 0, {"leaf": (0, 2)}, {(0, 3): ("up", 3, (20, 0))}),
+        (new, 20, {"bridge": (20, 1)}, {(20, 0): ("down", 1, (0, 3)), (20, 3): ("up", 2, (0, 0))}),
+    ):
+        assert area.visited == {(u, r) for r in range(4)} and area.marks == marks and area.exits == exits
+        assert (area.seen == area.views(area.visited)).all() and not area.canvas[~area.seen].any()
+    assert (a.blocked, new.blocked) == ({(1, 0)}, {(21, 1)}) and b.exits[(0, 0)] == ("down", 3, (20, 3))
+    assert [game.saves[s]["place"] for s in "23"] == [[3, [20, 2]], [1, [0, 1]]]
+    again = World(tmp_path)
+    assert sorted(again.areas) == [1, 2, 3] and again.last == (3, (20, 2)) and not again.areas[1].apart()
+
+
+@pytest.mark.parametrize("shared", [(120, 120, 110), (8, 8, 8)])
+def test_a_place_that_hangs_together_stays_one_map(shared):
+    """By something seen from both sides. And where it is merely dark there is no telling."""
+    assert pond_and_island().apart() == {(20, r) for r in range(4)}
+    assert not pond_and_island(shared).apart()
+
+
+def test_plain_water_does_not_join_two_maps(win):
+    """The same water beside two places made one map of them, or would have done so again."""
+    w = World()
+    pond, island = w.areas[1], w.areas[2] = Area(1, "", {(0, r) for r in range(12)}), Area(2, "", {(0, r) for r in range(12)})
+    for a in (pond, island):
+        for p in a.visited:
+            a._fit(p)
+        a.seen = a.views(a.visited)
+        a.canvas = water(*a.seen.shape) * a.seen[..., None]
+    x, y = island._corner((0, 0))
+    island.canvas[y : y + 40, x : x + 60] = (120, 90, 60)
+    for r in (0, 6, 11, 0, 6, 11):
+        w.area, w.pos = island, (0, r)
+        x, y = island._corner(w.pos)
+        w.rejoin(island.canvas[y : y + 200, x : x + 320].copy())
+        w._compared.clear()
+    assert sorted(w.areas) == [1, 2]
 
 
 def test_night_works_like_day(win):
@@ -1166,6 +1365,25 @@ def test_travel_to_a_mark_beside_the_way_keeps_to_known_ground(win):
     assert "前往chest" in rep.text and "走到 (0, -1)" in rep.text, rep.text
 
 
+def test_a_gap_in_the_walked_ground_is_crossed_where_it_is_smallest(win):
+    """The story had walked the hero across it. Travel went straight for the goal over ground never tried, into a corner."""
+    win.free[1] -= {(u, 0) for u in range(-7, 9)}  # a long wall, open at one end
+    game = Game(win, World())
+    win.pos = (4, 2)
+    for key, n in (("down", 12), ("left", 4), ("up", 12)):
+        game.walk_steps(key, n)
+    area = game.world.area
+    area.marks["bridge"] = game.world.pos
+    for key, n in (("down", 12), ("right", 4), ("up", 12)):
+        game.walk_steps(key, n)
+    assert win.pos == (4, 2) and game.world.pos == (0, 0) and area.marks["bridge"] == (0, -4)
+    gap, before = {(-12, -1)}, set(area.blocked)  # across the wall it would be 3 unknown tiles
+    assert gap <= area.visited
+    area.visited -= gap
+    rep = game.travel("bridge")
+    assert win.pos == (4, -2) and area.blocked == before and gap <= area.visited, rep.text
+
+
 def test_a_point_on_the_big_map_stays_the_same_point_while_we_walk(win):
     """The small map beside every game picture had taken its place: the walk set off for a tile 146 steps away."""
     game = Game(win, World())
@@ -1562,6 +1780,68 @@ def test_stairs_the_game_climbs_by_itself_are_left_the_way_we_entered_them(win, 
     assert win.room == 2 and w.area.id == 2
     # Where the climb begins, or one tile on: that is what its first moment looks like.
     assert w.areas[1].exits in ({(3, 0): ("up", 2, (0, 0))}, {(4, 0): ("up", 2, (0, 0))})
+
+
+def pond(win):
+    """Two shores in one room, far apart. A leaf at (0, 3) drifts right and then up to the other one, one at (15, 17) back."""
+    win.free[1] = {(u, r) for u in range(-3, 4) for r in range(-3, 3)} | {(0, 3)}
+    win.free[1] |= {(u, r) for u in range(16, 20) for r in range(16, 20)} | {(15, 17)}
+    win.leaves = {(1, (0, 3)): "r" * 14 + "u" * 16, (1, (15, 17)): "d" * 15 + "l" * 15}
+
+
+@pytest.mark.parametrize("steps", [3, 6])
+def test_a_leaf_that_carries_us_is_an_exit_where_we_stepped_on_it(win, steps):
+    """The tiles passed on the way were taken for the way out, the direction back was the opposite of the first step, and the
+    report came while we were still on the water."""
+    pond(win)
+    game = Game(win, World())
+    rep = game.walk_steps("right", steps)
+    w = game.world
+    assert win.ride is None and win.pos == (16, 17) and "被游戏带着移动了约 6 秒：到了新地方" in rep.text, rep.text
+    assert w.areas[1].visited == {(0, r) for r in range(4)}
+    game.walk_steps("up", 2)
+    assert w.area.id == 2 and w.areas[1].exits == {(0, 3): ("right", 2, (0, 0))}
+    assert w.area.exits == {(0, 0): ("down", 1, (0, 3))} and w.area.guesses == {(0, 0)}
+    rep = game.travel("#1")
+    assert win.pos == (0, 2) and w.area.id == 1 and w.pos == (0, 2) and "已经在#1" in rep.text, rep.text
+    assert w.areas[2].exits == {(-1, 0): ("down", 1, (0, 2))}  # where the leaf lies, instead of the guess
+    rep = game.travel("#2")
+    assert win.pos == (16, 17) and w.area.id == 2 and w.pos == (0, 0) and "已经在#2" in rep.text, rep.text
+
+
+def test_a_known_leaf_is_left_alone_on_the_way_past_it(win):
+    pond(win)
+    win.free[1] |= {(u, r) for u in range(-3, 4) for r in range(3, 6)}  # ground all around it
+    game = Game(win, World())
+    game.walk_steps("right", 3)
+    game.walk_steps("up", 1)
+    game.travel("#1")
+    assert win.pos == (0, 2) and game.world.pos == (0, 2)
+    rep = game.walk_to(*click((0, 3)))
+    assert win.pos == (0, 5) and game.world.area.id == 1, rep.text
+
+
+def test_a_step_too_far_onto_a_leaf(win):
+    """It sets off while we look whether the last step is finished."""
+    pond(win)
+    game = Game(win, World())
+
+    def key_up(k):  # let go too late: one step more
+        win.sleep(0.1)
+        win.key = None
+
+    win.key_up = key_up
+    rep = game.walk_to(*click((0, 2)))
+    assert win.pos == (16, 17) and "移动了约" in rep.text, rep.text
+    game.walk_steps("up", 1)
+    assert game.world.areas[1].exits == {(0, 3): ("right", 2, (0, 0))}
+
+
+def test_half_steps_are_told_from_whole_ones(sample):
+    """Recorded: a leaf on open water and beside pillars, its rest at the shore, a walk along a bridge, and a hollow tree."""
+    for name, moved in {"leaf_open": (1, 0), "leaf_pillars": (0, 1), "leaf_rest": (0, 0), "bridge": (0, -2), "tree": (0, -1)}.items():
+        a, b = sample(f"slide_{name}_a"), sample(f"slide_{name}_b")
+        assert vision.slide(a, b) == moved, name
 
 
 def test_a_place_that_has_changed_is_no_staircase(win):

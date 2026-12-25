@@ -28,13 +28,25 @@ SURELY_KNOWN = 0.92  # …and anywhere else: two cave entrances that only look a
 # To recognise the very tile we stood on, or one beside it. With a big monster in the picture and on the map it fits by 0.74
 # to 0.86; of 7283 pictures from behind an exit, held against the tile before that exit, 7 reached 0.72.
 NOT_MOVED = 0.72
-SWAYING = 0.65  # rows that slide show the right place by 0.74 and more, that monster included, a wrong one by 0.55 at most
+# A picture that is mostly pond fitted the water at the edge of four other maps by 1.0, and as well a step or two beside. Of
+# 722 places found again far from where we were every one fitted better by 0.12 and more than the tiles around it (all but
+# one by 0.157), and 75 pieces of plain water by 0.071 at most.
+STANDS_OUT = 0.1
+SWAYING = 0.65 # rows that slide show the right place by 0.74 and more, that monster included, a wrong one by 0.55 at most
 
 _mask = np.ones((H, W), bool)
 _mask[50:125, 136:186] = False  # the hero's sprite does not scroll
 _PROBES = np.argwhere(_mask)[np.random.default_rng(7).choice(int(_mask.sum()), 120, replace=False)]  # (y, x)
 _yy, _xx = np.mgrid[-4:5, -8:9]
 _DIAMOND = 2 * abs(_yy) + abs(_xx) <= 8  # the middle of a floor tile
+_BESIDE = [(u, r) for u in range(-2, 3) for r in range(-2, 3) if 0 < abs(u) + abs(r) <= 2]
+# What _ground says about open water of the pond with the drifting leaves, always exactly this. Of all tiles walked on in two
+# games only those of that pond come within 1 of it; the next ones, on the same maps, are 4 and more away.
+WATER = (26, 28, 29, 6, 7, 8)
+BRIGHT = 64  # no pixel of that water is brighter
+# Bright pixels that two views have in common at least, if they show the same place. On 271 maps in two games every tile hung together
+# with the rest by 31 and more (a dark tunnel; 1595 on a map with water), an island drawn onto the map of the pond by 0.
+SHARED = 10
 RIPPLE = 5  # how far, in pixels, a rippling picture (water, heat) moves a row to either side
 CELL = 8  # side of the small squares in which a map is corrected
 # Share of pixels that differ in a square where something else is drawn now. Of 33,000 squares under water 97% had less than
@@ -43,6 +55,10 @@ STRANGE = 0.4
 LOOKS = 3  # from so many tiles. With 2 a place full of lava once fitted its map by only 0.65 afterwards, with 3 by 0.93
 WALL = 100.0  # what a step costs that was refused before: a railing between two floors, or only somebody in the way
 RETRY = 40.0  # what an old obstacle costs once there is no way without one: as much as 40 known steps, and path's limit allows two or three
+# What a step on walked ground costs, on the way to walked ground that no walked way leads to (the story had walked the hero across
+# the gap). With 1 the way led straight across an island into a corner, with 0.5 to 0.2 over 20 unknown tiles, with 0.17 and less
+# over the 5 of the gap. On 333 such ways on older maps 0.125 took 41% fewer unknown tiles than 1, and met as many obstacles.
+KEEP = 0.1
 LIKELY = 20  # maps worth a close look. In 135 recorded pictures the right one came first or second, sixth at worst in the colours of night
 PATTERN_BITS = 18  # room for as many different small patterns
 ALIKE = 12.0  # colour distance below which two floors count as the same kind
@@ -309,14 +325,19 @@ class Area:
         ok = inside & self.seen[y, x] & (np.maximum(a, b).max(2) > DARK)
         return ok.sum(1), ((np.abs(a - b).max(2) <= 14) & ok).sum(1)
 
-    def locate(self, frame: np.ndarray, candidates) -> tuple[float, Pos | None]:
+    def stands_out(self, frame: np.ndarray, p: Pos, q: float) -> bool:
+        """Does the frame fit tile p, by q, clearly better than the tiles around it? If not, it does not show where we are."""
+        return all(q - self.match(frame, add(p, d)) >= STANDS_OUT for d in _BESIDE)
+
+    def locate(self, frame: np.ndarray, candidates, only_here: bool = False) -> tuple[float, Pos | None]:
+        """The tile that fits best. `only_here`: only tiles that stand out."""
         best: tuple[float, Pos | None] = (0.0, None)
         candidates = list(candidates)
         if len(candidates) > 24:
             candidates = self._shortlist(frame, candidates)
         for p in candidates:
             q = self.match(frame, p)
-            if q > best[0]:
+            if q > best[0] and (not only_here or self.stands_out(frame, p, q)):
                 best = (q, p)
         return best
 
@@ -339,6 +360,38 @@ class Area:
             return None
         px = self.canvas[y - 4 : y + 5, x - 8 : x + 9][m].astype(np.float32)
         return np.concatenate([px.mean(0), px.std(0)])
+
+    def _at_sea(self, p: Pos) -> bool:
+        """Open water of the pond on all sides: only a leaf that carries us gets there, and none is ever boarded there."""
+        near = (self._ground(q) for q in (p, *(add(p, d) for d in DIRS.values())))
+        return all(g is not None and np.abs(g - WATER).max() <= 2 for g in near)
+
+    def views(self, tiles) -> np.ndarray:
+        """The part of the canvas that is on screen from these tiles."""
+        out = np.zeros_like(self.seen)
+        for p in tiles:
+            x, y = self._corner(p)
+            out[y : y + H, x : x + W] = True
+        return out
+
+    def apart(self) -> set[Pos]:
+        """Walked tiles that do not belong on this map: what is on screen there has nothing but open water in common with the
+        views from the other tiles. A picture that was mostly water once fitted here, and another place was drawn on."""
+        tiles = sorted(self.visited, key=lambda p: dist(p, (0, 0)))  # where the map was begun comes first, and stays
+        for p in tiles:
+            self._fit(p)
+        at = np.array([self._corner(p) for p in tiles]).reshape(-1, 2)
+        n = np.pad((self.seen & (self.canvas.max(2) > BRIGHT)).cumsum(0).cumsum(1), ((1, 0), (1, 0)))  # bright pixels above and left of each
+        left, queue = np.arange(len(tiles)) > 0, [0]
+        for i in queue if tiles else ():
+            x0, y0 = np.maximum(at, at[i]).T
+            x1, y1 = np.maximum(np.minimum(at, at[i]).T + [[W], [H]], (x0, y0))
+            new = left & (n[y1, x1] - n[y0, x1] - n[y1, x0] + n[y0, x0] > SHARED)
+            left &= ~new
+            queue += np.nonzero(new)[0].tolist()
+        out = {tiles[i] for i in np.nonzero(left)[0]}
+        both = self.views(out) & self.views(self.visited - out) & self.seen
+        return out if both.any() and np.abs(self.canvas[both].mean(0) - WATER[:3]).max() <= 2 else set()
 
     def _step_costs(self):
         """Cost of stepping on a tile never walked: 1.5 if floor that looks like it was always
@@ -405,10 +458,10 @@ class Area:
         picture changed: of 289 such tiles 274 were never once walked across. Where we arrived is only a guess."""
         return set(self.exits) - self.guesses
 
-    def path(self, start: Pos, goal: Pos, walked_only: bool = False, again: bool = False, retry: float = RETRY) -> list[str] | None:
+    def path(self, start: Pos, goal: Pos, walked_only: bool = False, again: bool = False, retry: float = RETRY, known: float = 1.0) -> list[str] | None:
         """Cheapest route; tiles never stepped on cost more, tiles known to be blocked are avoided. `again`: only those
         bumped into in this walk are; the older ones may have been somebody who has left since, or an open menu.
-        `retry`: what such an old one costs on top."""
+        `retry`: what such an old one costs on top. `known`: what a step on walked ground costs, see KEEP."""
         shut = self.bumped if again else self.blocked
         if walked_only:  # else they only cost much, below: a few can be walked across after all
             shut = shut | self._ways_out() - {start, goal}
@@ -442,7 +495,7 @@ class Area:
                 q = add(p, d)
                 if q in shut or q in self.busy or (walked_only and q not in self.visited):
                     continue
-                step = 1.0 if q in self.visited else (9.0 if self._dark(q) else unwalked(q))
+                step = known if q in self.visited else (9.0 if self._dark(q) else unwalked(q))
                 if q in self.blocked:
                     step += retry
                 if (p, q) in self.walls:
@@ -451,7 +504,7 @@ class Area:
                 if ng < cost.get((q, k), 1e9) and ng <= limit * 2:
                     cost[(q, k)] = ng
                     prev[(q, k)] = (p, last)
-                    h = abs(goal[0] - q[0]) + abs(goal[1] - q[1])
+                    h = known * dist(goal, q)
                     heapq.heappush(heap, (ng + h, ng, q, k))
         return None
 
@@ -537,16 +590,37 @@ class World:
         self.astray: set[tuple[int, Pos]] = set()  # exits whose door led somewhere else when we last went through it
         self._compared: dict[int, set[Pos]] = {}  # where we looked for the same place in other areas
         self._twins: dict[tuple[int, int, Pos], int] = {}  # (area, other area, offset) → times seen
+        self._checked: set[int] = set()  # areas where separate has looked
         self.joined: dict[int, tuple[int, Pos]] = {}  # area that is gone → where its tiles are now, until Game has read it
         if folder and folder.exists():
             for p in sorted(folder.glob("*.json")):
                 if p.stem.isdigit():
                     a = Area.load(p)
                     self.areas[a.id] = a
+            self._forget_rides()
             here = folder / "here.json"
             if here.exists():
                 i, p = json.loads(here.read_text())
                 self.last = (i, tuple(p)) if i in self.areas else None
+
+    def _forget_rides(self) -> None:
+        """Older maps hold the open water that a leaf once carried us across: as ground walked on, as exits, and as the place
+        where an exit comes out. Travel went to such an exit and bumped into the edge of the pond for a minute. An exit that
+        came out there now comes out where the tiles passed on that ride reach the shore, if they do."""
+        sea = {i: {p for p in a.visited | set(a.exits) if a._at_sea(p)} for i, a in self.areas.items()}
+        for a in self.areas.values():
+            for p, (k, i, q) in list(a.exits.items()):
+                queue = [q] if q in sea.get(i, ()) else []
+                for x in queue:
+                    if x not in sea[i]:
+                        a.exits[p] = (k, i, x)
+                        break
+                    queue += [y for d in DIRS.values() if (y := add(x, d)) in self.areas[i].visited and y not in queue]
+        for i, tiles in sea.items():
+            a = self.areas[i]
+            a.visited -= tiles
+            a.guesses -= tiles
+            a.exits = {p: e for p, e in a.exits.items() if p not in tiles}
 
     def save(self, *others: Area) -> None:
         """Save the area we are in, and any others that changed."""
@@ -595,7 +669,11 @@ class World:
             if near:
                 return False
             anywhere = self._likely(frame, [a for a in self.areas.values() if a.visited])
-            q, p, i = max(((*a.locate(frame, _around(a.visited, 9)), a.id) for a in anywhere), key=lambda x: x[0], default=(0.0, None, 0))
+            found = [(*a.locate(frame, _around(a.visited, 9)), a) for a in anywhere]
+            for k, (q, p, a) in enumerate(found):
+                if q >= SURELY_KNOWN and not a.stands_out(frame, p, q):  # plain water fits everywhere
+                    found[k] = (*a.locate(frame, _around(a.visited, 9), only_here=True), a)
+            q, p, i = max(((q, p, a.id) for q, p, a in found), key=lambda x: x[0], default=(0.0, None, 0))
             if q < SURELY_KNOWN:
                 return False
         assert p is not None
@@ -633,7 +711,7 @@ class World:
             q, p = b.locate(frame, _around(b.visited, 9))
             # A monster drawn on one of the maps left only 0.86. Many places that merely look alike fit that well, but _alike
             # turned down every one of them.
-            if p is None or q < KNOWN_AREA:
+            if p is None or q < KNOWN_AREA or not b.stands_out(frame, p, q):  # plain water fits everywhere
                 continue
             old, new, off = (b, a, add(p, self.pos, -1)) if b.id < a.id else (a, b, add(self.pos, p, -1))
             key = (new.id, old.id, off)
@@ -718,6 +796,55 @@ class World:
             for ext in ("json", "png"):
                 (self.folder / f"{new.id:03d}.{ext}").unlink(missing_ok=True)
 
+    def separate(self) -> tuple[int, set[Pos], int] | None:
+        """If the map we are on shows two places, give the second one a map of its own. All tiles keep their numbers. Returns
+        (area, tiles that have left it, area where they are now)."""
+        a = self.area
+        if not a or a.id in self._checked:
+            return None
+        self._checked.add(a.id)
+        if not (tiles := a.apart()):
+            return None
+        rest = np.array(sorted(a.visited - tiles))
+        there = np.array(sorted(tiles))
+
+        def moves(p: Pos) -> bool:
+            return bool(abs(there - p).sum(1).min() < abs(rest - p).sum(1).min())
+
+        def part(ps: set) -> set:
+            return {p for p in ps if moves(p)}
+
+        b = Area(max(self.areas) + 1, "", tiles, part(a.blocked), several=a.several, guesses=part(a.guesses))
+        self.areas[b.id] = b
+        b.marks = {n: p for n, p in a.marks.items() if moves(p)}
+        b.exits = {p: e for p, e in a.exits.items() if moves(p)}
+        b.walls = {(p, q) for p, q in a.walls if moves(p)}
+        b.origin, b.seen = a.origin, a.seen & a.views(tiles)
+        b.canvas = a.canvas * b.seen[..., None]
+        a.visited = a.visited - tiles
+        a.blocked, a.guesses, a.walls = a.blocked - b.blocked, a.guesses - b.guesses, a.walls - b.walls
+        a.marks = {n: p for n, p in a.marks.items() if n not in b.marks}
+        a.exits = {p: e for p, e in a.exits.items() if p not in b.exits}
+        a.seen = a.seen & ~(b.seen & ~a.views(a.visited))
+        a.canvas = a.canvas * a.seen[..., None]
+        a._patterns = None
+        a._doubts.clear()
+        changed = [a, b]
+        for c in self.areas.values():
+            for p, (k, i, q) in list(c.exits.items()):
+                if i == a.id and moves(q):
+                    c.exits[p] = (k, b.id, q)
+                    changed.append(c)
+        if moves(self.pos):
+            self.area, self.last = b, (b.id, self.pos)
+        self._twins.clear()
+        self.shut.clear()
+        self.astray.clear()
+        self.map_tile_at = None  # the big map the player last looked at showed both
+        self.news = f"程序发现{a.label}的图上其实是两处地方，已拆成两个区域：{a.label}和新的{b.label}（还没有名字）。格子坐标没有变，标记和出口跟着各自的地方走。"
+        self.save(*changed)
+        return a.id, tiles, b.id
+
     # --- longer routes ------------------------------------------------------
     def connect(self, i: int, p: Pos, k: str, to: int, q: Pos) -> None:
         """Walking off area i at tile p in direction k leads to tile q of area `to`."""
@@ -727,6 +854,10 @@ class World:
                 a.several = True
         a.exits[p] = (k, to, q)
         a.guesses.discard(p)
+        # The guess was made where we had arrived. If the way back began one step further, that is the same way.
+        if (before := add(p, DIRS[k], -1)) in a.guesses and a.exits[before][:2] == (k, to):
+            a.guesses.discard(before)
+            del a.exits[before]
 
     def went(self, i: int, p: Pos) -> None:
         """We have just walked out of area i at tile p. The same door may be known from a tile before or after p as well,

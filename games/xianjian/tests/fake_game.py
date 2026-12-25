@@ -7,6 +7,7 @@ from games.xianjian.battle import CREAM
 from games.xianjian.game import Game
 from games.xianjian.vision import BODY, BOX, CENTRE, FEET, FRAME, NAME, H, W
 from games.xianjian.world import DIRS, add, to_px
+from pal_llm.controls import Hands
 
 MENUS = (Game.MAIN, Game.SYSTEM, Game.SLOTS)
 
@@ -20,6 +21,7 @@ def room(seed: int, size=(900, 1400), grain: int = 10) -> np.ndarray:
 class FakeWindow:
     STEP = 0.1  # s per tile
     gone = False
+    hands = Hands(0)
 
     def __init__(self):
         self.t = 0.0
@@ -31,6 +33,8 @@ class FakeWindow:
         self.sink = None  # when we fall through the hole we stand in
         self.stairs: dict = {}  # like doors, but first the game itself walks us up for a while, not from tile to tile
         self.climb = None  # when it began to do so
+        self.leaves: dict = {}  # (room, tile) -> the steps, one letter of u r d l each, that a leaf there carries us, 0.1 s for half a step
+        self.ride = None  # when it set off with us
         self.rails: set = set()  # (room, tile, next tile): no step from one to the other
         self.cries: set = set()  # (room, tile) where a short "…!!" comes up once and holds us until space is pressed
         self.cry = False
@@ -75,14 +79,23 @@ class FakeWindow:
         if self.climb and self.t >= self.climb + 1.3:
             (self.room, self.pos), self.climb = self.stairs[(self.room, self.pos)], None
             self.fade_until = self.t + 1.2
+        if self.ride is not None and self.t >= self.ride + 0.2 * len(self.leaves[(self.room, self.pos)]):
+            self.pos, self.ride = self._drifted(1000), None
         after, way = self.shoves.get((self.room, self.pos), (0, None))
         if way and self.t >= self.fade_until + after:
             self.room, self.pos = self.doors[(self.room, add(self.pos, DIRS[way]))]
             self.fade_until = self.t + 1.2
 
+    def _drifted(self, halves):
+        """Where the leaf has brought us after so many half steps."""
+        p = self.pos
+        for i, c in enumerate(self.leaves[(self.room, self.pos)]):
+            p = add(p, DIRS[{"u": "up", "r": "right", "d": "down", "l": "left"}[c]], max(0, min(2, halves - 2 * i)) / 2)
+        return int(p[0]) if p[0] % 1 == 0 else p[0], int(p[1]) if p[1] % 1 == 0 else p[1]
+
     def _step(self):
         self.facing = self.key
-        if self.pages or self.cry or self.menu or self.sink or self.climb or self.fight or self.t < max(self.fade_until, self.deaf_until):
+        if self.ride is not None or self.pages or self.cry or self.menu or self.sink or self.climb or self.fight or self.t < max(self.fade_until, self.deaf_until):
             return
         q = add(self.pos, DIRS[self.key])
         if (self.room, q) in self.doors:
@@ -97,6 +110,8 @@ class FakeWindow:
                 self.sink = self.t + 0.3
             if (self.room, q) in self.stairs:
                 self.climb = self.t
+            if (self.room, q) in self.leaves:
+                self.ride = self.t
 
     # holding it still
     @property
@@ -197,7 +212,7 @@ class FakeWindow:
             f[60:85, 80:180] = f[105:130, 60:190] = BOX
             number(f, 3050, 188, 74, CREAM)  # experience
             return f
-        dx, dy = to_px(self.pos)
+        dx, dy = map(int, to_px(self.pos if self.ride is None else self._drifted(int((self.t - self.ride) / 0.1))))
         up = 2 * int((self.t - self.climb) * 32) if self.climb else 0  # 64 px a second to the right and as many up
         x, y = 500 + dx + up, 350 + dy - up
         f = self.rooms[self.room][y : y + H, x : x + W].copy()

@@ -196,13 +196,14 @@ def is_defeat(frame: np.ndarray) -> bool:
 ACTS = ("attack", "magic", "joint", "item", "throw", "defend", "best", "flee")
 CN_ACT = {"attack": "攻击", "magic": "仙术", "joint": "合击", "item": "用道具", "throw": "投掷", "defend": "防御", "best": "最强仙术", "flee": "逃跑"}
 _SHORTCUT = {"defend": "d", "best": "f", "flee": "q"}
+LISTS = ("magic", "item", "throw")  # these open a list to choose from
 
 
 @dataclass
 class Round:
     """What one round did."""
 
-    end: str = "timeout"  # "turn" | "text" (boxes: the spoils) | "speech" | "lost" | "still" | "timeout"
+    end: str = "timeout"  # "turn" | "text" (boxes: the spoils) | "speech" | "lost" | "still" | "timeout" | "list" (opened to look at, no round yet)
     hits: list[tuple[str, int, int, int]] = field(default_factory=list)  # (kind, value, x, y) in order
 
 
@@ -418,11 +419,11 @@ class Battle:
             if not self._icon(act):
                 return False, f"{name}这个指令现在选不了"
             self.win.tap("enter")
-        if act in ("magic", "item", "throw"):
+        if act in LISTS:
             if self._until(lambda f: self.state(f) == "list", 1.5) is None:
                 return False, f"{name}的列表没有打开"
             if not o.get("row"):
-                return False, f"{name}的列表开着，看清后再下指令，用 row、col 指明第几行第几列"
+                return True, f"{name}的列表开着，看清后再下指令，用 row、col 指明第几行第几列。"
             row, col = int(o["row"]), int(o.get("col") or 1)
             if not self._choose(row, col):
                 return False, f"{name}的列表里移不到第 {row} 行第 {col} 列"
@@ -577,9 +578,12 @@ class Battle:
                 break  # fewer fighters can act than there are orders
             before = before or party(f)
             ok, what = self._give(o, f)
+            head = f"已下的指令：{'；'.join(done)}。" if done else ""
             if not ok:
-                head = f"已下的指令：{'；'.join(done)}。" if done else ""
                 return f"{head}第 {k} 条没下成：{what}。", None
+            if o["act"] in LISTS and not o.get("row"):  # only to be looked at: that is done, but any orders after it are not
+                left = len(orders) - k
+                return f"{head}{what}" + (f"后面的 {left} 条没下成。" if left else ""), None if left else Round("list")
             done.append(what)
         self.win.sleep(0.25)
         f = self.see()

@@ -39,6 +39,31 @@ def only_ripples(a: np.ndarray, b: np.ndarray) -> bool:
     return bool(left < 0.06 and left < 0.5 * off[n].mean())
 
 
+# Half steps along UP and RIGHT that the scene may have moved between two pictures. Whole steps come first: they win a tie.
+_SLIDES = sorted([(s * n, 0) for n in (1, 2, 3) for s in (1, -1)] + [(0, s * n) for n in (1, 2, 3) for s in (1, -1)] + [(1, 1), (1, -1), (-1, 1), (-1, -1)], key=lambda h: (h[0] % 2 + h[1] % 2, h))
+
+
+def slide(a: np.ndarray, b: np.ndarray) -> tuple[int, int]:
+    """How far the whole scene has moved from a to b, taken at most 0.2 s apart, in half steps along UP and RIGHT. (0, 0): not
+    at all, or no telling. A walking hero is only ever seen a whole number of steps on. What the game moves by itself, a leaf
+    drifting on a pond or the way through a hollow tree, goes half a step every 0.1 s: there 0.97 and more of the pixels are
+    the same once moved back, and 0.3 to 0.4 as they are. On open water a whole step leaves 0.95 the same as they are."""
+    a, b = a.astype(np.int16), b.astype(np.int16)
+
+    def same(u: int, r: int) -> float:
+        dx, dy = 8 * (u + r), 4 * (r - u)
+        y, x = np.arange(max(0, -dy), H - max(0, dy), 3), np.arange(max(0, -dx), W - max(0, dx), 3)
+        hero = (y[:, None] > 45 - max(0, dy)) & (y[:, None] < 130 + max(0, -dy)) & (x > 130 - max(0, dx)) & (x < 192 + max(0, -dx))
+        alike = np.abs(a[np.ix_(y + dy, x + dx)] - b[np.ix_(y, x)]).max(2) <= 14
+        return float(alike[~hero].mean())
+
+    still = same(0, 0)
+    if still > 0.985:
+        return 0, 0
+    fit, _, best = max((round(same(*h), 2), -i, h) for i, h in enumerate(_SLIDES))
+    return best if fit >= 0.9 and 1 - fit < 0.3 * (1 - still) else (0, 0)
+
+
 # --- night -----------------------------------------------------------------
 NIGHT = np.array([0.464, 0.9, 1.0])  # at night every colour on screen, menus included, is multiplied by this
 
@@ -138,7 +163,13 @@ def find_arrow(frame: np.ndarray) -> tuple[int, int] | None:
 def _boxes(frame: np.ndarray) -> int:
     """Number of separate paper-coloured boxes (1 = message, 2+ = a choice or list)."""
     m = _is(frame, BOX, 6)
-    small = m[: H // 4 * 4, : W // 4 * 4].reshape(H // 4, 4, W // 4, 4).mean((1, 3)) > 0.5
+    if m.any():
+        # Paper is one flat colour: 0.95 and more of these pixels were alike in 1852 recorded pictures with boxes, by day and
+        # by night. Two paintings of the closing film dissolving into each other made a "box" of many shades, 0.28 alike.
+        code = frame.astype(np.int32) @ (1 << 16, 1 << 8, 1)
+        shades, counts = np.unique(code[m], return_counts=True)
+        m &= code == shades[counts.argmax()]
+    small =m[: H // 4 * 4, : W // 4 * 4].reshape(H // 4, 4, W // 4, 4).mean((1, 3)) > 0.5
     seen, count = np.zeros_like(small), 0
     for y0, x0 in zip(*np.nonzero(small)):
         if seen[y0, x0]:

@@ -4,6 +4,8 @@ a box with a text, which space turns to the next page. A button at the top right
 import numpy as np
 from PIL import Image
 
+from pal_llm.controls import Hands
+
 W, H = 640, 360
 STEP = {"w": (0, -1), "s": (0, 1), "a": (-1, 0), "d": (1, 0)}
 BUTTON = (560, 20, 620, 50)  # x, y, x2, y2
@@ -12,6 +14,7 @@ BUTTON = (560, 20, 620, 50)  # x, y, x2, y2
 class FakeWindow:
     gone = False
     title, pid = "Fake Game", None
+    hands = Hands(0)  # nobody needs the user's cursor
 
     def __init__(self, native=None):
         self.native = native  # the picture as frames of another game
