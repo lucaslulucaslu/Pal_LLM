@@ -5,12 +5,12 @@ Everything works on "native" frames: the game renders 320x200, the window scales
 
 from __future__ import annotations
 
-import base64
-import io
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
+
+from pal_llm.pictures import changed, font, rulers  # noqa: F401  (used through this module)
 
 W, H = 320, 200  # native resolution
 OUT_W, OUT_H = 960, 720  # size of the game picture shown to the model (4:3 like the window)
@@ -24,11 +24,6 @@ def to_native(img: Image.Image) -> np.ndarray:
     ys = ((np.arange(H) + 0.5) * h / H).astype(int)
     xs = ((np.arange(W) + 0.5) * w / W).astype(int)
     return a[ys][:, xs]
-
-
-def changed(a: np.ndarray, b: np.ndarray) -> float:
-    """Fraction of pixels that differ visibly."""
-    return float((np.abs(a.astype(np.int16) - b).max(2) > 24).mean())
 
 
 def only_ripples(a: np.ndarray, b: np.ndarray) -> bool:
@@ -272,30 +267,8 @@ def _read_text(frame: np.ndarray) -> TextState:
 
 
 # --- pictures for the model -------------------------------------------------
-def font(size: int) -> ImageFont.ImageFont:
-    for name in ("msyh.ttc", "simhei.ttf", "arial.ttf"):
-        try:
-            return ImageFont.truetype(name, size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
-
-
 def enlarge(frame: np.ndarray) -> Image.Image:
     return Image.fromarray(frame).resize((OUT_W, OUT_H), Image.Resampling.NEAREST)
-
-
-def rulers(img: Image.Image) -> Image.Image:
-    """Faint pixel rulers so positions can be read off accurately."""
-    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d, f = ImageDraw.Draw(layer), font(13)
-    for x in range(120, OUT_W, 120):
-        d.line([(x, 0), (x, OUT_H)], fill=(255, 255, 0, 45))
-        d.text((x + 3, 1), str(x), font=f, fill=(255, 235, 90, 230))
-    for y in range(120, OUT_H, 120):
-        d.line([(0, y), (OUT_W, y)], fill=(255, 255, 0, 45))
-        d.text((3, y + 1), str(y), font=f, fill=(255, 235, 90, 230))
-    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
 
 def page_sheet(pages: list[np.ndarray]) -> Image.Image:
@@ -308,9 +281,3 @@ def page_sheet(pages: list[np.ndarray]) -> Image.Image:
         d.text((6, y + 4), str(n), font=f, fill=(255, 255, 255))
         y += im.height + 6
     return sheet
-
-
-def b64png(img: Image.Image) -> str:
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return base64.standard_b64encode(buf.getvalue()).decode("ascii")

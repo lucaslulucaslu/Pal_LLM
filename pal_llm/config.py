@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,13 +20,14 @@ def _env(name: str, default: str = "") -> str:
 
 @dataclass
 class Settings:
+    game: str = _env("PAL_GAME", "xianjian")  # its folder in games/, see games.py
     # PAL_ and not CLAUDE_: Claude Code sets CLAUDE_EFFORT in the shells it starts.
     model: str = _env("PAL_MODEL", "claude-opus-5-6")
     effort: str = _env("PAL_EFFORT", "medium")
     engineer_effort: str = _env("PAL_ENGINEER_EFFORT", "high")
     # "subscription": the Claude login on this PC (plan limits). "api": ANTHROPIC_API_KEY from .env.
     auth: str = _env("PAL_AUTH", "subscription")
-    window_title: str = _env("PAL_WINDOW_TITLE", "Pal Win95")
+    window_title: str = _env("PAL_WINDOW_TITLE")  # "": as the game says
 
     max_actions: int = 0  # 0 = unlimited
     max_minutes: float = 0.0  # 0 = unlimited
@@ -36,8 +37,12 @@ class Settings:
     # A fresh conversation starts after this many actions; the journal carries over.
     session_actions: int = 60
 
-    state_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "state")
-    runs_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "runs")
+    state_dir: Path | None = None
+    runs_dir: Path | None = None
+
+    def __post_init__(self):
+        self.state_dir = self.state_dir or PROJECT_ROOT / "state" / self.game
+        self.runs_dir = self.runs_dir or PROJECT_ROOT / "runs" / self.game
 
 
 def prepare_auth(auth: str) -> None:

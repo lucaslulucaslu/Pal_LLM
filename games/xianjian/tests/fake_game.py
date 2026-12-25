@@ -3,10 +3,10 @@
 import numpy as np
 from fake_fight import FakeFight, number
 
-from pal_llm.battle import CREAM
-from pal_llm.game import Game
-from pal_llm.vision import BODY, BOX, CENTRE, FEET, FRAME, NAME, H, W
-from pal_llm.world import DIRS, add, to_px
+from games.xianjian.battle import CREAM
+from games.xianjian.game import Game
+from games.xianjian.vision import BODY, BOX, CENTRE, FEET, FRAME, NAME, H, W
+from games.xianjian.world import DIRS, add, to_px
 
 MENUS = (Game.MAIN, Game.SYSTEM, Game.SLOTS)
 
@@ -19,6 +19,7 @@ def room(seed: int, size=(900, 1400), grain: int = 10) -> np.ndarray:
 
 class FakeWindow:
     STEP = 0.1  # s per tile
+    gone = False
 
     def __init__(self):
         self.t = 0.0
@@ -34,6 +35,7 @@ class FakeWindow:
         self.cries: set = set()  # (room, tile) where a short "…!!" comes up once and holds us until space is pressed
         self.cry = False
         self.pushes: dict = {}  # (room, tile) -> tile where somebody walking by pushes us, once
+        self.shoves: dict = {}  # (room, tile) -> (s after the picture is back, direction): somebody pushes us through a door
         self.talkers: dict = {}  # tile -> list of page texts
         self.pages: list[int] = []
         self.page_t = 0.0
@@ -72,6 +74,10 @@ class FakeWindow:
             self.fade_until = self.t + 1.2
         if self.climb and self.t >= self.climb + 1.3:
             (self.room, self.pos), self.climb = self.stairs[(self.room, self.pos)], None
+            self.fade_until = self.t + 1.2
+        after, way = self.shoves.get((self.room, self.pos), (0, None))
+        if way and self.t >= self.fade_until + after:
+            self.room, self.pos = self.doors[(self.room, add(self.pos, DIRS[way]))]
             self.fade_until = self.t + 1.2
 
     def _step(self):

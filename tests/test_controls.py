@@ -1,0 +1,184 @@
+"""Keys and mouse for a game in the background: nobody at the PC may notice more than a twitch of the cursor."""
+
+import ctypes as C
+import time
+
+import pytest
+from common import *  # noqa: F403
+
+from pal_llm import controls
+from pal_llm.screen import GameWindow
+
+
+class User32:
+    """The user's cursor moves along `path` until its end, one point per look; by `nudge` more whenever it was put somewhere."""
+
+    def __init__(self, path, held=0):
+        self.path, self.held, self.moves, self.front, self.nudge = list(path), held, [], 99, (0, 0)
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetCursorPos(self, p):
+        p = C.cast(p, C.POINTER(controls.W.POINT)).contents
+        p.x, p.y = self.path.pop(0) if len(self.path) > 1 else self.path[0]
+
+    def GetAsyncKeyState(self, button):
+        self.held = max(0, self.held - 1)
+        return 0x8000 if self.held else 0
+
+    def SetCursorPos(self, x, y):
+        self.moves.append((x, y))
+        self.path = [(x + self.nudge[0], y + self.nudge[1])]
+
+    def ClientToScreen(self, hwnd, p):
+        p = C.cast(p, C.POINTER(controls.W.POINT)).contents
+        p.x, p.y = p.x + 2700, p.y + 100
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    def make(path=((5, 5),), held=0, borrow=True):
+        u, sent = User32(path, held), []
+        monkeypatch.setattr(controls, "_u", u)
+        monkeypatch.setattr(controls, "_post", lambda hwnd, *what: sent.append((time.monotonic(), *what)) or 1)
+        w = GameWindow.__new__(GameWindow)
+        w.hands, w._still, w.release, w._own = controls.Hands(7, borrow), None, lambda: None, lambda x, y: (x, y)
+        w.hands._awake = True
+        return w, u, sent
+
+    return make
+
+
+def test_the_cursor_is_borrowed_for_a_moment_and_put_back(desk):
+    w, u, sent = desk()
+    w.click(30, 40)
+    assert u.moves == [(2730, 140), (5, 5)]
+    assert [s[1] for s in sent] == [controls.WM_MOUSEMOVE, 0x201, 0x202] and {s[3] for s in sent} == {40 << 16 | 30}
+    assert sent[-1][0] - sent[0][0] < 0.15
+
+
+def test_the_cursor_stays_until_the_game_has_seen_the_button_go_up(desk, monkeypatch):
+    """逸剑风云决: a button lit up and nothing happened, now and then. The mount was given up because of it."""
+    w, u, sent = desk()
+    gone = []
+    monkeypatch.setattr(w.hands, "back", lambda was: gone.append(time.monotonic()))
+    w.click(30, 40)
+    assert 0.03 <= gone[0] - sent[-1][0] < 0.15
+
+
+def test_a_button_can_be_held_on_request(desk):
+    w, u, sent = desk()
+    w.click(30, 40, seconds=0.3)
+    assert 0.28 <= sent[-1][0] - sent[-2][0] < 0.45 and u.moves[-1] == (5, 5)
+
+
+def test_a_game_that_needs_no_cursor_leaves_it_alone(desk):
+    w, u, sent = desk(borrow=False)
+    w.click(30, 40)
+    assert not u.moves and len(sent) == 3
+
+
+def test_it_waits_until_the_user_leaves_the_mouse_alone(desk):
+    w, u, _ = desk(path=[(i, 9) for i in range(30)])
+    w.click(1, 1)
+    assert u.moves[-1] == (29, 9)  # back to where the user left it, not to where it was at first
+
+
+def test_the_way_the_user_moves_it_meanwhile_is_not_lost(desk):
+    w, u, _ = desk()
+    u.nudge = (12, -3)
+    w.click(30, 40)
+    assert u.moves == [(2730, 140), (17, 2)]
+
+
+def test_pointing_gives_the_cursor_back_too(desk):
+    """It was left there, 259 times in four hours: the user's mouse kept jumping to another screen."""
+    w, u, sent = desk()
+    seen = []
+    w.capture = lambda: seen.append(u.moves[-1]) or "the picture"
+    assert w.point(30, 40, 0.01) == "the picture" and seen == [(2730, 140)]  # taken while it was there
+    assert u.moves[-1] == (5, 5)
+
+
+def test_it_waits_for_more_than_a_short_stop(desk):
+    w, u, _ = desk()
+    t = time.monotonic()
+    w.hands._my_turn()
+    assert 0.5 <= time.monotonic() - t < 0.9
+
+
+def test_a_drag_of_the_users_is_not_broken_off(desk):
+    w, u, _ = desk(held=60)
+    w.click(1, 1)
+    assert u.held == 0
+
+
+def test_a_restless_user_holds_the_game_up_for_seconds_only(desk):
+    w, u, _ = desk(path=[(i, 9) for i in range(10**5)])
+    t = time.monotonic()
+    assert w.hands._my_turn(most=0.3) and 0.3 <= time.monotonic() - t < 0.6
+
+
+def said(sent):
+    return [s[1] for s in sent]
+
+
+AWAKE = [m for m, _ in controls.AWAKE]
+
+
+def test_a_game_that_was_left_is_told_that_it_is_the_active_one(desk):
+    """逸剑风云决: with another window in front, some buttons did nothing any more, then all keys."""
+    w, u, sent = desk()
+    w.hands._awake = False
+    w.click(30, 40)
+    assert said(sent) == [*AWAKE, controls.WM_MOUSEMOVE, 0x201, 0x202]
+    w.tap("a", 1)
+    assert said(sent)[6:] == [controls.WM_KEYDOWN, controls.WM_KEYUP]  # once is enough
+
+
+def test_it_is_told_again_after_the_user_was_there(desk):
+    w, u, sent = desk()
+    u.front = 7
+    w.tap("a", 1)
+    assert said(sent) == [controls.WM_KEYDOWN, controls.WM_KEYUP]  # it really is in front, and knows
+    u.front = 99
+    w.tap("a", 1)
+    assert said(sent)[2:5] == AWAKE
+
+
+def test_a_visit_between_two_keys_is_noticed_by_the_recorder(desk):
+    w, u, sent = desk()
+    u.front = 7
+    w.hands.look()  # with every picture
+    u.front = 99
+    w.tap("a", 1)
+    assert said(sent)[:3] == AWAKE
+
+
+def test_a_held_key_survives_the_loss_of_the_focus(desk):
+    w, u, sent = desk()
+    w.key_down("w")
+    u.front = 7
+    w.hands.look()
+    u.front = 99
+    time.sleep(0.11)
+    w.hands.refresh()
+    assert said(sent)[1:] == [*AWAKE, controls.WM_KEYDOWN]
+
+
+def test_real_keys_need_no_such_words(desk):
+    w, u, sent = desk()
+    controls.FrontHands(7).wake()
+    assert not sent
+
+
+def test_the_real_keyboard_and_mouse_for_games_that_take_nothing_else(desk):
+    w, u, _ = desk()
+    sent, u.front = [], 7
+    u.SendInput = lambda n, i, size: sent.append(n)
+    h = controls.FrontHands(7)
+    h.down("a")
+    h.up("a")
+    h.reach(3, 4)
+    assert len(sent) == 3 and u.moves == [(2703, 104)]

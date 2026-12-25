@@ -22,17 +22,15 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from . import monitors
+from . import games, monitors
 from .config import Settings, prepare_auth
-from .game import CN, Game
 from .journal import Journal
 from .problems import Problems
-from .prompts import CARRY_ON, HAND_OVER, NEW_GAME, OPENING, SYSTEM_PROMPT, TIDY
+from .prompts import CARRY_ON, HAND_OVER, NEW_GAME, OPENING, TIDY, system_prompt
 from .recorder import Recorder, RunLog
 from .screen import GameWindow, SingleInstance
 from .shortcuts import Shortcuts
 from .tools import Toolbox
-from .world import World
 
 TIDY_WITHIN = 400  # seconds for bringing the journal up to date
 
@@ -40,15 +38,18 @@ TIDY_WITHIN = 400  # seconds for bringing the journal up to date
 class Player:
     def __init__(self, s: Settings):
         self.s = s
-        self._instance = SingleInstance()
-        self.window = GameWindow(s.window_title)
-        self.world = World(s.state_dir / "areas")
-        self.game = Game(self.window, self.world, s.state_dir)
-        self.journal = Journal(s.state_dir / "journal.json")
+        self.game = games.load(s.game)
+        kind = self.game.kit()
+        self._instance = SingleInstance(f"pal_llm_{s.game}")
+        self.window = GameWindow(s.window_title or self.game.window, kind.native, self.game.input)
+        s.state_dir.mkdir(parents=True, exist_ok=True)
+        self.kit = kind(self.window, self.game, s.state_dir)
+        self.journal = Journal(s.state_dir / "journal.json", kind.sections)
         self.log = RunLog(s.runs_dir)
-        self.recorder = Recorder(self.window, self.world, self.log) if s.record else None
+        self.recorder = Recorder(self.window, self.kit, self.log) if s.record else None
+        self.system_prompt = system_prompt(self.game)
         shortcuts, problems = Shortcuts(s.state_dir / "shortcuts.json"), Problems(s.state_dir / "problems.jsonl")
-        self.box = Toolbox(self.game, self.journal, self.log, s.session_actions, shortcuts, problems)
+        self.box = Toolbox(self.kit, self.journal, self.log, s.session_actions, shortcuts, problems)
         self.started = time.time()
         self.costs: dict[int, float] = {}  # by conversation
         self.stop_reason = ""
@@ -65,6 +66,8 @@ class Player:
         if self.stop_file.exists():
             self.stop_file.unlink()
             self._stop("asked to stop")
+        if self.box.ended:
+            self._stop(self.box.ended)
 
     def _stop(self, why: str, as_planned: bool = False) -> None:
         if not self.stop_reason:
@@ -87,11 +90,8 @@ class Player:
 
     def _save_at_end(self) -> None:
         self.box.settle()
-        self.world.save()
-        if self.world.area:
-            self.game.resume()
-            print("\n" + self.game.save_game("这一段录制结束时", dict(self.journal.sections)).text, flush=True)
-            self.game.park()
+        if not self.window.gone:
+            self.kit.finish()
 
     # --- conversations ---------------------------------------------------------
     def _options(self) -> ClaudeAgentOptions:
@@ -99,7 +99,7 @@ class Player:
             model=self.s.model,
             effort=self.s.effort,
             thinking={"type": "adaptive", "display": "summarized"},  # only what we get to see changes, for the recording
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=self.system_prompt,
             tools=[],  # no shell, no files, no web: only the game
             mcp_servers={"pal": self.box.server()},
             allowed_tools=["mcp__pal"],
@@ -113,14 +113,13 @@ class Player:
     async def _conversation(self, handover: str, *, task_status=anyio.TASK_STATUS_IGNORED) -> None:
         """Play until the conversation is full. "Started" once it has handed over: the next one may play from then on."""
         self.box.new_session()
-        n, notes = self.box.session, self.box.notes
+        n, notes, place = self.box.session, self.box.notes, self.kit.opening()
         prompt = OPENING.format(
             handover=f"# 上一段对话的交接\n{handover}\n\n" if handover else "",
             journal=self.journal.render(),
             tools="".join(f"# {head}\n{text}\n\n" for head, text in (("你做的快捷动作", self.box.shortcuts.render()), ("工程师的回话", self.box.problems.news())) if text),
-            place=self.world.describe(),
-            saves=self.game.list_saves(),
-            start=CARRY_ON if handover or self.world.areas or self.game.saves else NEW_GAME,
+            place=f"# 你在哪里\n{place}\n\n" if place else "",
+            start=CARRY_ON if handover or not self.kit.fresh() or any(self.journal.sections.values()) else self.game.start or NEW_GAME,
         )
         idle, handed_over = 0, False
         try:
@@ -128,6 +127,8 @@ class Player:
                 while True:
                     before = self.box.actions
                     await self._turn(client, n, prompt)
+                    if self.stop_reason and self.kit.wrap_up and not self.box.think_first:
+                        self.box.over = True  # it was told that the time is up, and has seen to it
                     if self.box.full:
                         break
                     idle = idle + 1 if self.box.actions == before else 0
@@ -183,14 +184,14 @@ class Player:
 
     async def play(self) -> None:
         s = self.s
-        print(f"窗口 {self.window.title!r} · {s.model} · {s.effort} · {'订阅' if s.auth == 'subscription' else 'API'} · 日志 {self.log.dir}")
-        self.log.write("run", model=s.model, effort=s.effort, auth=s.auth, system_prompt=SYSTEM_PROMPT, words=CN)
+        print(f"{self.game.name} · 窗口 {self.window.title!r} · {s.model} · {s.effort} · {'订阅' if s.auth == 'subscription' else 'API'} · 日志 {self.log.dir}")
+        self.log.write("run", game=s.game, model=s.model, effort=s.effort, auth=s.auth, system_prompt=self.system_prompt, words=self.kit.words, tools=self.box.labels())
         self.log.write("journal", changed=None, sections=dict(self.journal.sections))
         if self.recorder:
             self.recorder.start()
-        if s.state_dir.exists():  # maps and notes as they were: whoever looks into the recording later needs them
-            shutil.copytree(s.state_dir, self.log.dir / "state_before", ignore=shutil.ignore_patterns("backup*", "v2"), dirs_exist_ok=True)
-        self.game.pause()
+        # Maps and notes as they were: whoever looks into the recording later needs them.
+        shutil.copytree(s.state_dir, self.log.dir / "state_before", ignore=shutil.ignore_patterns("backup*", "v2"), dirs_exist_ok=True)
+        self.kit.pause()
         handover_path, failures = s.state_dir / "handover.txt", 0
         handover = handover_path.read_text(encoding="utf-8") if handover_path.exists() else ""
         async with anyio.create_task_group() as conversations:  # not left before the last one has tidied up
@@ -220,9 +221,10 @@ def run(s: Settings) -> None:
     try:
         anyio.run(player.play)
     except KeyboardInterrupt:
-        player.world.save()
+        player.kit.remember()
         print("\n已手动停止。")
     finally:
-        player.window.release()
+        if not player.window.gone:
+            player.window.release()
         if player.recorder:
             player.recorder.stop()

@@ -1,4 +1,5 @@
-"""The real game window: pictures and keys work while other windows cover it. Only minimising it is not possible."""
+"""The real game window: pictures, and with many games keys and mouse as well, work while other windows cover it. Only
+minimising it is not possible."""
 
 from __future__ import annotations
 
@@ -6,13 +7,13 @@ import ctypes
 import ctypes.wintypes as wt
 import threading
 import time
+from collections.abc import Callable
 
 import numpy as np
 import pygetwindow as gw
 from PIL import Image
 
-from .controls import Keyboard
-from .vision import to_native
+from .controls import METHODS
 
 _user32 = ctypes.windll.user32
 _kernel32 = ctypes.windll.kernel32
@@ -100,7 +101,8 @@ class Hold:
 
 
 class GameWindow:
-    def __init__(self, title_prefix: str):
+    def __init__(self, title_prefix: str, native: Callable[[Image.Image], np.ndarray] = np.asarray, method: str = "background"):
+        """`native`: makes a frame of the window's picture, see Kit.native. `method`: one of controls.METHODS."""
         matches = [w for w in gw.getAllWindows() if w.title.startswith(title_prefix)]
         if not matches:
             titles = sorted({w.title for w in gw.getAllWindows() if w.title.strip()})
@@ -110,7 +112,7 @@ class GameWindow:
         pid = ctypes.c_ulong()
         _user32.GetWindowThreadProcessId(self.hwnd, ctypes.byref(pid))
         self.pid = pid.value
-        self.keys = Keyboard(self.hwnd)
+        self.hands, self._native = METHODS[method](self.hwnd), native
         self._hold = Hold(self.pid)
         self._still: np.ndarray | None = None  # the picture while the game is held
         self._eye = threading.RLock()  # a held game does not answer: nobody may be asking for a picture then
@@ -118,6 +120,11 @@ class GameWindow:
     @property
     def title(self) -> str:
         return self._win.title
+
+    @property
+    def gone(self) -> bool:
+        """Has the game closed its window? Some do so after the ending."""
+        return not _user32.IsWindow(self.hwnd)
 
     # --- capture ---------------------------------------------------------
     def _size(self) -> tuple[int, int]:
@@ -156,6 +163,7 @@ class GameWindow:
                 self._still = None
 
     def capture_full(self) -> Image.Image:
+        self.hands.look()
         with self._eye:
             if self._still is not None:
                 return Image.fromarray(self._still)
@@ -164,27 +172,93 @@ class GameWindow:
             return Image.fromarray(_grab(self.hwnd, *self._size()))
 
     def capture(self) -> np.ndarray:
-        """Current frame at the game's own 320x200 resolution."""
-        return to_native(self.capture_full())
+        """The current picture as a frame of this game."""
+        return self._native(self.capture_full())
 
-    # --- keys ------------------------------------------------------------
-    def tap(self, key: str, ms: int = 60) -> None:
+    # --- keys and mouse ------------------------------------------------------
+    def _ready(self) -> None:
+        """Before every key and click."""
         self.release()
-        self.keys.down(key)
+        self.hands.wake()
+
+    def tap(self, key: str, ms: int = 60) -> None:
+        """Press and let go. "shift+w": both together."""
+        self._ready()
+        down = []
         try:
+            for k in key.split("+"):
+                self.hands.down(k)
+                down.append(k)
             time.sleep(ms / 1000)
         finally:
-            self.keys.up(key)
+            for k in reversed(down):
+                self.hands.up(k)
 
     def key_down(self, key: str) -> None:
-        self.release()
-        self.keys.down(key)
+        self._ready()
+        self.hands.down(key)
 
     def key_up(self, key: str) -> None:
-        self.keys.up(key)
+        self.hands.up(key)
+
+    def type(self, text: str) -> None:
+        self._ready()
+        self.hands.type(text)
+
+    def _own(self, x: float, y: float) -> tuple[int, int]:
+        """A position in the frame as one in the window."""
+        rect, (h, w) = wt.RECT(), self.capture().shape[:2]
+        _user32.GetClientRect(self.hwnd, ctypes.byref(rect))
+        return int((x + 0.5) * rect.right / w), int((y + 0.5) * rect.bottom / h)
+
+    def click(self, x: float, y: float, button: str = "left", seconds: float = 0) -> None:
+        """`seconds`: hold the button that long. Usually a click is as short as the game allows."""
+        self._ready()
+        p = self._own(x, y)
+        was = self.hands.reach(*p)
+        time.sleep(self.hands.settle)
+        self.hands.button(button, *p, True)
+        time.sleep(seconds or self.hands.brief)
+        self.hands.button(button, *p, False)
+        time.sleep(self.hands.brief)  # a cursor that is gone before the game looks at the button again means: changed my mind
+        self.hands.back(was)
+
+    def point(self, x: float, y: float, seconds: float = 0.5) -> np.ndarray:
+        """Only the cursor. Returns the picture after that time: if the cursor is the user's, it does not stay there."""
+        self._ready()
+        was = self.hands.reach(*self._own(x, y))
+        time.sleep(seconds)
+        try:
+            return self.capture()
+        finally:
+            self.hands.back(was)
+
+    def drag(self, a: tuple[float, float], b: tuple[float, float], button: str = "left", seconds: float = 0.5) -> None:
+        self._ready()
+        (x, y), (x2, y2), n = self._own(*a), self._own(*b), 12
+        was = self.hands.reach(x, y)
+        time.sleep(0.08)
+        self.hands.button(button, x, y, True)
+        for i in range(1, n + 1):
+            time.sleep(seconds / n)
+            self.hands.slide(button, round(x + (x2 - x) * i / n), round(y + (y2 - y) * i / n))
+        time.sleep(0.08)
+        self.hands.button(button, x2, y2, False)
+        time.sleep(0.03)
+        self.hands.back(was)
+
+    def scroll(self, x: float, y: float, notches: int) -> None:
+        self._ready()
+        p = self._own(x, y)
+        was = self.hands.reach(*p)
+        time.sleep(0.05)
+        for _ in range(abs(notches)):
+            self.hands.wheel(*p, notches > 0)
+            time.sleep(0.05)
+        self.hands.back(was)
 
     def sleep(self, seconds: float) -> None:
-        self.keys.refresh()
+        self.hands.refresh()
         time.sleep(seconds)
 
     def now(self) -> float:

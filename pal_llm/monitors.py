@@ -95,7 +95,7 @@ def wait_for_somebody(calm: float = 2.0, busy: float = 15.0, far: int = 250, wit
             tick, quiet = last_input(), time.monotonic()
         if quiet - began > busy:
             return f"关屏后 {busy:.0f} 秒里一直有人在用"
-    trail: deque = deque()
+    trail, tick, was = deque(), last_input(), _cursor()
     stuck = _keys_down()  # nobody is there: some mouse and keyboard programs press a key like F22 and never let go of it
     while True:
         time.sleep(0.02)
@@ -104,10 +104,14 @@ def wait_for_somebody(calm: float = 2.0, busy: float = 15.0, far: int = 250, wit
             return f"按了键盘或鼠标键（{'、'.join(f'0x{v:02X}' for v in sorted(new))}）"
         stuck = down
         now, at = time.monotonic(), _cursor()
-        trail.append((now, at))
-        while now - trail[0][0] > within:
+        if max(abs(at[k] - was[k]) for k in (0, 1)) > far:  # in one jump: a program, such as the click of a game that wants the cursor
+            trail.clear()
+        elif last_input() != tick:
+            trail.append((now, at))
+        tick, was = last_input(), at
+        while trail and now - trail[0][0] > within:
             trail.popleft()
-        if max(abs(at[k] - p[k]) for _, p in trail for k in (0, 1)) > far:
+        if trail and max(abs(at[k] - p[k]) for _, p in trail for k in (0, 1)) > far:
             return "移动了鼠标"
 
 
@@ -119,14 +123,18 @@ def dark(log: Path | None = None, delay: float = 3.0) -> None:
     began, took = time.strftime("%m-%d %H:%M:%S"), order(STANDBY)
     if took < count():
         print(f"{count()} 台显示器里只有 {took} 台听从命令，其余的请按电源键关。", flush=True)
-    why = wait_for_somebody()
+    why = "程序中断"
+    try:
+        why = wait_for_somebody()
+    finally:  # whatever happens: nobody may be left in the dark
+        for _ in range(3):  # a monitor that is just waking up may miss the first order
+            if order(ON) >= count():
+                break
+            time.sleep(1)
     if log:
+        log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:
             f.write(f"{began} 关屏，{time.strftime('%m-%d %H:%M:%S')} 点亮：{why}\n")
-    for _ in range(3):  # a monitor that is just waking up may miss the first order
-        if order(ON) >= count():
-            break
-        time.sleep(1)
 
 
 _subscriber = None  # must live as long as Windows may call it

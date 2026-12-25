@@ -3,16 +3,16 @@
 import anyio
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, UserMessage
-from fake_game import FakeWindow
+from fake_window import FakeWindow
 
 from pal_llm import agent
 from pal_llm.config import Settings
-from pal_llm.game import Game, Report
+from pal_llm.games import GameInfo
 from pal_llm.journal import Journal, Notes
-from pal_llm.prompts import CONTROLS_OFF, HAND_OVER
+from pal_llm.kit import Kit
+from pal_llm.prompts import CONTROLS_OFF, GAME_CLOSED, HAND_OVER
 from pal_llm.recorder import RunLog
 from pal_llm.tools import Toolbox
-from pal_llm.world import World
 
 
 @pytest.fixture
@@ -20,12 +20,11 @@ def player(tmp_path, monkeypatch):
     """A player whose conversations are functions: script(client, prompt), called once for every message sent."""
     p = agent.Player.__new__(agent.Player)
     p.s = Settings(state_dir=tmp_path / "state", runs_dir=tmp_path / "runs", max_minutes=0, max_actions=0)
-    p.window, p.world = FakeWindow(), World()
-    p.window.title = "game"
-    p.game = Game(p.window, p.world)
-    p.game.walk_steps("up", 1)
+    p.window, p.game, p.system_prompt = FakeWindow(), GameInfo("fake", "假游戏", "Fake"), ""
+    p.kit = Kit(p.window, p.game)
+    p.kit.wrap_up = 0
     p.journal, p.log, p.recorder = Journal(tmp_path / "journal.json"), RunLog(tmp_path / "runs"), None
-    p.box = Toolbox(p.game, p.journal, p.log, 3)
+    p.box = Toolbox(p.kit, p.journal, p.log, 3)
     p.started, p.costs, p.stop_reason, p.stop_file = 0.0, {}, "", tmp_path / "stop"
     p.s.state_dir.mkdir()
     p.clients, p.saved = [], []
@@ -146,21 +145,61 @@ def test_a_conversation_that_breaks_off_is_followed_by_a_fresh_one(player, monke
     assert len(player.clients) == 2 and player.saved
 
 
+def test_a_game_that_cannot_save_by_itself_gets_a_few_more_actions(player):
+    """The time is up: the player is told so, does what it has to do, and only then hands over."""
+    player.kit.wrap_up = 2
+
+    async def script(client, prompt):
+        if prompt.startswith("这一次录制的时间到了"):
+            await play(client, 1)
+        elif prompt.startswith("交接已经送到"):
+            assert text(await client.options["look"]({"why": ""})) == CONTROLS_OFF
+        elif prompt != HAND_OVER:
+            await play(client, 1)
+            player._stop("enough")
+
+    player.script = script
+    anyio.run(player.play)
+    sent = player.clients[0].sent
+    assert "还有 2 个动作" in sent[1] and sent[2] == HAND_OVER and player.box.actions == 2
+
+
+@pytest.mark.parametrize("how", ["said", "closed"])
+def test_the_end_of_the_game_is_the_end_of_the_run(player, how):
+    """The player says that it has seen the ending, or the game closes itself. Nobody is asked to save, and nothing is
+    done to a window that is gone, but the last conversation still hands over and brings the journal up to date."""
+    player.kit.wrap_up = 2
+    del player._save_at_end
+    finished = []
+    player.kit.finish = lambda: finished.append(1)
+
+    async def script(client, prompt):
+        if prompt == HAND_OVER:
+            return "通关了。"
+        if prompt.startswith("交接已经送到"):
+            return await client.options["edit_journal"]({"section": "story", "changes": [{"old": "", "new": "结局看完了"}]})
+        if how == "said":
+            assert "玩到这里" in text(await client.options["goal_reached"]({"why": "", "seen": "出了制作人员名单"}))
+        else:
+            await play(client, 1)
+
+            def leave(*a):
+                player.window.gone = True
+                raise RuntimeError("The game window is gone.")
+
+            player.window.capture = leave
+            reply = await client.options["look"]({"why": ""})
+            assert text(reply) == GAME_CLOSED and not reply.get("is_error")
+        assert text(await client.options["look"]({"why": ""})) == CONTROLS_OFF
+
+    player.script = script
+    anyio.run(player.play)
+    assert len(player.clients) == 1 and [x[:5] for x in player.clients[0].sent[1:]] == [HAND_OVER[:5], "交接已经送"]
+    assert ("制作人员名单" if how == "said" else "closed its window") in player.stop_reason
+    assert finished == ([1] if how == "said" else []) and "结局看完了" in player.journal.sections["story"]
+
+
 # --- the journal ------------------------------------------------------------
-def test_loading_an_old_game_does_not_undo_what_was_learned(player, monkeypatch):
-    """The notes said "slot 2 is a dead end"; loading put the older notes back, which called it the best one."""
-    game, box, saved = player.game, player.box, "找灵珠\n进度2最新\n问掌柜"
-    game.saves["3"] = {"time": 0, "label": "x", "journal": {"quest": saved}, "place": ""}
-    monkeypatch.setattr(game, "load_game", lambda slot: (slot == 3, Report("已读取。" if slot == 3 else "没有这个进度。")))
-    box.new_session()
-    tools, now = box.server(), "找灵珠\n进度2是死局"
-    player.journal.write("quest", now)
-    box.notes.news()
-    r = text(anyio.run(tools["load_game"], {"why": "", "slot": 3}))
-    assert "进度2最新\n问掌柜" in r and "找灵珠" not in r and player.journal.sections["quest"] == now
-    assert "笔记本" not in text(anyio.run(tools["load_game"], {"why": "", "slot": 4}))
-
-
 @pytest.fixture
 def journal(tmp_path):
     j = Journal(tmp_path / "journal.json")

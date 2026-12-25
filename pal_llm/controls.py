@@ -1,52 +1,231 @@
-"""Keys sent straight to the game's window, so they reach it (and only it) while the user works in another one."""
+"""Keys and mouse of a game's window.
+
+`Hands` sends everything straight to the window, so it reaches the game (and only the game) while the user works in another
+one. Some games also want to see the real cursor: `borrow` puts it over the window for the moment of a click and back again,
+when the user has left the mouse alone for a while. It is always given back, with whatever way the user has moved it meanwhile.
+A game that Windows has told that it is no longer the active one may shut its ears, wholly or to some buttons only: `wake`
+tells it that it is active again. Nothing changes for the user, whose own window stays in front.
+`FrontHands` is for games that take nothing but the real keyboard and mouse; the game then has to be in front all the time."""
 
 from __future__ import annotations
 
-import ctypes
+import ctypes as C
+import ctypes.wintypes as W
 import time
 
-ARROWS = ("up", "right", "down", "left")
-# Letters are the game's own battle shortcuts: a=auto, r=repeat, d=defend, e=use item, w=throw, q=flee, f=force, s=status
-KEYS = ARROWS + ("space", "enter", "esc", "a", "r", "d", "e", "w", "q", "f", "s", "pageup", "pagedown")
-
-_EXTENDED = 1 << 24
-# name → (virtual key, scan code); SDL games go by the scan code
-_CODES = {
-    "up": (0x26, 0x48 << 16 | _EXTENDED), "down": (0x28, 0x50 << 16 | _EXTENDED),
-    "left": (0x25, 0x4B << 16 | _EXTENDED), "right": (0x27, 0x4D << 16 | _EXTENDED),
-    "pageup": (0x21, 0x49 << 16 | _EXTENDED), "pagedown": (0x22, 0x51 << 16 | _EXTENDED),
-    "space": (0x20, 0x39 << 16), "enter": (0x0D, 0x1C << 16), "esc": (0x1B, 0x01 << 16),
-    "a": (0x41, 0x1E << 16), "s": (0x53, 0x1F << 16), "d": (0x44, 0x20 << 16), "f": (0x46, 0x21 << 16),
-    "q": (0x51, 0x10 << 16), "w": (0x57, 0x11 << 16), "e": (0x45, 0x12 << 16), "r": (0x52, 0x13 << 16),
+_EXT = 1 << 24  # flag of the keys that later keyboards have twice
+# name → (virtual key, scan code); some games go by the one, some by the other
+KEYS: dict[str, tuple[int, int]] = {
+    "up": (0x26, 0x48 << 16 | _EXT), "down": (0x28, 0x50 << 16 | _EXT), "left": (0x25, 0x4B << 16 | _EXT), "right": (0x27, 0x4D << 16 | _EXT),
+    "space": (0x20, 0x39 << 16), "enter": (0x0D, 0x1C << 16), "esc": (0x1B, 0x01 << 16), "tab": (0x09, 0x0F << 16), "backspace": (0x08, 0x0E << 16),
+    "shift": (0x10, 0x2A << 16), "ctrl": (0x11, 0x1D << 16), "alt": (0x12, 0x38 << 16),
+    "pageup": (0x21, 0x49 << 16 | _EXT), "pagedown": (0x22, 0x51 << 16 | _EXT), "home": (0x24, 0x47 << 16 | _EXT), "end": (0x23, 0x4F << 16 | _EXT),
+    "insert": (0x2D, 0x52 << 16 | _EXT), "delete": (0x2E, 0x53 << 16 | _EXT),
+    **{c: (0x30 + (i + 1) % 10, (2 + i) << 16) for i, c in enumerate("1234567890")},
+    **{c: (ord(c.upper()), s << 16) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C)) for s, c in enumerate(row, first)},
+    **{f"f{i}": (0x6F + i, (0x3A + i if i < 11 else 0x4C + i) << 16) for i in range(1, 13)},
+    "minus": (0xBD, 0x0C << 16), "equals": (0xBB, 0x0D << 16), "comma": (0xBC, 0x33 << 16), "period": (0xBE, 0x34 << 16), "slash": (0xBF, 0x35 << 16),
+    "semicolon": (0xBA, 0x27 << 16), "quote": (0xDE, 0x28 << 16), "backquote": (0xC0, 0x29 << 16), "bracketleft": (0xDB, 0x1A << 16), "bracketright": (0xDD, 0x1B << 16),
 }  # fmt: skip
-_WM_KEYDOWN, _WM_KEYUP = 0x100, 0x101
-_post = ctypes.windll.user32.PostMessageW
-_post.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+BUTTONS = {"left": (0x201, 0x202, 1, 0x02), "right": (0x204, 0x205, 2, 0x08), "middle": (0x207, 0x208, 0x10, 0x20)}  # messages down and up, flag, SendInput flag
+AWAKE = (0x1C, 1), (0x06, 1), (0x07, 0)  # what Windows says to a window it activates: WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS
+WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOUSEACTIVATE = 0x100, 0x101, 0x102, 0x200, 0x20A, 0x21
+
+_u = C.windll.user32
+_post = C.WinDLL("user32").PostMessageW
+_post.argtypes = [C.c_void_p, C.c_uint, C.c_size_t, C.c_ssize_t]
 
 
-class Keyboard:
+class Hands:
+    """Positions are the window's own pixels, counted from the corner of its picture."""
+
     REPEAT = 0.1  # s
 
-    def __init__(self, hwnd: int):
-        self.hwnd = hwnd
+    def __init__(self, hwnd: int, borrow: bool = False):
+        self.hwnd, self.borrow = hwnd, borrow
+        # s for the game to notice what the cursor is on, and s a click takes: short while the cursor is the user's
+        self.settle, self.brief = (0.02, 0.04) if borrow else (0.08, 0.08)
         self._held: dict[str, float] = {}  # key → when it was last sent
+        self._awake = False  # does the game take itself for the active one?
+        self._lent = (0, 0)  # where we have put the user's cursor
 
-    def _send(self, message: int, key: str, flags: int = 0) -> None:
-        vk, scan = _CODES[key]
-        if not _post(self.hwnd, message, vk, 1 | scan | flags):
+    def look(self) -> None:
+        """Call often. A window that was really in front hears from Windows when it no longer is."""
+        if _u.GetForegroundWindow() == self.hwnd:
+            self._awake = False
+
+    def wake(self) -> None:
+        """Call before keys and clicks."""
+        self.look()
+        if self._awake or _u.GetForegroundWindow() == self.hwnd:
+            return
+        for message, w in AWAKE:
+            self._send(message, w, 0)
+        time.sleep(0.05)
+        self._awake = True
+
+    def _send(self, message: int, w: int, l: int) -> None:
+        if not _post(self.hwnd, message, w, l):
             raise RuntimeError("The game window does not take keys (closed?).")
 
+    # --- keys ------------------------------------------------------------------
     def down(self, key: str) -> None:
-        self._send(_WM_KEYDOWN, key)
+        vk, scan = KEYS[key]
+        self._send(WM_KEYDOWN, vk, 1 | scan | (1 << 30 if key in self._held else 0))
         self._held[key] = time.monotonic()
 
     def up(self, key: str) -> None:
+        vk, scan = KEYS[key]
         self._held.pop(key, None)
-        self._send(_WM_KEYUP, key, 3 << 30)
+        self._send(WM_KEYUP, vk, 1 | scan | 3 << 30)
 
     def refresh(self) -> None:
-        """Repeat held keys like a real keyboard. The game lets go of every key when its window loses the focus."""
+        """Repeat held keys like a real keyboard. Many games let go of every key when their window loses the focus."""
+        if self._held:
+            self.wake()
         now = time.monotonic()
         for key, at in list(self._held.items()):
             if now - at >= self.REPEAT:
                 self.down(key)
+
+    def type(self, text: str) -> None:
+        for c in text:
+            self._send(WM_CHAR, ord(c), 1)
+            time.sleep(0.03)
+
+    # --- mouse -----------------------------------------------------------------
+    def _screen(self, x: int, y: int) -> tuple[int, int]:
+        p = W.POINT(x, y)
+        _u.ClientToScreen(C.c_void_p(self.hwnd), C.byref(p))
+        return p.x, p.y
+
+    def _at(self, x: int, y: int) -> int:
+        return (y & 0xFFFF) << 16 | x & 0xFFFF
+
+    def reach(self, x: int, y: int) -> tuple[int, int] | None:
+        """Take the cursor there. Returns where it was, for `back`."""
+        was = None
+        if self.borrow:
+            was = self._my_turn()
+            self._place(x, y)
+        self._send(WM_MOUSEMOVE, 0, self._at(x, y))
+        return was
+
+    def _place(self, x: int, y: int) -> None:
+        self._lent = self._screen(x, y)
+        _u.SetCursorPos(*self._lent)
+
+    @staticmethod
+    def _cursor() -> tuple[int, int]:
+        p = W.POINT()
+        _u.GetCursorPos(C.byref(p))
+        return p.x, p.y
+
+    def _my_turn(self, still: float = 0.6, most: float = 30.0) -> tuple[int, int]:
+        """Wait until the user leaves the mouse alone for a moment, and holds no button. Returns where the cursor is."""
+        end, since, was = time.monotonic() + most, time.monotonic(), None
+        while True:
+            p, now = self._cursor(), time.monotonic()
+            if p != was or any(_u.GetAsyncKeyState(b) & 0x8000 for b in (1, 2, 4)):
+                was, since = p, now
+            if now - since >= still or now > end:
+                return was
+            time.sleep(0.01)
+
+    def back(self, was: tuple[int, int] | None) -> None:
+        if was:  # the user may have started to move it
+            p = self._cursor()
+            _u.SetCursorPos(was[0] + p[0] - self._lent[0], was[1] + p[1] - self._lent[1])
+
+    def button(self, button: str, x: int, y: int, down: bool) -> None:
+        press, release, flag, _ = BUTTONS[button]
+        self._send(press if down else release, flag if down else 0, self._at(x, y))
+
+    def slide(self, button: str, x: int, y: int) -> None:
+        """Move with this button held."""
+        if self.borrow:
+            self._place(x, y)
+        self._send(WM_MOUSEMOVE, BUTTONS[button][2], self._at(x, y))
+
+    def wheel(self, x: int, y: int, up: bool) -> None:
+        self._send(WM_MOUSEWHEEL, ((120 if up else -120) & 0xFFFF) << 16, self._at(*self._screen(x, y)))
+
+
+class _Key(C.Structure):
+    _fields_ = [("vk", W.WORD), ("scan", W.WORD), ("flags", W.DWORD), ("time", W.DWORD), ("extra", C.c_size_t)]
+
+
+class _Mouse(C.Structure):
+    _fields_ = [("x", W.LONG), ("y", W.LONG), ("data", W.DWORD), ("flags", W.DWORD), ("time", W.DWORD), ("extra", C.c_size_t)]
+
+
+class _Input(C.Structure):
+    class _Either(C.Union):
+        _fields_ = [("key", _Key), ("mouse", _Mouse)]
+
+    _fields_ = [("type", W.DWORD), ("u", _Either)]
+
+
+class FrontHands(Hands):
+    """The real keyboard and mouse. Refuses to act when another window is in front: the user may be typing there."""
+
+    def wake(self) -> None:
+        pass  # it really is in front
+
+    def _put(self, i: _Input) -> None:
+        if _u.GetForegroundWindow() != self.hwnd:
+            self._to_front()
+        _u.SendInput(1, C.byref(i), C.sizeof(_Input))
+
+    def _to_front(self) -> None:
+        _u.SetForegroundWindow(C.c_void_p(self.hwnd))
+        time.sleep(0.2)
+        if _u.GetForegroundWindow() != self.hwnd:
+            raise RuntimeError("The game is not in front, and Windows does not let it be brought there. Click on its window once.")
+
+    def _key(self, key: str, flags: int) -> None:
+        scan = KEYS[key][1]
+        i = _Input(type=1)
+        i.u.key = _Key(0, scan >> 16 & 0xFF, 0x8 | flags | (0x1 if scan & _EXT else 0), 0, 0)
+        self._put(i)
+
+    def down(self, key: str) -> None:
+        self._key(key, 0)
+        self._held[key] = time.monotonic()
+
+    def up(self, key: str) -> None:
+        self._held.pop(key, None)
+        self._key(key, 0x2)
+
+    def type(self, text: str) -> None:
+        for c in text:
+            for flags in (0x4, 0x4 | 0x2):
+                i = _Input(type=1)
+                i.u.key = _Key(0, ord(c), flags, 0, 0)
+                self._put(i)
+            time.sleep(0.03)
+
+    def _click(self, flags: int, data: int = 0) -> None:
+        i = _Input(type=0)
+        i.u.mouse = _Mouse(0, 0, data & 0xFFFFFFFF, flags, 0, 0)
+        self._put(i)
+
+    def reach(self, x: int, y: int) -> None:
+        _u.SetCursorPos(*self._screen(x, y))
+        self._click(0x1)  # a move by nothing, so that the game notices
+
+    def button(self, button: str, x: int, y: int, down: bool) -> None:
+        self._click(BUTTONS[button][3] * (1 if down else 2))
+
+    def slide(self, button: str, x: int, y: int) -> None:
+        self.reach(x, y)
+
+    def wheel(self, x: int, y: int, up: bool) -> None:
+        self._click(0x800, 120 if up else -120)
+
+
+METHODS = {
+    "background": lambda hwnd: Hands(hwnd),
+    "borrow": lambda hwnd: Hands(hwnd, borrow=True),
+    "front": lambda hwnd: FrontHands(hwnd),
+}

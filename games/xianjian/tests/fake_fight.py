@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from pal_llm.battle import _DIGITS, _ICONS, BLUE, CREAM, ICON_H, ICON_W, TEAL
-from pal_llm.vision import BOX, FRAME, FRAME_X, H, W
+from games.xianjian.battle import _DIGITS, _ICONS, BLUE, CREAM, ICON_H, ICON_W, TEAL
+from games.xianjian.vision import BOX, FRAME, FRAME_X, H, W
 
 BITS = {d: [[code >> (47 - 6 * i - j) & 1 for j in range(6)] for i in range(8)] for code, d in _DIGITS.items()}
 SPELLS = [("heal", 20), ("thunder", 30), ("quake", 999)]  # name, MP

@@ -10,7 +10,9 @@ import numpy as np
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import config, vision
+from pal_llm import config
+
+from . import vision
 from .vision import SX, SY, _is, changed, daylight, in_battle, is_night, menu_page_open, read_text_state
 
 # --- reading the battle screen ------------------------------------------------
@@ -26,7 +28,7 @@ OUR_SIDE = 175  # native x: enemies stand left of it
 
 def looks() -> Path:
     """Where Wheel keeps what it has learned: next to the program, and no part of it."""
-    return config.PROJECT_ROOT / "looks" / "battle_wheel.png"
+    return config.PROJECT_ROOT / "looks" / "xianjian" / "battle_wheel.png"
 
 
 class Wheel:

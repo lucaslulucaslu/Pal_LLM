@@ -1,7 +1,11 @@
 """Play for hours while the engineer looks after the tools.
 
 The player plays in stretches, each a program of its own. The engineer works on a copy at the same time; what it has
-finished is swapped in between two stretches. If the player fares clearly worse with it than before, it is taken back."""
+finished is swapped in between two stretches. If it breaks the program, it is taken back. If the tools the player had before
+fail clearly more often with it, somebody who looks at the change and at what failed decides whether it has to go.
+
+Work comes from the player's messages, from faults the engineer meets on the way, and from a look at what failed when nobody
+complained. In a game that is still new it is also asked, whenever nothing else waits, which tool would help most."""
 
 from __future__ import annotations
 
@@ -11,21 +15,28 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from pal_llm import games
 from pal_llm.config import Settings
-from pal_llm.probes import FAILED
 from pal_llm.problems import Problems
 
+from . import lab
 from .agent import hand_over, work
 from .job import Workshop, health
+from .judge import spoiled
 from .lab import read
 
 ENOUGH = 60  # actions before a stretch says anything about the tools
 FEW = 5  # failures in a stretch that are nothing to look into
+REST = 2  # stretches without the question for a new tool after the engineer has said that none is needed
+TOO_SHORT = 20  # actions from which nobody can tell what tool would help
 NOTHING = {"actions": 0, "failed": 0.0, "broken": 0.0}
 
 
-def worse(before: dict, after: dict) -> bool:
-    """Clearly more went wrong, not just a bit of bad luck."""
+def worse(before: Path, after: Path, failed: tuple[str, ...]) -> bool:
+    """Did clearly more go wrong in the second run, not just a bit of bad luck? Only the tools of both count: a new one may
+    well report what an old one never said, such as a walk that ends at a wall."""
+    both = tools_of(before) & tools_of(after)
+    before, after = health(before, failed, both), health(after, failed, both)
     if min(before["actions"], after["actions"]) < ENOUGH:
         return False
     return any(after[k] > 2 * before[k] and after[k] - before[k] > 4 for k in ("failed", "broken"))
@@ -39,15 +50,58 @@ def stretch(project: Path, runs: Path, first: list[str], options: list[str]) -> 
     return new[-1].parent if new else None
 
 
-def what_failed(run: Path) -> str:
-    """For a look at what the player did not complain about: it often finds a way round a fault and says nothing."""
+def tools_of(run: Path) -> set[str]:
+    return {t for e in read(run / "steps.jsonl") if e["type"] == "run" for t in e.get("tools", {})}
+
+
+def what_to_build(run: Path, before: Path | None) -> str:
+    """For a game whose tools are still being built: how the last stretch went, and what became of the newest tools."""
+    lab.RUNS = run.parent
+    text = lab.usage(run.name)
+    new = tools_of(run) - tools_of(before) if before else set()
+    if new:
+        text += f"\n  这一段新换上的工具：{'、'.join(sorted(new))}。先看看玩家用没用、用得怎么样；没用上或者不好用，就先弄清为什么。"
+    return (
+        "没有别的事等着。看看玩家的动作花在哪里、哪里看不清或者总出错，挑一件最能帮上忙的工具做出来或者改好。只做一件，做到能用。"
+        "如果现在没有值得做的，就说没有。\n" + text
+    )
+
+
+def failures(run: Path, failed: tuple[str, ...], most: int = 15) -> tuple[int, int, list[str]]:
+    """How many actions failed, how many of them because the program itself broke, and a line for up to `most` of either kind."""
     events = read(run / "steps.jsonl")
     asked = {e["n"]: e for e in events if e["type"] == "call"}
-    bad = [e for e in events if e["type"] == "result" and (e.get("error") or any(w in (e.get("result") or "") for w in FAILED))]
-    if len(bad) < FEW:
+    bad = [e for e in events if e["type"] == "result" and (e.get("error") or e.get("ok") is False or any(w in (e.get("result") or "") for w in failed))]
+    broke = [e for e in bad if e.get("error")]  # the program itself: one is enough
+    shown = broke[:most] + [e for e in bad if e not in broke][:: max(1, (len(bad) - len(broke)) // most)][:most]
+    lines = [f"[{e['n']}] t={e['t']:.0f} {e['tool']}（{asked.get(e['n'], {}).get('args', {}).get('why', '')[:40]}）→ {(e.get('error') or e['result'])[:90]}" for e in shown]
+    return len(bad), len(broke), lines
+
+
+def what_failed(run: Path, failed: tuple[str, ...]) -> str:
+    """For a look at what the player did not complain about: it often finds a way round a fault and says nothing."""
+    bad, broke, lines = failures(run, failed)
+    if bad < FEW and not broke:
         return ""
-    lines = [f"[{e['n']}] t={e['t']:.0f} {e['tool']}（{asked.get(e['n'], {}).get('args', {}).get('why', '')[:40]}）→ {(e.get('error') or e['result'])[:90]}" for e in bad[:: max(1, len(bad) // 30)][:30]]
-    return f"玩家没有留话。这一段里有 {len(bad)} 个动作工具说没办成，下面是其中 {len(lines)} 个。看看有没有程序的毛病。\n  " + "\n  ".join(lines)
+    crashed = f"其中 {broke} 个是程序自己出错（排在最前面），这一定要查。" if broke else ""
+    return f"玩家没有留话。这一段里有 {bad} 个动作工具说没办成，下面是其中 {len(lines)} 个。{crashed}看看有没有程序的毛病。\n  " + "\n  ".join(lines)
+
+
+def used(run: Path, failed: tuple[str, ...]) -> str:
+    """How often was each tool used, and how often did it say that it had not done it?"""
+    count: dict[str, list[int]] = {}
+    for e in read(run / "steps.jsonl"):
+        if e["type"] == "result":
+            n = count.setdefault(e["tool"], [0, 0])
+            n[0] += 1
+            n[1] += bool(e.get("error")) or e.get("ok") is False or any(w in (e.get("result") or "") for w in failed)
+    return "，".join(f"{k} {n} 次（{bad} 次没办成）" for k, (n, bad) in sorted(count.items(), key=lambda x: -x[1][0]))
+
+
+def blame(s: Settings, change: Workshop, before: Path, run: Path, failed: tuple[str, ...]) -> tuple[bool, str]:
+    """More failed after this change: must it go?"""
+    said = [f"[{e['n']}] t={e['t']:.0f} 玩家给工程师留话：{e['args'].get('text', '')}" for e in read(run / "steps.jsonl") if e["type"] == "call" and e["tool"] == "tell_engineer"]
+    return spoiled(s, change.diff(), used(before, failed), used(run, failed), "\n".join(failures(run, failed, 50)[2] + said))
 
 
 def ending(run: Path) -> str:
@@ -57,8 +111,12 @@ def ending(run: Path) -> str:
 
 
 def season(s: Settings, project: Path, hours: float, minutes: float, first: list[str] = (), options: list[str] = ()) -> None:
+    game = games.load(s.game)
+    failed = game.kit().failed
     end = time.time() + 3600 * hours
-    before: dict | None = None  # how the stretch before the change went
+    earlier: Path | None = None  # the stretch before this one
+    wanted = rest = 0  # the last request for a new tool; stretches in which nobody makes one
+    before: Path | None = None  # the stretch before the change
     trial: Workshop | None = None  # the change that has to prove itself
     job: Future | None = None  # the engineer at work
     with ThreadPoolExecutor(1) as engineer:
@@ -67,10 +125,15 @@ def season(s: Settings, project: Path, hours: float, minutes: float, first: list
             if job is None and told.open():
                 job = engineer.submit(work, s, project, told.open(), past=told.closed())
             run = stretch(project, s.runs_dir, first, ["--minutes", f"{min(minutes, max(5.0, (end - time.time()) / 60)):g}", *options])
-            why, now = (ending(run), health(run, FAILED)) if run else ("", NOTHING)
+            why, now = (ending(run), health(run, failed)) if run else ("", NOTHING)
             say(f"这一段：{now['actions']} 个动作，每百个里工具没办成 {now['failed']:g} 次，玩家说不对劲 {now['broken']:g} 次。")
-            if trial and (not why or worse(before, now)):
-                trouble = f"之前 {before}，现在 {now}" if why else "程序中途坏了"
+            guilty, reason = trial and not why, ""
+            if trial and why and worse(before, run, failed):
+                guilty, reason = blame(s, trial, before, run, failed)
+                if not guilty:
+                    say(f"换上改动以后没办成的多了，但不用退回：{reason}")
+            if guilty:
+                trouble = reason if why else "程序中途坏了"
                 say(f"换上改动以后反而更糟（{trouble}），退回原来的程序：{'、'.join(trial.back())}")
                 _problems(s).add("broken", f"上次的改动让工具变差了（{trouble}），已经退回。改动在 {trial.dir.name}。", run=run.name if run else "", t=0, n=0)
                 trial = None
@@ -83,11 +146,19 @@ def season(s: Settings, project: Path, hours: float, minutes: float, first: list
                 say(f"停下：{why}")
                 break
             if job and job.done():
-                if new := hand_over_from(job, _problems(s)):
-                    trial, before = new, now
+                new = hand_over_from(job, _problems(s))
+                if new:
+                    trial, before = new, run
+                if any(x["id"] == wanted and x["state"] == "declined" for x in _problems(s).closed()):
+                    rest, wanted = REST + 1, 0
                 job = None
-            if job is None and run and not _problems(s).open() and (text := what_failed(run)):
-                _problems(s).add("check", text, run=run.name, t=0, n=0, by="season")
+            rest = max(0, rest - 1)
+            if job is None and run and not _problems(s).open():
+                if text := what_failed(run, failed):
+                    _problems(s).add("check", text, run=run.name, t=0, n=0, by="season")
+                elif game.grow and not rest and now["actions"] >= TOO_SHORT:
+                    wanted = _problems(s).add("build", what_to_build(run, earlier), run=run.name, t=0, n=0, by="season")
+            earlier = run
         if job:
             say("等工程师做完手上的事……")
             hand_over_from(job, _problems(s))

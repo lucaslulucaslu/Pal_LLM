@@ -602,6 +602,18 @@ class World:
         self.stand(self.areas[i], p, frame, q)
         return True
 
+    def came_through(self, frame: np.ndarray) -> bool:
+        """Is this where an exit beside the last place we knew leads, and not that last place itself?"""
+        if not self.last or self.last[0] not in self.areas:
+            return False
+        i, p = self.last
+        for at, (_, to, arrive) in self.areas[i].exits.items():
+            if dist(at, p) <= 3 and to in self.areas:
+                q, here = self.areas[to].locate(frame, _around({arrive}, 4))
+                if q >= KNOWN_AREA and here is not None and (to != i or dist(here, p) > 4):
+                    return True
+        return False
+
     def new_area(self, frame: np.ndarray) -> Area:
         a = Area(max(self.areas, default=0) + 1)
         self.areas[a.id] = a
