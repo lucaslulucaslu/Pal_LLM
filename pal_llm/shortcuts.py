@@ -89,7 +89,7 @@ class Shortcuts:
                 filled.append(_fill(step.get("args", {}), values, kinds.get(step["tool"], {})))
             except ValueError as e:
                 return f"没有执行，一步都没做：第 {i} 步（{step['tool']}）的 {e}。", [], False
-        times, lines, pages, stop = max(1, min(MAX_TIMES, times)), [], [], ""
+        times, lines, pages, stop, over = max(1, min(MAX_TIMES, times)), [], [], "", ""
         began, start, done, n, before = time.monotonic(), kit.situation(), 0, 0, None
         for round_ in range(1, times + 1):
             for i, step in enumerate(s["steps"], 1):
@@ -104,6 +104,11 @@ class Shortcuts:
                 lines.append((round_, i, text))
                 pages += new
                 same = ok and not acted and step["tool"] not in kit.waits and kit.same(before, kit.mark())  # may take a second
+                well = ok and step.get("then") in (None, now)
+                if well and (over := kit.over(start, now, s["steps"][i:])):
+                    break
+                if well and news and i == len(s["steps"]) and round_ == times:
+                    break  # nothing is left that it could keep us from, and the report of this step tells it
                 stop = news if ok and news else kit.halt(start, now, step, same, ok)
                 if not stop and step.get("then") and now != step["then"]:
                     stop = f"这一步之后应该{kit.states.get(step['then'], step['then'])}，现在却是{kit.states.get(now, now)}"
@@ -111,7 +116,7 @@ class Shortcuts:
                     stop = "已经做了很久"
                 if stop:
                     break
-            if stop:
+            if stop or over:
                 break
             done += 1
         s["used"] += 1
@@ -119,7 +124,10 @@ class Shortcuts:
         s["stopped"] += not whole
         self._save()
         last = f"第 {lines[-1][0]} 遍第 {lines[-1][1]} 步" if times > 1 else f"第 {lines[-1][1]} 步"
-        head = f"“{name}”停在{last}（{s['steps'][lines[-1][1] - 1]['tool']}）：{stop}。完整做了 {done} 遍。" if stop else f"“{name}”做完了" + (f" {done} 遍。" if times > 1 else "。")
+        tool = s["steps"][lines[-1][1] - 1]["tool"]
+        head = f"“{name}”停在{last}（{tool}）：{stop}。完整做了 {done} 遍。" if stop else f"“{name}”做完了" + (f" {done} 遍。" if times > 1 else "。")
+        if over:
+            head = f"“{name}”做到{last}（{tool}）为止：{over}" + ("，后面的步骤用不着了。" if lines[-1][1] < len(s["steps"]) else "。")
         shown = lines if len(lines) <= 14 else [*lines[:4], None, *lines[-8:]]
         return "\n".join([head, *(f"  {x[0]}.{x[1]} {x[2]}" if x else "  ……" for x in shown)]), pages, not stop
 

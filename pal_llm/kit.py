@@ -168,6 +168,11 @@ class Kit:
             return f"情况变了：原来是“{self.states.get(start, start)}”，现在是“{self.states.get(now, now)}”"
         return "画面没有变化，或者只有自己在动的地方变了，这一步看来没起作用" if same and step["tool"] not in self.waits else ""
 
+    def over(self, start: str, now: str, left: list[dict]) -> str:
+        """Has what the shortcut was used for come to its end with this step, such as a fight that is won? Then it stops as it
+        should: that is no failure. In what words? "" if not. `left`: the steps after this one."""
+        return ""
+
     # --- the game goes on and is held still -------------------------------------------
     def pause(self) -> None:
         """Nothing moves while the model thinks."""

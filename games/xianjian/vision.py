@@ -206,11 +206,12 @@ def menu_page_open(frame: np.ndarray) -> bool:
 def in_battle(frame: np.ndarray, was_night: bool = False) -> bool:
     """The first fighter's HP panel is on screen: solid dark brown behind the numbers. The colour alone proves nothing: one
     battlefield is speckled with it (38% of these pixels), but never more than 25 in a row; on a panel it is 40 or more.
-    Nor does one long line: the edge of a roof has that as well.
+    Nor do long lines: the edge of a roof has that as well, or a whole tiled roof, every fourth row. There at most 0.01 of these
+    pixels have another one right below, on a panel 0.71 and more (9,900 recorded pictures), also with text printed over it.
     `was_night`: the frame has been turned into day colours already, which leaves them a little off."""
     day, n = daylight(frame), 32
     m = _is(day[166:199, 92:164], (48, 20, 8), 3 if day is frame and not was_night else 6)
-    if m[:, :31].mean() <= 0.15:
+    if m[:, :31].mean() <= 0.15 or (m[1:] & m[:-1]).sum() < 0.4 * m.sum():
         return False
     c = np.pad(m, ((0, 0), (1, 0))).cumsum(1)
     return bool((c[:, n:] - c[:, :-n] == n).any())
