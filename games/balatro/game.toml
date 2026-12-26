@@ -1,0 +1,4 @@
+name = "小丑牌"
+window = "Balatro"
+goal = "打赢底注 8 的首领盲注"
+engineer = false

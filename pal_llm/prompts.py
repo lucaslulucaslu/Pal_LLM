@@ -50,7 +50,7 @@ PLAYING = """\
 
 def system_prompt(info) -> str:
     """`info`: a games.GameInfo."""
-    return "\n".join([INTRO.format(name=info.name, about=info.about, goal=info.goal), info.manual + "\n", PLAYING])
+    return "\n".join([INTRO.format(name=info.name, about=info.about, goal=info.goal), info.manual + "\n", info.playing or PLAYING])
 
 
 OPENING = """\

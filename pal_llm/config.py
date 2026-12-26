@@ -21,6 +21,7 @@ def _env(name: str, default: str = "") -> str:
 @dataclass
 class Settings:
     game: str = _env("PAL_GAME", "xianjian")  # its folder in games/, see games.py
+    player: str = ""  # one of several who play the same game side by side, each in a window of their own; "": there is only one
     # PAL_ and not CLAUDE_: Claude Code sets CLAUDE_EFFORT in the shells it starts.
     model: str = _env("PAL_MODEL", "claude-opus-5-6")
     effort: str = _env("PAL_EFFORT", "medium")
@@ -41,8 +42,17 @@ class Settings:
     runs_dir: Path | None = None
 
     def __post_init__(self):
-        self.state_dir = self.state_dir or PROJECT_ROOT / "state" / self.game
-        self.runs_dir = self.runs_dir or PROJECT_ROOT / "runs" / self.game
+        self.state_dir = self.state_dir or PROJECT_ROOT / "state" / self.game / self.player
+        self.runs_dir = self.runs_dir or PROJECT_ROOT / "runs" / self.game / self.player
+
+    @property
+    def seat(self) -> str:
+        """Whoever sits here has this game to themselves."""
+        return "_".join(filter(None, ("pal_llm", self.game, self.player)))
+
+    def title(self, window: str) -> str:
+        """How the title of the window to play in begins. `window`: what the game calls it."""
+        return self.window_title or " · ".join(filter(None, (window, self.player)))
 
 
 def prepare_auth(auth: str) -> None:

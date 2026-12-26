@@ -34,12 +34,12 @@ def game(s: Settings) -> Iterator[tuple[str, str]]:
     info = games.load(s.game)
     kind = info.kit()
     try:
-        one = SingleInstance(f"pal_llm_{s.game}")
+        one = SingleInstance(s.seat)
     except AlreadyRunning:
         yield NOTE, "已经有一局在玩，跳过对游戏窗口的检查。"
         return
     try:
-        w = GameWindow(s.window_title or info.window, kind.native, info.input)
+        w = GameWindow(s.title(info.window), kind.native, info.input)
     except RuntimeError as e:
         yield BAD, f"找不到游戏窗口，或者控制不了它。先打开游戏；标题不同就改 games/{s.game}/game.toml 里的 window。（{e}）"
         return
@@ -99,9 +99,63 @@ async def _hello(s: Settings) -> tuple[str, str]:
             answer = m
     if answer is None or answer.is_error:
         return BAD, f"{s.model} 没有回话：{answer and (answer.result or answer.subtype)}"
+    return _usable(s, used, "订阅" if s.auth == "subscription" else "API")
+
+
+async def _hello_other(s: Settings) -> tuple[str, str]:
+    """Can GPT or Gemini play? It has to read a number off a picture and call one of our tools."""
+    import random
+    import tempfile
+    from pathlib import Path
+
+    from claude_agent_sdk import ResultMessage, tool
+    from PIL import Image, ImageDraw
+
+    from . import minds, pictures
+
+    number, seen = random.randint(1000, 9999), []
+
+    @tool("show", "给你看一张画面。", {"type": "object", "properties": {}})
+    async def show(args):
+        img = Image.new("RGB", (1280, 720), (40, 90, 60))
+        ImageDraw.Draw(img).text((500, 320), str(number), font=pictures.font(72), fill=(255, 255, 255))
+        return {"content": [{"type": "text", "text": "画面来了。"}, pictures.content(*pictures.encode(img))]}
+
+    @tool("answer", "报告画面里的数字。", {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]})
+    async def answer(args):
+        seen.append(args["number"])
+        return {"content": [{"type": "text", "text": "好，到此为止。"}]}
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        async with minds.client(s.model, "low", "用 show 看画面，再用 answer 报告里面的四位数，然后结束。", [show, answer], Path(folder)) as mind:
+            event = await mind.plan()
+            await mind.query("开始。")
+            async for m in mind.receive_response():
+                if isinstance(m, ResultMessage) and m.is_error:
+                    return BAD, f"{s.model} 出错了：{m.result}"
+    if seen != [number]:
+        return BAD, f"{s.model} 没有看清画面：上面是 {number}，它报告的是 {seen or '（什么也没报告）'}。"
+    used = {k: v["utilization"] for k, v in event.rate_limit_info.raw["unifiedWindows"].items()} if event else {}
+    return _usable(s, used, "订阅")
+
+
+def _usable(s: Settings, used: dict[str, float], how: str) -> tuple[str, str]:
     plan = "，订阅用量 " + "，".join(f"{k} {v:.0%}" for k, v in used.items()) if used else ""
     full = used and max(used.values()) >= s.usage_stop
-    return (NOTE if full else GOOD), f"{s.model} 能用（{'订阅' if s.auth == 'subscription' else 'API'}）{plan}" + (f"。已经超过上限 {s.usage_stop:.0%}，一开始就会停。" if full else "")
+    return (NOTE if full else GOOD), f"{s.model} 能用（{how}）{plan}" + (f"。已经超过上限 {s.usage_stop:.0%}，一开始就会停。" if full else "")
+
+
+def mind(s: Settings) -> tuple[str, str]:
+    """Whoever is to play."""
+    from . import minds
+
+    who = minds.maker(s.model)
+    if who == "claude":
+        return claude(s)
+    try:
+        return anyio.run(_hello_other, s)
+    except Exception as e:
+        return BAD, f"{s.model} 用不了：{type(e).__name__}: {e}。登录过期的话，运行一次 {minds.LOGIN[who]}。"
 
 
 def claude(s: Settings) -> tuple[str, str]:
@@ -120,7 +174,7 @@ def check(s: Settings, say: Callable[[str], None] = print) -> bool:
         yield windows()
         yield disk(s)
         yield from game(s)
-        yield claude(s)
+        yield mind(s)
 
     well = True
     for mark, text in steps():

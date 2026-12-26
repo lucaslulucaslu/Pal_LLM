@@ -3,6 +3,8 @@
   uv run pal-llm check                   # is everything there that a run needs?
   uv run pal-llm run                     # play on the Claude subscription until 80% of a plan window is used
   uv run pal-llm run --minutes 20        # … for 20 minutes
+  uv run pal-llm run --model gemini-4-neon   # … by Gemini, or gpt-6.2-sol; each on its own subscription, see minds.py
+  uv run pal-llm models                  # can the three makers' models see our pictures and use our tools?
   uv run pal-llm stop                    # end the current run properly (the model writes its handover first)
   uv run pal-llm engineer                # an engineer model works through what the player has reported about its tools
   uv run pal-llm season --hours 8        # play for hours while the engineer looks after the tools
@@ -31,6 +33,24 @@ def cmd_check(a, s: Settings) -> None:
     sys.exit(0 if check(s) else 1)
 
 
+def cmd_models(a, s: Settings) -> None:
+    from dataclasses import replace
+
+    from .check import BAD, mind
+
+    said = [mind(replace(s, model=m)) for m in a.models]
+    for mark, text in said:
+        print(mark, text)
+    sys.exit(any(mark == BAD for mark, _ in said))
+
+
+def _claude_only(s: Settings) -> None:
+    from .minds import maker
+
+    if maker(s.model) != "claude":
+        raise SystemExit(f"工程师只会用 Claude 工作。让 {s.model} 玩就用 run，工具保持不变。")
+
+
 def cmd_run(a, s: Settings) -> None:
     from . import agent
 
@@ -47,7 +67,7 @@ def cmd_snap(a, s: Settings) -> None:
 
     info = games.load(s.game)
     kind = info.kit()
-    kit = kind(GameWindow(s.window_title or info.window, kind.native, info.input), info, s.state_dir)
+    kit = kind(GameWindow(s.title(info.window), kind.native, info.input), info, s.state_dir)
     out = s.runs_dir / "snaps" / f"{time.strftime('%Y%m%d-%H%M%S')}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     kit.picture().save(out)
@@ -77,6 +97,7 @@ def cmd_dark(a, s: Settings) -> None:
 
 
 def cmd_engineer(a, s: Settings) -> None:
+    _claude_only(s)
     from engineer.agent import hand_over, work
 
     from .problems import Problems
@@ -91,6 +112,7 @@ def cmd_engineer(a, s: Settings) -> None:
 
 
 def cmd_season(a, s: Settings) -> None:
+    _claude_only(s)
     from engineer.season import season
 
     same = ["--auth", s.auth, "--model", s.model, "--effort", s.effort, "--usage-stop", str(s.usage_stop)]
@@ -103,7 +125,9 @@ def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     which = argparse.ArgumentParser(add_help=False)
     which.add_argument("--game", default=Settings().game, metavar="GAME", help=f"one of: {', '.join(games.known())}")
-    s = Settings(game=which.parse_known_args(argv)[0].game)
+    which.add_argument("--player", default="", metavar="NAME", help="one of several who play the same game side by side: notes, recordings and window of their own")
+    known = which.parse_known_args(argv)[0]
+    s = Settings(game=known.game, player=known.player)
     ap = argparse.ArgumentParser(prog="pal-llm", description="Claude plays computer games by looking at the screen", parents=[which])
     efforts = ["low", "medium", "high", "xhigh", "max"]
     ap.add_argument("--window", dest="window_title", default=s.window_title, help="window title prefix, if not the one in game.toml")
@@ -116,6 +140,10 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("check", parents=[claude], help="is everything there that a run needs?")
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("models", help="let a model of each maker read a picture and use a tool")
+    p.add_argument("models", nargs="*", default=["claude-haiku-5-5", "gpt-6-luna", "gemini-helium"])
+    p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("run", parents=[claude], help="play the game")
     p.add_argument("--effort", choices=efforts, default=s.effort)

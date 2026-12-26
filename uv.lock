@@ -483,11 +483,13 @@ source = { editable = "." }
 dependencies = [
     { name = "av" },
     { name = "claude-agent-sdk" },
+    { name = "jsonschema" },
     { name = "numpy" },
     { name = "pillow" },
     { name = "pydirectinput" },
     { name = "pygetwindow" },
     { name = "python-dotenv" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -499,11 +501,13 @@ dev = [
 requires-dist = [
     { name = "av", specifier = ">=19.1.0" },
     { name = "claude-agent-sdk", specifier = ">=0.2.203" },
+    { name = "jsonschema", specifier = ">=4.20" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pydirectinput", specifier = ">=1.0.4" },
     { name = "pygetwindow", specifier = ">=0.0.9" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
+    { name = "uvicorn", specifier = ">=0.31" },
 ]
 
 [package.metadata.requires-dev]

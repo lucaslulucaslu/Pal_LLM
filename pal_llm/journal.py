@@ -32,6 +32,10 @@ class Journal:
     def render(self) -> str:
         return "\n\n".join(f"## {k}\n{v or '（空）'}" for k, v in self.sections.items())
 
+    def titles(self) -> dict[str, str]:
+        """What the recording calls the sections."""
+        return {k: v.partition("：")[0] for k, v in self.about.items()}
+
     def sizes(self) -> str:
         return "，".join(f"{k} {len(v)} 字" for k, v in self.sections.items())
 

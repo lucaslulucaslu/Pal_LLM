@@ -1,8 +1,8 @@
 """The run: one conversation after another, each picking up from what the one before hands over.
 A conversation that has handed over brings the journal up to date while the next one already plays.
 
-Uses the Claude Agent SDK, which signs in with the Claude subscription on this PC, or with
-ANTHROPIC_API_KEY when auth is "api". The model gets our game tools and nothing else.
+Claude plays through the Claude Agent SDK, which signs in with the Claude subscription on this PC, or with
+ANTHROPIC_API_KEY when auth is "api"; for GPT and Gemini see minds.py. The model gets our game tools and nothing else.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from . import games, monitors
+from . import games, minds, monitors
 from .config import Settings, prepare_auth
 from .journal import Journal
 from .problems import Problems
@@ -40,8 +40,8 @@ class Player:
         self.s = s
         self.game = games.load(s.game)
         kind = self.game.kit()
-        self._instance = SingleInstance(f"pal_llm_{s.game}")
-        self.window = GameWindow(s.window_title or self.game.window, kind.native, self.game.input)
+        self._instance = SingleInstance(s.seat)
+        self.window = GameWindow(s.title(self.game.window), kind.native, self.game.input)
         s.state_dir.mkdir(parents=True, exist_ok=True)
         self.kit = kind(self.window, self.game, s.state_dir)
         self.journal = Journal(s.state_dir / "journal.json", kind.sections)
@@ -110,6 +110,12 @@ class Player:
             max_buffer_size=32 << 20,  # the default 1 MiB is too small for a large map picture
         )
 
+    def _client(self):
+        s = self.s
+        if minds.maker(s.model) == "claude":
+            return ClaudeSDKClient(self._options())
+        return minds.client(s.model, s.effort, self.system_prompt, self.box.offers(), self.log.dir / "mind" / f"{self.box.session:03d}")
+
     async def _conversation(self, handover: str, *, task_status=anyio.TASK_STATUS_IGNORED) -> None:
         """Play until the conversation is full. "Started" once it has handed over: the next one may play from then on."""
         self.box.new_session()
@@ -123,7 +129,9 @@ class Player:
         )
         idle, handed_over = 0, False
         try:
-            async with ClaudeSDKClient(self._options()) as client:
+            async with self._client() as client:
+                if hasattr(client, "plan") and (event := await client.plan()):  # Claude tells by itself
+                    self._on_rate_limit(event.rate_limit_info)
                 while True:
                     before = self.box.actions
                     await self._turn(client, n, prompt)
@@ -185,7 +193,7 @@ class Player:
     async def play(self) -> None:
         s = self.s
         print(f"{self.game.name} · 窗口 {self.window.title!r} · {s.model} · {s.effort} · {'订阅' if s.auth == 'subscription' else 'API'} · 日志 {self.log.dir}")
-        self.log.write("run", game=s.game, model=s.model, effort=s.effort, auth=s.auth, system_prompt=self.system_prompt, words=self.kit.words, tools=self.box.labels())
+        self.log.write("run", game=s.game, model=s.model, effort=s.effort, auth=s.auth, system_prompt=self.system_prompt, words=self.kit.words, tools=self.box.labels(), notes=self.journal.titles())
         self.log.write("journal", changed=None, sections=dict(self.journal.sections))
         if self.recorder:
             self.recorder.start()
@@ -208,7 +216,7 @@ class Player:
                         break
                     await anyio.sleep(10 * failures)
                 handover_path.write_text(handover, encoding="utf-8")
-                print(f"\n── 换对话 · 共 {self.box.actions} 个动作 · {(time.time() - self.started) / 60:.0f} 分钟 · 按 API 价折合 ${sum(self.costs.values()):.2f}", flush=True)
+                print(f"\n── 换对话 · 共 {self.box.actions} 个动作 · {(time.time() - self.started) / 60:.0f} 分钟" + (f" · 按 API 价折合 ${cost:.2f}" if (cost := sum(self.costs.values())) else ""), flush=True)
         await anyio.to_thread.run_sync(self._save_at_end)
         print(f"\n已停止：{self.stop_reason or 'too many failures'}")
 

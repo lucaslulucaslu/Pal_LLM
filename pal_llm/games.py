@@ -3,6 +3,7 @@
     game.toml    what a person has to say about it: its name, the goal, the title of its window
     kit.py       what the program can do in it, a class Kit made from pal_llm.kit.Kit; looked after by the engineer
     manual.md    the part of the player's instructions about this game's screen and tools; the engineer keeps it up to date
+    playing.md   only where the usual words on how to go about a game (prompts.PLAYING) do not fit, as in a contest
     tests/       tests for the kit
 
 A new game starts with a kit that only sees, presses keys and moves the mouse, see `create`."""
@@ -30,6 +31,7 @@ class GameInfo:
     start: str = ""  # how to begin a new game, if there is anything to be careful about
     input: str = "background"  # how keys and mouse reach it, see controls.METHODS
     grow: bool = True  # the engineer looks for tools to build even when nobody has asked for one
+    engineer: bool = True  # is there one to whom the player can turn? False: everybody has to make do with the same tools
     saves: str = ""  # folder with its saved games, only for a copy before a run; %NAME% stands for environment variables
 
     @property
@@ -39,6 +41,11 @@ class GameInfo:
     @property
     def manual(self) -> str:
         return (self.folder / "manual.md").read_text(encoding="utf-8").strip()
+
+    @property
+    def playing(self) -> str:
+        path = self.folder / "playing.md"
+        return path.read_text(encoding="utf-8").replace("\\\n", "") if path.exists() else ""
 
     def kit(self) -> type:
         return importlib.import_module(f"games.{self.id}.kit").Kit

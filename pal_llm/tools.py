@@ -213,6 +213,15 @@ class Toolbox:
         if states := self.kit.states:
             steps["properties"]["then"] = {**STR, "enum": list(states), "description": "；".join(f"{k}：{v}" for k, v in states.items())}
             then = "then 可以不写；写了就会在这一步之后核对状态，不符就停。"
+        engineer = Tool(
+            "tell_engineer",
+            OURS["tell_engineer"],
+            "给写程序的工程师留一句话。" + "；".join(f"{k}：{v}" for k, v in KINDS.items()) + "。他隔一阵才处理，现在照样要自己想办法。"
+            "他看得到录像和你的每一步，但不懂游戏剧情，也不会回答游戏里的问题。",
+            {"kind": {**STR, "enum": list(KINDS)}, "text": {**STR, "description": "你做了什么、看到了什么、本来应该怎样"}},
+            self._tell,
+            picture=False,
+        )
         return [
             Tool("look", OURS["look"], "只看画面，不做动作。", {}, lambda a: "当前画面。"),
             *kit,
@@ -235,15 +244,7 @@ class Toolbox:
                 picture=False,
             ),
             Tool("drop_shortcut", OURS["drop_shortcut"], "删掉一个快捷动作。", {"name": STR}, lambda a: self.shortcuts.drop(a["name"]), picture=False),
-            Tool(
-                "tell_engineer",
-                OURS["tell_engineer"],
-                "给写程序的工程师留一句话。" + "；".join(f"{k}：{v}" for k, v in KINDS.items()) + "。他隔一阵才处理，现在照样要自己想办法。"
-                "他看得到录像和你的每一步，但不懂游戏剧情，也不会回答游戏里的问题。",
-                {"kind": {**STR, "enum": list(KINDS)}, "text": {**STR, "description": "你做了什么、看到了什么、本来应该怎样"}},
-                self._tell,
-                picture=False,
-            ),
+            *([engineer] if getattr(self.kit.info, "engineer", True) else []),
             Tool(
                 "goal_reached",
                 OURS["goal_reached"],
@@ -259,6 +260,10 @@ class Toolbox:
         return {**OURS, **{t.name: t.label for t in self.kit.tools()}}
 
     def server(self):
+        """The tools for one conversation with Claude."""
+        return create_sdk_mcp_server("pal", "4.0.0", self.offers())
+
+    def offers(self) -> list:
         """The tools for one conversation. Once the next one has begun, only those for the journal still work."""
         mine, notes = self.session, self.notes
 
@@ -312,7 +317,7 @@ class Toolbox:
             before = self.journal.sections[a["section"]]
             return noted(a["section"], before, notes.write(a["section"], a["text"]), a["text"])
 
-        return create_sdk_mcp_server("pal", "4.0.0", [*map(offer, self.tools()), edit_journal, write_journal])
+        return [*map(offer, self.tools()), edit_journal, write_journal]
 
 
 def _text(s: str) -> dict:
