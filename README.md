@@ -1,32 +1,49 @@
 # Pal LLM
 
-让 Claude **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。
+让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
-*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
+*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice. Claude, GPT and Gemini can all play, each on its own subscription, and compete in Balatro on the same set of seeds. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
 
 ![Claude 在玩《仙剑奇侠传》：左边是游戏，右上是小地图，右下是对话，底部一排是笔记本](docs/playing.jpg)
 
 *把录像排成画面就是这个样子：左边是游戏，右边是它走出来的小地图和它说的话，底下一排是它的笔记本。图里它在荷花池转了二十多分钟，刚刚自己找到升起石柱路的机关。*
 
-- **玩家**：Claude 看画面、拿主意、下指令，自己弄清按键和规则，记进笔记本。
+- **玩家**：Claude（也可以换成 GPT 或 Gemini）看画面、拿主意、下指令，自己弄清按键和规则，记进笔记本。
 - **工程师**：另一个 Claude 看录像，给玩家做工具、修毛病、写测试，过了关才换上。
 - **录像**：游戏画面、游戏声音、对话、笔记本（有地图的游戏还有小地图）全部录下，工程师靠它查毛病。
 
-[玩成了什么](#玩成了什么) · [需要什么](#需要什么) · [安装](#安装) · [开始玩](#开始玩) · [录像](#录像) · [换一个游戏](#换一个游戏) · [工程师](#工程师) · [框架](#框架) · [按键怎么送进游戏](#按键怎么送进游戏) · [文件](#文件) · [开发](#开发) · [已知的限制](#已知的限制)
+[玩成了什么](#玩成了什么) · [需要什么](#需要什么) · [安装](#安装) · [开始玩](#开始玩) · [录像](#录像) · [换一个游戏](#换一个游戏) · [模型比赛](#让几个模型比赛小丑牌) · [工程师](#工程师) · [框架](#框架) · [按键怎么送进游戏](#按键怎么送进游戏) · [文件](#文件) · [开发](#开发) · [已知的限制](#已知的限制)
 
 ## 玩成了什么
 
+截至 2026 年 12 月 26 日：
+
 | 游戏 | 开始时有什么 | 结果 |
 |---|---|---|
-| 《仙剑奇侠传》（Win95 版） | 手写的工具包 `games/xianjian/`：会走路、拼地图、翻对话、下战斗指令、存读档 | **通关**。录了 49.5 小时，约两万个动作，玩家按 API 价折合约 $830 |
+| 《仙剑奇侠传》（Win95 版），第一次 | 手写的工具包 `games/xianjian/`：会走路、拼地图、翻对话、下战斗指令、存读档 | **通关**。录了 49.5 小时，约两万个动作，玩家按 API 价折合约 $830 |
+| 《仙剑奇侠传》，第二次 | 第一次用下来、修好的工具包；笔记本、地图和存档清空，从标题画面重来 | **通关**。录了 31.5 小时，约一万五千个动作，按 API 价折合约 $500 |
 | 《仙剑奇侠传》，从零再来 | 只有按键和鼠标 | 三个小时玩到苏州的比武招亲，考试到此为止 |
-| 《逸剑风云决》 | 只有按键和鼠标 | 四个小时从开场玩到拜入武当，长出了工具包 `games/wandering_sword/` |
+| 《逸剑风云决》 | 只有按键和鼠标 | **玩到七成左右，先停在这里**。25.5 小时，约两万个动作，按 API 价折合约 $770；主线约 19 章，打完 13 章，正在第 14 章“南疆之行” |
+| 《小丑牌》（Balatro） | 几样通用的工具，三家的模型同场比赛 | **9 个模型里有 7 个通关过**，一共赢了 18 局；最好的是 GPT-6.2 Sol，七局全胜。比赛还没完，见[战绩](#让几个模型比赛小丑牌) |
 
 ![《仙剑奇侠传》的结局画面：全剧终](docs/ending.jpg)
 
-*2026 年 12 月 24 日，第二次挑战拜月教主打赢，看到“全剧终”。*
+*第一次通关：2026 年 12 月 24 日，第二次挑战拜月教主打赢，看到“全剧终”。*
 
-通关的那一局是试玩，程序边玩边改：头一天多由我们动手修，之后由工程师修。攻略没有查过，怎么走、怎么打也没有告诉它，程序只在它输了仗或很久没有进展时，叫它停下来想一想。最久的几处各卡了两到四个多小时，都是它自己走出来的。《仙剑》很有名，模型训练时可能读到过它的剧情。
+**第一次通关**是试玩，程序边玩边改：头一天多由我们动手修，之后由工程师修。攻略没有查过，怎么走、怎么打也没有告诉它，程序只在它输了仗或很久没有进展时，叫它停下来想一想。最久的几处各卡了两到四个多小时，都是它自己走出来的。《仙剑》很有名，模型训练时可能读到过它的剧情。
+
+**第二次通关**是正式录像，少用了 18 个小时。模型没有换（都是 Claude Opus 5.6、medium），也不知道上一次的经过，变的主要是工具：地图会标出还没走过的地方，换对话时不再停下来写笔记，走路和战斗的毛病也修掉了一批。差得最多的四处：
+
+| 花的时间 | 第一次 | 第二次 |
+|---|---|---|
+| 将军墓 | 3 小时 55 分 | 1 小时 27 分 |
+| 弄清猴子要什么 | 2 小时 19 分 | 1 小时 2 分 |
+| 遇上水魔兽到离开水底 | 4 小时 25 分 | 1 小时 5 分 |
+| 十年前找小李子 | 3 小时 42 分 | 22 分 |
+
+也有变慢的：荷花池从 22 分钟变成 49 分钟。两次都只跑了一遍，路线不同，快慢里也有运气。
+
+**《逸剑风云决》** 考完四个小时以后接着玩，是我们叫停的，随时可以从存档接上。章数是照网上攻略的目录数的，只用来估计进度，没有给玩家看。后来工程师又添了四件工具（走近到出按钮为止、连着走、换招式、停稳再点），它们的测试带着大量游戏截图，还没有整理进这个仓库；仓库里的是考试结束时的工具包。
 
 <details>
 <summary><b>从零开始的两场考试，经过和数字</b></summary>
@@ -45,7 +62,7 @@
 |---|---|
 | 系统 | Windows 11（要用它停住和放开游戏进程的功能） |
 | 游戏 | 你自己的一份，能用窗口模式运行。本仓库不含任何游戏 |
-| Claude | 装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅；或者一个 API key |
+| 模型 | Claude：装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅；或者一个 API key。想让 GPT 或 Gemini 玩，要有 ChatGPT 或 Google AI 的订阅，见[安装](#安装) |
 | 工具 | [uv](https://docs.astral.sh/uv/)（会自动装好 Python 3.12 和依赖） |
 | 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB |
 
@@ -58,6 +75,7 @@ uv sync
 ```
 
 1. **Claude**：在终端运行 `claude`，用 `/login` 登录。想改用 API，就把 `.env.example` 复制成 `.env` 填上 key，之后每条命令加 `--auth api`。
+   - **也可以让 GPT 或 Gemini 玩**，各用各家的订阅：装好 [Codex](https://github.com/openai/codex) 运行 `codex login`，或者装好 [Antigravity CLI](https://antigravity.google/docs/cli) 运行 `agy login`，再加 `--model gpt-6.2-sol` 或 `--model gemini-4-neon`。`uv run pal-llm models` 会让三家各看一张图、用一次工具，看看通不通。它们拿到的说明和工具与 Claude 一样，自带的上网、读文件和终端都关掉。工程师只用 Claude，所以它们只能用 `run`，不能用 `season`。程序装在别处时，在 `.env` 里写 `PAL_CODEX` 或 `PAL_AGY`。
 2. **游戏**：用窗口模式打开，停在标题画面，或者读好想接着玩的存档。
 3. **检查**：`uv run pal-llm check` 会逐项查一遍，哪里不对就告诉你怎么改。
 
@@ -112,8 +130,47 @@ uv run pal-llm --game my_game season --hours 8                 # 开始玩，工
 | `input` | 按键怎么送进去，见上 |
 | `saves` | 存档文件夹，供 `backup` 复制 |
 | `grow` | 工程师要不要主动做新工具。工具包成熟了就改成 `false`，只修毛病 |
+| `engineer` | 有没有工程师可以留话。比赛时写 `false`，大家用同样的工具 |
 
-**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在两个游戏上试过。
+通用的玩法提示（多试、常存档、读档重来）不适合某个游戏时，在它的文件夹里放一份 `playing.md`，就会换成这一份。
+
+**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在三个游戏上试过。
+
+## 让几个模型比赛：《小丑牌》
+
+同一批局，每个模型各玩一遍，裁判记分。需要 Steam 版《小丑牌》（Balatro），Steam 要开着。
+
+**战绩**（2026 年 12 月 26 日下午，比赛还在进行，都用 medium）。打赢底注 8 的首领算通关。赢一局，下一局难度就高一级，从白注到金注共八级，输了就停；白注最多试五次。
+
+| 选手 | 胜 / 局 | 通关的最高难度 | 停在哪里 |
+|---|---|---|---|
+| GPT-6.2 Sol | 7 / 7 | 橙注（第 7 级） | 只剩最难的金注 |
+| Claude Fable 5.2 | 2 / 3 | 黑注（第 4 级） | 从 Opus 5.6 输掉的绿注接手，输在蓝注 |
+| Claude Sonnet 5.6 | 3 / 6 | 绿注（第 3 级） | 白注输了两次才赢，后来输在黑注 |
+| Gemini 4 Neon | 2 / 2 | 红注（第 2 级） | 绿注还没打完 |
+| Claude Opus 5.6 | 2 / 3 | 红注（第 2 级） | 输在绿注 |
+| GPT-6.3 Astra | 1 / 1 | 白注 | 只打了一局 |
+| Gemini Helium | 1 / 1 | 白注 | 红注还没打完 |
+| Claude Haiku 5.5 | 0 / 5 | — | 最远打到底注 6 |
+| GPT-6 Luna | 0 / 5 | — | 最远打到底注 2 |
+
+Gemini 4 Carbon 的第一局太费额度，打到一半先停了，没有算进来。每个模型只打了几局，同一难度遇到的种子也不全一样，所以这张表说的是这场比赛里谁走得最远，不是谁更聪明。
+
+```powershell
+uv run python -m games.balatro.contest prepare                                # 让游戏把每个种子的开局先发好
+uv run python -m games.balatro.contest play gpt-6-luna --games 5              # 依次玩 5 局，笔记带到下一局
+uv run python -m games.balatro.contest play gpt-6.2-sol --games 5 --climb        # 赢一局难度高一级，直到输
+uv run python -m games.balatro.contest play gemini-4-neon --games 5 --place 1 # 可以同时开，窗口错开一点
+uv run python -m games.balatro.contest standing                               # 排名
+```
+
+- **起点相同**：每一局都从同一份存档开始，内容全部解锁，牌组、赌注、种子、游戏速度和窗口大小都一样。10 个种子是抽签抽的，写在 `contest.py` 里。
+- **不碰你的存档**：每个选手有自己的存档文件夹。种子局和全解锁的存档都不计成就。
+- **不借鼠标、没有声音**：游戏自带的 SDL 库在光标离开窗口时，会改用真光标的位置。程序让它载入一份自己的副本，里面只改了一个字节，光标就停在模型点的地方。游戏文件夹里的文件不动。
+- **裁判**读游戏自己写的存档：打到哪里、出过什么牌型、有哪些小丑、有没有退回去重打。这些只记进成绩单，模型看不到，它只看画面。
+- 中途断了会自己从那一步接着玩；几小时的额度用满了，就每 20 分钟看一次，恢复后接着玩。一周的额度用满了会停下，之后再运行同一条命令。`--trial 种子` 是试玩，不计分。`--fresh` 不带笔记，每局都像第一局。
+
+成绩在 `runs/balatro/results.jsonl`，每一步之后的局面在 `runs/balatro/<选手>/game-<局>.jsonl`。
 
 ## 工程师
 
@@ -158,7 +215,7 @@ uv run pal-llm engineer --note "……" --at 1520    # 你自己也可以留话�
 flowchart LR
     game["游戏窗口"] -- 画面 --> kit["工具包<br/>pal_llm/kit · games/"]
     kit -- 按键、鼠标 --> game
-    kit <--> player(["玩家 Claude<br/>agent · tools · prompts"])
+    kit <--> player(["玩家 Claude（或 GPT、Gemini）<br/>agent · minds · tools · prompts"])
     player <--> notes[("笔记本 · 快捷动作 · 地图<br/>state/")]
     kit --> rec[("录像<br/>runs/")]
     player -- 留话 --> eng(["工程师 Claude<br/>engineer/"])
@@ -227,6 +284,7 @@ flowchart LR
 | `pal_llm/agent.py` | 主循环：登录方式、对话轮换和交接、用量和时间上限 |
 | `pal_llm/kit.py` · `pictures.py` | 工具包的底子：看画面、按键、鼠标、等画面停稳 · 裁剪、缩放、标尺、对比图 |
 | `pal_llm/tools.py` · `prompts.py` | 把工具包和笔记本等工具交给模型 · 提示词 |
+| `pal_llm/minds.py` | 接 GPT 和 Gemini：各自通过自家的程序，对外和 Claude 一个样 |
 | `pal_llm/games.py` | 登记和读取 `games/` 里的游戏 |
 | `pal_llm/shortcuts.py` · `problems.py` · `journal.py` | 模型自己做的快捷动作 · 给工程师的留话 · 笔记本 |
 | `pal_llm/screen.py` · `controls.py` | 截取、停住和放开游戏窗口 · 按键和鼠标 |
@@ -234,6 +292,7 @@ flowchart LR
 | `pal_llm/check.py` · `monitors.py` · `config.py` · `cli.py` | 环境检查 · 显示器 · 设置 · 命令行 |
 | `games/<游戏>/` | `game.toml`（名字、目标、窗口）、`kit.py`（工具包）、`manual.md`（给玩家的说明书）、`tests/` |
 | `games/xianjian/` | 另有 `game.py` 走路对话存读档、`battle.py` 战斗、`world.py` 地图、`vision.py` 识别屏幕 |
+| `games/balatro/` | 另有 `table.py` 开局和窗口、`referee.py` 裁判、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py` |
 | `exam/` | 给工程师出的考题（见下） |
 | `docs/` | 这份说明里的两张截图 |
@@ -242,7 +301,7 @@ flowchart LR
 | `looks/<游戏>/` | 程序从你自己的游戏里学到的图标（不进 git） |
 | `runs/<游戏>/<时间>/` | 每次运行的事件 `steps.jsonl`、画面 `game.mkv`、声音 `sound.mka`、地图、模型看到的每张图（不进 git） |
 
-设置都有默认值，可以在 `.env` 里改：`PAL_GAME`、`PAL_MODEL`、`PAL_EFFORT`（玩家）、`PAL_ENGINEER_EFFORT`、`PAL_AUTH`、`PAL_WINDOW_TITLE`。
+设置都有默认值，可以在 `.env` 里改：`PAL_GAME`、`PAL_MODEL`、`PAL_EFFORT`（玩家）、`PAL_ENGINEER_EFFORT`、`PAL_AUTH`、`PAL_WINDOW_TITLE`、`PAL_CODEX`、`PAL_AGY`。
 
 ## 开发
 
