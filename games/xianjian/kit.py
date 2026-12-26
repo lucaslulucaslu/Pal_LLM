@@ -135,9 +135,13 @@ class Kit(kit.Kit):
             return "全员倒下"
         if not ok:
             return "这一步没做成"
-        if now == "battle" and start != "battle":
+        start = self._fought(start, step)
+        # What the player has said would come is no surprise. "Fight to the end, then map; travel on" was made twice, and stopped
+        # after every fight that was won.
+        expected = step.get("then") == now
+        if now == "battle" and start != "battle" and not expected:
             return "进了战斗"
-        if start == "battle" and now != "battle":
+        if start == "battle" and now != "battle" and not expected:
             return "已经不在战斗中"
         if step.get("then") and now != step["then"]:
             return ""  # said by the shortcut itself
@@ -145,9 +149,18 @@ class Kit(kit.Kit):
             return "有选项或列表开着，要你来选"
         return "人没有走动" if same and step["tool"] in WALKS else ""
 
-    def over(self, start: str, now: str, left: list[dict]) -> str:
+    def since(self, start: str, now: str, step: dict) -> str:
+        return now if step.get("then") else self._fought(start, step)  # that fight is behind us, or a new one has begun, as the player expected
+
+    @staticmethod
+    def _fought(start: str, step: dict) -> str:
+        """Orders that were given were given in a fight, whatever it looked like when the shortcut began: 7 of them began while
+        the map was still fading into the battlefield, 0.07 to 0.32 s before the panels, and stopped after a good round."""
+        return "battle" if step["tool"] in FIGHTS else start
+
+    def over(self, start: str, now: str, step: dict, left: list[dict]) -> str:
         # Orders that are left have nobody to fight any more. Anything else that is left, such as healing, was still wanted.
-        won = start == "battle" and now not in ("battle", "lost") and self.game.fight.ended
+        won = self._fought(start, step) == "battle" and now not in ("battle", "lost") and self.game.fight.ended
         return "已经不在战斗中" if won and all(s["tool"] in FIGHTS for s in left) else ""
 
     # --- the game goes on and is held still -------------------------------------------
@@ -267,7 +280,7 @@ class Kit(kit.Kit):
                 "下指令",
                 "给每个能行动的人各下一条指令，然后看完这一回合，报告打出的数字和体力变化。按出手选择的顺序（头上有 ▲ 的先）排列。"
                 "act：attack 普攻，magic 仙术，joint 合击（全队一起出手，这一回合只下这一条），item 用道具，throw 投掷道具，defend 防御，best 让游戏自动挑最强的仙术，flee 逃跑。"
-                "magic、item、throw 要用 row、col 指明第几行第几列（从整个列表的第一行数起；列表长了会滚动，滚出画面的行也算），name 写它的名字，记录里会用到；不填 row 就只打开列表给你看，报告说列表开着，这个人的指令还没下；排在它后面的也不会下。"
+                "magic、item、throw 要用 row、col 指明第几行第几列（从整个列表的第一行数起；列表长了会滚动，滚出画面的行也算），name 写它的名字，记录里会用到；不填 row 就只打开列表给你看，报告说列表开着，这个人的指令还没下；排在它后面的也不会下。选中后按回车没反应会再按一次，两次列表都没关才报“选不了”。"
                 "x、y 是目标在画面上的位置（敌人或自己人都行），不填就用默认目标。",
                 {"orders": {"type": "array", "items": order}},
                 lambda a: g.battle_orders(a["orders"]),
@@ -286,9 +299,9 @@ class Kit(kit.Kit):
                 picture=lambda: self.world.map_picture((960, 720)),
             ),
             Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。点在走过的格子（绿点）上时，和 travel_to 一样会走已知的出口，比如隔着楼梯的另一层；点在没走过的格子上就直接走过去，不找出口；只有它 3 格以内有走过的格子，而那些格子要经过已知的出口才到得了时，先走出口过去。", spot, self._walk_on_map),
-            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。沿走过的格子走；走过的路断开时，从没走过的格子最少的地方穿过去。走过的格子之间同一步两次被挡，或者在两层路交叉的地方两边都被挡，就改走别的走过的路，可能很远。两层路上下重合一长段时，在哪一层被挡过会分开记住。走过的路要穿过几处共用一张图的房间（比如样子相同的城楼），而直接过去只隔 3 格以内没走过的格子时，先试直接过去，过不去再绕。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
+            Tool("travel_to", "前往", "前往已知的标记或已命名的区域。沿走过的格子走；走过的路断开时，从没走过的格子最少的地方穿过去。走过的格子之间同一步两次被挡，或者在两层路交叉的地方两边都被挡，就改走别的走过的路，可能很远。两层路上下重合一长段时，在哪一层被挡过会分开记住。走过的路要穿过几处共用一张图的房间（比如样子相同的城楼），而直接过去只隔 3 格以内没走过的格子时，先试直接过去，过不去再绕。走过的出口上走不动时，会再等约 3 秒，看是不是要过一会儿才换场景（比如载着人升降的方板）。", {"place": STR}, lambda a: g.travel(a["place"]), move=True),
             Tool("mark_place", "做标记", "给一个位置起名记住：脚下的格子，或当前画面 (x, y) 处的格子。", {"name": STR, **spot}, self._mark, ["name"], picture=False),
             Tool("name_area", "给地方命名", "给当前区域命名。", {"name": STR}, self._name_area, picture=False),
             Tool("save_game", "存档", "存档（只能在地图上）。进度栏位由程序安排。", {"label": STR}, lambda a: g.save_game(a["label"], self._notes()), move=True),
-            Tool("load_game", "读档", "读取一个进度，没存的内容会丢失。", {"slot": INT}, self._load),
+            Tool("load_game", "读档", "读取一个进度，没存的内容会丢失。在标题画面上也能用：会选“旧的回忆”，再选进度。", {"slot": INT}, self._load),
         ]

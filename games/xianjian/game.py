@@ -15,10 +15,14 @@ from pal_llm.pictures import differing, widened
 
 from . import vision
 from .battle import Battle, Round, is_defeat
-from .vision import OUT_H, OUT_W, changed, in_battle, read_text_state, same_text
-from .world import BESIDE, DIRS, KEEP, KNOWN_AREA, RETRY, SAME_PLACE, SURELY_KNOWN, Area, Pos, World, add, dist, tile_at
+from .vision import HERO, OUT_H, OUT_W, changed, in_battle, read_text_state, same_text
+from .world import BESIDE, DIRS, KEEP, KNOWN_AREA, OVER, RETRY, SAME_PLACE, SURELY_KNOWN, Area, Pos, World, add, blind_ahead, dist, tile_at
 
 STEP_TIMEOUT = 0.45  # s without a step while holding an arrow = blocked (one step takes 0.1 s)
+# Pixels in the hero's box that change when he turns towards an obstacle: 23 at least in 500 walks that got nowhere, mostly over 300. While
+# the story held him (2 recordings, in one of them 3 different arrows) and where he faced that way already: 0.
+TURNS = 12
+HELD = "按了不同的方向键，人没有转身，也没有移动（撞到障碍时他会转身）。现在他不听方向键，可能是剧情还在放。刚才在这一格按的不算撞到障碍，没有记红 ×。"
 # Part of the picture that changes within 0.15 s after the arrow was released, where it fits the map badly. On stairs which
 # the game climbs for us 0.24 and more. Of 1600 other walks only 7 ended with so bad a fit, and there it was at most 0.13.
 CARRIED = 0.18
@@ -37,17 +41,43 @@ STAYS = 0.015
 # when the place is first known. In 432 new places of 74 recordings: 0.09 at most all 7 times when the story had gone on to yet
 # another scene. Where it was the same one 0.30 at least: as night had fallen, or a leaf had carried us on; nearly always over 0.8.
 ELSEWHERE = 0.2
+# Part of the picture that differs by more than ANOTHER_BY from the one no map fitted, before it is worth another look at all maps: that
+# takes 1 s with 232 of them. After 364 scene changes into a place we did not know 287 pictures did not change any more at all. In the
+# others somebody walking about or a torch changed 0.023 at most, a scene that went on 0.077 and more. At night the maps' colours are
+# several times as bright as the picture, so even a small difference counts.
+ANOTHER_BY, ANOTHER = 4, 0.04
+# vision.wings, the middle value of a ride. Three flights with a big bird that sets the hero down and is gone: 0.24 and more. In 421
+# other actions where the picture scrolled (leaves, hollow trees, stairs, plain walks) 0.
+FLOWN = 0.12
 MAX_BUMPS = 6  # obstacles to feel out during one walk before asking the model again
 DOOR_TRIES = 3  # old obstacles to try again when no known way is left: a gate was 3 tiles wide, a wall is not worth more
 CN = {"up": "右上", "right": "右下", "down": "左下", "left": "左上"}  # the arrow keys as seen on screen
+ALIKE_AHEAD = "再走下去满屏都是一样的地面，认不出走到了哪里"
 OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
-MAX_RUNS = 30  # straight stretches per walk; a safety net against correcting back and forth forever
+# Steps to try straight on from an exit that was only assumed where we arrived. On the maps of all recordings the way back was found
+# 0 to 3 tiles ahead of there about 700 times, 4 to 7 tiles 17 times and once 10. With 4 steps travel gave those up, one step before the door.
+AS_FAR = 8
+# Straight stretches without getting nearer to the goal or finding a new obstacle; a safety net against correcting back and forth forever.
+# Counted over the whole walk it broke off one of 192 steps and 42 turns through a town that never came to the same tile twice.
+MAX_RUNS = 30
+# A new fight shows the battlefield without wheel and panels for up to 0.19 s (87 fights), after 0.4 s and more of fading. A shortcut that
+# began just then did not know that it was in a fight.
+TO_ARMS = 0.6
+# s until it gets dark after a known exit has let us no further. A platform that goes down with the hero took 1.7 to 2.2 s from his last step
+# on (4 rides); 0.6 s of that are over when we see that he is held.
+SINKS = 3.0
 MAX_WAIT = 60.0  # s; what is waited for ends it earlier: a text, a lost fight
 MAX_RIDE = 40.0  # s the game may carry the hero along before we stop watching; a leaf on a pond took up to 14
 
 
 class Game:
     _behind: np.ndarray | None = None  # what we saw when the last scene change ended in a place we did not know
+    _edge: tuple[Area, Pos, np.ndarray] | None = None  # where _run last stopped before ground that looks the same everywhere, and the picture there
+    # Where an arrow last did nothing at all, not even turn the hero: the area, the tile, how he looked, and for each such arrow whether
+    # the obstacle noted there was a new one
+    _numb: tuple[Area, Pos, np.ndarray, dict[str, bool]] | None = None
+    _turns = False  # have we seen him turn to an obstacle since the program began? Before that, not turning tells nothing
+    flown = False  # was it something in the air that moved the hero on during the last wait_still?
 
     def __init__(self, win, world: World, state_dir: Path | None = None):
         self.win, self.world = win, world
@@ -105,6 +135,11 @@ class Game:
         if kind != "none":
             return "menu" if kind in ("menu", "choice") else "text"
         if self.world.area is None and not self._place(f):
+            end = self.win.now() + TO_ARMS
+            while self.fight.ended and self.win.now() < end:
+                self.win.sleep(0.05)
+                if in_battle(f := self.win.capture()):
+                    self._place(f)  # the fight begins
             return "elsewhere" if self.fight.ended else "battle"
         return "map"
 
@@ -194,6 +229,7 @@ class Game:
         f, begin = self.win.capture(), self.win.now()
         since, end = begin, begin + timeout
         self.darkest, self.ride = float(f.mean()), (0.0, "")
+        beside: list[float] = []
         while self.win.now() < end:
             self.win.sleep(0.1)
             g, now = self.win.capture(), self.win.now()
@@ -204,12 +240,14 @@ class Game:
             if any(moved):
                 since, end = now, min(now + timeout, begin + max(timeout, MAX_RIDE))
                 u, r = moved
+                beside.append(vision.wings(f, g, moved))
                 self.ride = now - begin, (("up" if u > 0 else "down") if abs(u) >= abs(r) else ("right" if r > 0 else "left"))
             elif fades or (changed(f, g) > tol and not vision.only_ripples(f, g)):
                 since = now
             f, before = g, f
             if self.win.now() - since >= still or (enough and not fades and not self.ride[0] and enough(f, before)):
                 break
+        self.flown = bool(beside) and float(np.median(beside)) > FLOWN
         return f
 
     def picture(self) -> Image.Image:
@@ -245,8 +283,8 @@ class Game:
         return False
 
     def compare_maps(self) -> None:
-        """Have we been here before, on another map? Or does this map show two places? Takes a while, so it is done while the
-        game is held."""
+        """Have we been here before, on another map? Or does this map show two places, or steps on ground where nobody could count
+        them? Takes a while, so it is done while the game is held."""
         f = self.win.capture()
         if self.world.area and read_text_state(f).kind == "none":
             if moved := self.world.separate():
@@ -255,6 +293,7 @@ class Game:
                     if (place := s.get("place")) and place[0] == old and tuple(place[1]) in tiles:
                         s["place"] = [new, place[1]]
                 self._write_saves()
+            self.world.tidy_lawn()
             self._rejoin(f)
 
     def _rejoin(self, f: np.ndarray) -> None:
@@ -328,21 +367,51 @@ class Game:
         on = add(seen[1], (int(u / 2), int(r / 2)))
         return on if u % 2 or r % 2 else None, on
 
+    def _held(self, key: str, before: np.ndarray, f: np.ndarray) -> bool:
+        """The arrow has not moved the hero from his tile. Does the story hold him? At an obstacle he turns to it. If he did not, he may
+        have looked that way already, but not two ways at once."""
+        w = self.world
+        area, p, now = w.area, w.pos, f[HERO]
+        assert area
+        turned, in_view = differing(before[HERO], now).sum() >= TURNS, area.shows_hero(self._view(f), p)
+        self._turns = self._turns or bool(turned and in_view)
+        if turned or not in_view or not self._turns:
+            self._numb = None
+            return False
+        if not self._numb or self._numb[0] is not area or self._numb[1] != p or differing(self._numb[2], now).sum() >= TURNS:
+            self._numb = area, p, now.copy(), {}
+        q, tried = add(p, DIRS[key]), self._numb[3]
+        tried.setdefault(key, q not in area.blocked and (p, q) not in area.walls)
+        if len(tried) < 2:
+            return False
+        for k, new in tried.items():
+            if new:
+                area.not_refused(p, DIRS[k])
+                tried[k] = False
+        return True
+
     def _run(self, key: str, n: int, wait: float = 0.0) -> tuple[int, str]:
-        """Hold an arrow until n steps have scrolled by. Returns (steps, "ok"|"blocked"|"cut"|"text").
-        `wait`: so much later than usual the first step may come."""
+        """Hold an arrow until n steps have scrolled by. Returns (steps, "ok"|"blocked"|"held"|"cut"|"text"|"plain"), "held": the hero
+        does not obey the arrows now, "plain": stopped where the ground ahead looks the same everywhere. `wait`: so much later than
+        usual the first step may come."""
         w, win = self.world, self.win
         area, start, d = w.area, w.pos, DIRS[key]
         assert area
+        if self._edge and self._edge[0] is area and self._edge[1] == start and blind_ahead(self._edge[2], d):
+            return 0, "plain"  # with the arrow down we would be a step further out each time
         k, bad, event = 0, 0, "ok"
         sure = start  # the last tile we were on without any doubt
         seen: tuple[np.ndarray, Pos] | None = None  # the last picture that fitted a tile, and that tile
         ride: Pos | None = None  # where the game began to move the hero on by itself
+        before: np.ndarray | None = None  # the first picture: he turns 0.04 s after that at the earliest
         win.key_down(key)
         try:
             progress = win.now() + wait
             while k < n:
                 f = win.capture()
+                before = f if before is None else before
+                if not area.id and in_battle(f):
+                    return k, "cut"  # the throwaway map of walk_legs shows the battlefield itself, so that fits it for good
                 v = self._view(f)
                 q, p, line = self._on_line(v, start, d, range(max(0, k - 1), k + 5))
                 if q >= KNOWN_AREA and p is not None:
@@ -374,6 +443,9 @@ class Game:
                         # Painting takes 0.05 to 0.1 s where the picture ripples or lava glows, 0.01 s elsewhere. Near the
                         # end the arrow would be let go too late, a step too far. The last tile is painted after that.
                         w.stand(area, p, v, q, paint=q > 0.8 and k < n - 1)
+                        if k < n and blind_ahead(v, d):
+                            event = "plain"
+                            break
                 if win.now() - progress > STEP_TIMEOUT:
                     event = "text" if read_text_state(f).kind != "none" else "blocked"
                     break
@@ -381,7 +453,7 @@ class Game:
         finally:
             win.key_up(key)
         if ride is None:
-            f, ride = self._let_go(seen if event in ("ok", "blocked") else None)
+            f, ride = self._let_go(seen if event in ("ok", "blocked", "plain") else None)
         if ride is not None:  # what lies on the way is no ground to walk on, and none of it the way out
             w.pos, w.last = ride, (area.id, ride)
             area.visited.add(ride)
@@ -408,8 +480,15 @@ class Game:
             start = line
             k = max(0, self._along(start, p, d))
             area.walked(start, d, k)
-            if event == "blocked" and k < n:
+            if event != "blocked" or k:
+                self._numb = None
+            if event == "blocked" and not k and before is not None and self._held(key, before, f):
+                event = "held"
+            elif event == "blocked" and k < n:
                 area.refused(p, d)
+            elif event == "plain":
+                self._edge = area, p, v
+                event = "ok" if k >= n else event
         else:
             event = "cut"
         return k, event
@@ -455,6 +534,8 @@ class Game:
         # walked into him and pushed him back through the door. But he may still be on some stairs the game climbs for us: there
         # a picture fits a tile near the end for 0.06 to 0.13 s. So three in a row, 0.16 s in all, have to show the same tile.
         def arrived(g: np.ndarray, before: np.ndarray) -> bool:
+            if fight_on(g, before):
+                return True
             v = self._view(g)
             if not w.came_through(v, self._view(before)):
                 return False
@@ -464,9 +545,11 @@ class Game:
         f = self.wait_still(0.5, 6.0, enough=arrived)
         took, way = self.ride
         # The leaf that carried us here lies where the last bit of the ride came from, whichever way we had stepped on it.
-        self._back = OPPOSITE[way] if way else None
+        # A bird does not wait for us where it has set us down.
+        self._back = "" if self.flown else OPPOSITE[way] if way else None
         ride = f"，被游戏带着移动了约 {took:.0f} 秒" if way else ""
-        for _ in range(6):  # the new scene may still be fading in
+        tried: np.ndarray | None = None  # the last picture that was held against the maps
+        for _ in range(6):  # the new scene may still be fading in, or somebody begins to speak: that took 0.7 s at most once it was still
             if read_text_state(f).kind != "none":
                 # A story that walked the hero on into the new scene before anybody spoke: he does not stand at the door now. Of 9
                 # new places entered with a story it did so in two, and only there the way back was somewhere else (9 steps and more
@@ -476,7 +559,9 @@ class Game:
                 self._look_behind(f)
                 return self.read_dialogue(f"在{name}的 {self._left[1]} 向{CN[key]}走时换了场景，出现了文字。")
             faded = self.darkest < FADED * float(f.mean())
-            if self._place(f, faded=faded):
+            again = tried is not None and changed(tried, f, ANOTHER_BY) <= ANOTHER
+            tried = tried if again else f
+            if not again and self._place(f, faded=faded):
                 w.save()
                 if w.area.id == i and w.area.exits.get(p) != (key, i, w.pos):  # _link found no passage from there to here
                     if not faded:
@@ -498,7 +583,7 @@ class Game:
         self._behind = None if in_battle(f) or f.max(2).mean() < 6 else self._view(f)
 
     def walk_path_to(self, goal: Pos, walked_only: bool = False, better=None, most: int = 10**6, known: float = 1.0) -> tuple[str, Report]:
-        """Returns (status, report); status "arrived" | "blocked" | "cut" | "text".
+        """Returns (status, report); status "arrived" | "blocked" | "held" | "cut" | "text".
         `better` is asked after every bump: is there another way now that we know of this obstacle?
         `most`: give up when it takes more steps than this. `known`: see Area.path."""
         w, bumps, runs, steps, tries = self.world, 0, 0, 0, 0
@@ -506,6 +591,7 @@ class Game:
         start, area = w.pos, w.area
         past = None  # the step that took us too far, if the last run did: which way, from which tile
         look: list[str] = []  # steps to the other side, to see whether another floor crosses here
+        left = 10**6  # the shortest way that was left since the last bump
         while w.pos != goal:
             enough = bumps > MAX_BUMPS  # no more feeling out. But an old obstacle on the straight way may be gone
             path = look or (None if enough else area.path(w.pos, goal, walked_only, known=known))
@@ -520,6 +606,8 @@ class Game:
                 return "blocked", Report(f"停在 {w.pos}，离 {goal} 还差 {dist(w.pos, goal)} 步：{why}。")
             if steps + len(path) > most:
                 return "blocked", Report(f"停在 {w.pos}，离 {goal} 还差 {dist(w.pos, goal)} 步：中间隔着东西，要绕远路，没有接着走。")
+            if not look and len(path) < left:
+                left, runs = len(path), 0
             runs += 1
             if runs > MAX_RUNS:
                 return "blocked", Report(f"停在 {w.pos}，离 {goal} 还差 {dist(w.pos, goal)} 步：来回修正太多次。")
@@ -535,8 +623,15 @@ class Game:
             past = (path[0], add(w.pos, DIRS[path[0]], -1)) if k > n else None
             if event == "text":
                 return "text", self.read_dialogue(f"走到 {w.pos} 时出现了文字。")
+            if event == "held":
+                w.save()
+                return "held", Report(f"停在 {w.pos}，离 {goal} 还差 {dist(w.pos, goal)} 步：{HELD}")
+            if event == "plain":
+                w.save()
+                return "blocked", Report(f"停在 {w.pos}，离 {goal} 还差 {dist(w.pos, goal)} 步：向{CN[path[0]]}{ALIKE_AHEAD}。")
             if event == "blocked":
                 bumps += 1
+                left = 10**6  # the way round it may be longer
                 tries += again
                 look = [OPPOSITE[path[0]]] * area.across(w.pos, DIRS[path[0]])
                 if not look and better and better():
@@ -567,7 +662,9 @@ class Game:
         if event == "text":
             return self.read_dialogue(f"向{CN[key]}走了 {k} 步后出现了文字。")
         w.save()
-        return Report(f"向{CN[key]}走了 {k} 步" + ("，然后被挡住了。" if event == "blocked" else "。"))
+        if event == "held":
+            return Report(f"向{CN[key]}走了 {k} 步：{HELD}")
+        return Report(f"向{CN[key]}走了 {k} 步" + ("，然后被挡住了。" if event == "blocked" else f"，停了下来：{ALIKE_AHEAD}。" if event == "plain" else "。"))
 
     def walk_legs(self, legs: list[tuple[str, int]]) -> Report:
         """Close the text on screen and walk at once, leg after leg, without waiting for the picture to rest or for a place
@@ -590,6 +687,10 @@ class Game:
         if in_battle(f):
             return Report("没有走动：正在战斗。", pages, ok=False)
         known = self._place(f)
+        # To search all maps takes a second. Four recorded fights began meanwhile: the arrows moved the wheel, and were reported as blocked.
+        if not known and in_battle(f := self.win.capture()):
+            self._place(f)  # the fight begins
+            return Report("没有走动：正在战斗。", pages, ok=False)
         if not known and self._left and self.fight.over:  # no fight since we walked in here: a new place, and no enemy to run from
             if r := self._begin_walk():
                 return Report(r.text, pages + r.pages, ok=False)
@@ -611,8 +712,8 @@ class Game:
                     wait = 0.0
                     if event != "ok" or not i:
                         break
-                done.append(f"向{CN[key]}走了 {k} 步" + ("被挡住" if event == "blocked" else ""))
-                if event in ("cut", "text"):
+                done.append(f"向{CN[key]}走了 {k} 步" + ("被挡住" if event == "blocked" else f"停下（{ALIKE_AHEAD}）" if event == "plain" else ""))
+                if event in ("cut", "text", "held"):
                     break
         finally:
             if not known:
@@ -620,7 +721,7 @@ class Game:
                 w.last = last
         if not known and total:  # a battlefield does not scroll. And we are no longer where we came in
             self.fight.over, self._left = True, None
-        text = "，".join(done) + "。"
+        text = "，".join(done) + "。" + (HELD if event == "held" else "")
         if event == "cut" and known:
             rep = self._after_cut(key)
             return Report(text + rep.text, pages + rep.pages)
@@ -629,7 +730,7 @@ class Game:
             return Report(rep.text, pages + rep.pages)
         if known:
             w.save()
-        elif in_battle(self.wait_still(0.5, 3.0) if event == "cut" else self.win.capture()):
+        elif in_battle(self.wait_still(0.5, 3.0, enough=fight_on) if event == "cut" else self.win.capture()):
             text += "进入了战斗。"
         elif event == "cut":
             text += "整个画面变了。"
@@ -642,7 +743,7 @@ class Game:
         if w.area.path(start, goal, walked_only=True) is None:
             for p, key in w.area.shut_doors(start, goal)[:DOOR_TRIES]:
                 status, rep = self.walk_path_to(p, True)
-                if status in ("cut", "text"):
+                if status in ("cut", "text", "held"):
                     return status, rep
                 if status == "blocked":
                     break
@@ -651,6 +752,8 @@ class Game:
                     return event, self._after_cut(key)
                 if event == "text":
                     return event, self.read_dialogue(f"走到 {w.pos} 时出现了文字。")
+                if event == "held":
+                    return event, Report(f"停在 {w.pos}：{HELD}")
                 if k:
                     break  # it is open now
         for _ in range(2):  # whoever stands on a known way may be gone in a moment
@@ -734,21 +837,40 @@ class Game:
             if status == "blocked" and better():
                 continue
             if status == "arrived":
-                k, event = self._run(key, 4)
+                guess = route[0] in w.area.guesses
+                k, event = self._run(key, AS_FAR if guess else OVER)
+                late = event == "blocked" and not guess
+                if late:
+                    event = self._goes_on()
                 if event == "text":
                     return self.read_dialogue("在出口处出现了文字。")
+                if event == "held":
+                    return Report(f"前往{place}：停在出口 {w.pos}：{HELD}")
                 if event != "cut" and door not in w.shut:
                     w.shut.add(door)  # closed for now, or a wrong guess of ours: look for another way
-                    if k == 4:
+                    if k >= OVER:
                         w.areas[door[0]].forget_exit(door[1])  # we walked right over it: there is no exit
                         w.save()
                     if better():
                         continue
-                rep = self._after_cut(key) if event == "cut" else Report(f"{route[0]} 的出口这次没有走通。")
+                rep = self._after_cut(key, route[0] if late else None) if event == "cut" else Report(f"{route[0]} 的出口这次没有走通。")
                 status = "cut" if event == "cut" else "blocked"
             if w.area is None or status != "cut" or rep.pages:
                 return Report(f"前往{place}：{rep.text}", rep.pages)
         return Report(f"没走到{place}：总是在几处地方之间来回，请自己一段一段走。")
+
+    def _goes_on(self) -> str:
+        """We stand in an exit that has taken us on before, and cannot walk any further. Does it only need a moment, like a platform that
+        goes down with us? Returns "cut" when it gets dark, "text", or "blocked" if nothing comes of it."""
+        light, end = float(self.win.capture().mean()), self.win.now() + SINKS
+        while self.win.now() < end:
+            self.win.sleep(0.1)
+            f = self.win.capture()
+            if float(f.mean()) < FADED * light:
+                return "cut"
+            if read_text_state(f).kind != "none":
+                return "text"
+        return "blocked"
 
     # --- talking -------------------------------------------------------------
     def interact(self, direction: str | None) -> Report:
@@ -762,6 +884,10 @@ class Game:
                 return self._after_cut(direction)
             if event == "text":
                 return self.read_dialogue(f"向{CN[direction]}移动时出现了文字。")
+            if event == "held":
+                return Report(f"没有按空格：{HELD}")
+            if event == "plain":
+                return Report(f"没有转向{CN[direction]}，也没有按空格：{ALIKE_AHEAD}。")
             if k:
                 note = f"{CN[direction]}紧邻的格子是空的，所以先往那边走了 {k} 步。"
         before = self.win.capture()
@@ -813,6 +939,8 @@ class Game:
             status, rep = self.walk_path_to(stand, most=most)
             if status in ("cut", "text"):
                 return rep
+            if status == "held":
+                return Report(f"没能走到它旁边。{rep.text}")
             if status == "arrived":
                 r = self.interact(k)
                 return Report(f"走到相隔 {far} 格处，面朝{CN[k]}。{r.text}", r.pages)
@@ -828,7 +956,7 @@ class Game:
             if w.area is not area:
                 break
             status, rep = self.walk_path_to(stand, True, most=most)
-            if status in ("cut", "text"):
+            if status in ("cut", "text", "held"):
                 return Report(text + rep.text, rep.pages)
             if status == "arrived":
                 r = self.interact(k)
@@ -998,7 +1126,7 @@ class Game:
                 text = rep.text
                 pages += rep.pages
             if not prompt or self.fight.ended:
-                self.wait_still(0.3, 3.0)
+                self.wait_still(0.3, 3.0, enough=fight_on)
             # A number may pop up 0.3 s after the words are gone, and stays for 0.5 s. To search 220 maps takes as long: we
             # would not see it. If this is a map far from the last place, all stands still later and we search then.
             if self._place(self.win.capture(), near=prompt and not self.fight.ended):
@@ -1054,7 +1182,10 @@ class Game:
 
     def _close_menus(self) -> None:
         for _ in range(4):
-            if self._cursor(self.MAIN) is None and read_text_state(self.win.capture()).kind not in ("choice", "menu"):
+            f = self.win.capture()
+            if vision.title_open(f):  # esc would begin a new story there
+                return
+            if self._cursor(self.MAIN) is None and read_text_state(f).kind not in ("choice", "menu"):
                 return
             self.win.tap("esc")
             self.win.sleep(0.4)
@@ -1063,6 +1194,11 @@ class Game:
         self._close_menus()  # an open list would take the esc for itself
         # While the map is still fading in after a battle (up to 1.4 s, too faint for wait_still) the game ignores esc.
         for _ in range(4):  # an even number: a menu we cannot read is closed again
+            if vision.title_open(self.win.capture()):  # has a menu of its own; esc would begin a new story
+                if row != 1 or not self._choose(vision.TITLE, 1):
+                    return False
+                self.win.tap("enter")
+                return True
             self.win.tap("esc")
             self.win.sleep(0.4)
             if self._wait_cursor(self.MAIN, timeout=0.6) is not None:
@@ -1101,7 +1237,8 @@ class Game:
             return False, Report(f"进度 {slot} 不是这一局的存档。可读的有：{self.list_saves()}。")
         if not (self._slot_menu(1) and self._choose(self.SLOTS, slot - 1)):
             self._close_menus()
-            return False, Report("读档失败：菜单没打开。")
+            at_title = vision.title_open(self.win.capture())
+            return False, Report("读档失败：" + ("进度列表没打开，现在在标题画面。" if at_title else "菜单没打开。"))
         self.win.tap("enter")
         self._left = None
         self.world.lost()
@@ -1109,12 +1246,22 @@ class Game:
         self.saves[str(slot)]["loaded"] = time.time()
         self._write_saves()
         self.win.sleep(1.0)
-        self._place(self.wait_still(0.6, 6.0))
+        f, end = self.wait_still(0.6, 6.0), self.win.now() + 5
+        while f.max(2).mean() < 6 and self.win.now() < end:  # it was dark for 2 s between the title screen and the first scene
+            f = self.wait_still(0.6, 6.0)
+        self._place(f)
         return True, Report(f"已读取进度 {slot}（{self.saves[str(slot)]['label']}）。")
 
     def list_saves(self) -> str:
         rows = [f"进度{s}：{v['label']} ({time.strftime('%m-%d %H:%M', time.localtime(v['time']))})" for s, v in sorted(self.saves.items())]
         return "；".join(rows) or "无"
+
+
+def fight_on(f: np.ndarray, before: np.ndarray) -> bool:
+    """For wait_still: a fight has begun and waits for our orders. Some enemies never stand still (0.02 to 0.26 of the picture
+    changes), so 298 of 1060 walks that ended in a fight waited more than 2 s for nothing, mostly 6. In 1202 recorded actions
+    (scene changes, fights begun on a walk, fights won) two pictures in a row with panels were never anything but a fight."""
+    return in_battle(f) and in_battle(before)
 
 
 def _sums(path: list[str]) -> list[Pos]:

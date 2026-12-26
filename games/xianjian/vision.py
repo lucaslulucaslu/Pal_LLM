@@ -16,6 +16,7 @@ W, H = 320, 200  # native resolution
 OUT_W, OUT_H = 960, 720  # size of the game picture shown to the model (4:3 like the window)
 SX, SY = OUT_W / W, OUT_H / H
 FEET = (160, 112)  # the camera keeps the hero's feet here
+HERO = np.s_[62:115, 146:176]  # and here is the rest of him
 
 
 def to_native(img: Image.Image) -> np.ndarray:
@@ -62,6 +63,14 @@ def slide(a: np.ndarray, b: np.ndarray) -> tuple[int, int]:
         return 0, 0
     fit, _, best = max((round(same(*h), 2), -i, h) for i, h in enumerate(_SLIDES))
     return best if fit >= 0.9 and 1 - fit < 0.3 * (1 - still) else (0, 0)
+
+
+def wings(a: np.ndarray, b: np.ndarray, moved: tuple[int, int]) -> float:
+    """Part of the picture beside the hero's head that has not moved with the scene from a to b, on the side where it is less:
+    something flies along with him. Companions trail behind him on one side. `moved`: what `slide` says."""
+    u, r = moved
+    dx, dy = 8 * (u + r), 4 * (r - u)
+    return min(changed(a[35 + dy : 80 + dy, x + dx : x + 35 + dx], b[35:80, x : x + 35]) for x in (100, 185))
 
 
 # --- night -----------------------------------------------------------------
@@ -203,6 +212,21 @@ def menu_page_open(frame: np.ndarray) -> bool:
     return any(all(_is(frame[45:120, x], FRAME, 8).mean() > 0.85 for x in side) for side in FRAME_X)
 
 
+TITLE = (125, 189, (102, 119))  # the two rows of the title screen, a new story and old memories: x0, x1, y centres
+CHOSEN = (216, 172, 80)  # the row with the cursor; the other one is in the colour of dialogue text
+
+
+def title_open(frame: np.ndarray) -> bool:
+    """The title screen, with nothing over it: black above, one row gold and the other pale. On all three recorded ones 297 pixels
+    are gold in the first row, 249 pale in the second, and all of the top is black. Of 1455 other pictures 127 were as black
+    there, and none of them had anything gold in one row and pale in the other. The words are there in full colour only while the screen is not fading."""
+    if (frame[:45].max(2) < 12).mean() < 0.97:  # a list of saved games opens there
+        return False
+    x0, x1, ys = TITLE
+    gold, pale = ([int(_is(frame[y - 7 : y + 8, x0:x1], c).sum()) for y in ys] for c in (CHOSEN, BODY))
+    return any(gold[i] >= 150 and pale[1 - i] >= 125 for i in (0, 1))
+
+
 def in_battle(frame: np.ndarray, was_night: bool = False) -> bool:
     """The first fighter's HP panel is on screen: solid dark brown behind the numbers. The colour alone proves nothing: one
     battlefield is speckled with it (38% of these pixels), but never more than 25 in a row; on a panel it is 40 or more.
@@ -265,9 +289,9 @@ class TextState:
 
 
 def read_text_state(frame: np.ndarray) -> TextState:
-    if menu_page_open(frame):
+    if menu_page_open(frame) or title_open(frame):  # taken for speech, the title was "read" with space: a new story began
         return TextState("menu", True)
-    st = _read_text(daylight(frame))
+    st =_read_text(daylight(frame))
     # While the HP panel shows, a battle command is being chosen: text is a list of commands, not speech.
     return TextState("menu", True) if st.kind != "none" and in_battle(frame) else st
 

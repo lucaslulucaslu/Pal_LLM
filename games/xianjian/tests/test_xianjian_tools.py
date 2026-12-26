@@ -100,6 +100,43 @@ def test_a_fight_that_is_won_is_no_failure(box, hp, at):
     assert ("后面的步骤用不着了" in r.text) == (at == 1) and box.shortcuts.all["sweep"]["stopped"] == 0
 
 
+def test_a_shortcut_that_begins_before_the_wheel_is_there(box):
+    """The battlefield was there, wheel and panels came 0.1 s later. It did not count as a fight, so the step after the victory was tried."""
+    box.kit.game.walk_steps("up", 1)
+    box.kit.world.lost()  # the battlefield was the last picture the player got
+    box.kit.win.fight = FakeFight(enemies=((40, 60, 20),), blow=1, bare=0.25)
+    make(box, "sweep", step("battle_orders", orders=[ATTACK, ATTACK]), step("battle_round", key="a"))
+    r = use(box, "sweep")
+    assert r.ok and "做到第 1 步" in r.text and "已经不在战斗中" in r.text and "没做成" not in r.text, r.text
+    assert box.shortcuts.all["sweep"]["stopped"] == 0
+
+
+@pytest.mark.parametrize("hp, times, said, rounds", [(200, 1, "做完了", 2), (200, 2, "做完了 2 遍", 4), (20, 1, "做到第 1 步（battle_orders）为止：已经不在战斗中", 1)])
+def test_a_shortcut_that_begins_while_the_map_fades_into_a_fight(box, hp, times, said, rounds):
+    """The map was still to be seen, the panels came 0.26 s later. After a good round it stopped: "进了战斗"."""
+    box.kit.game.walk_steps("up", 1)
+    look, begun = box.kit.game.situation, []
+
+    def situation():
+        if begun:
+            return look()
+        begun.append(look())
+        box.kit.win.fight = FakeFight(enemies=((40, 60, hp),), blow=1, bare=0.25)
+        return begun[0]
+
+    box.kit.game.situation = situation
+    make(box, "sweep", *[step("battle_orders", orders=[ATTACK, ATTACK])] * 2)
+    r = use(box, "sweep", times)
+    assert begun == ["map"] and r.ok and said in r.text and r.text.count("指令：") == rounds, r.text
+    assert box.shortcuts.all["sweep"]["stopped"] == 0
+
+
+def test_a_strange_place_is_no_fight(box):
+    box.kit.world.lost()
+    box.kit.win.rooms[1] = box.kit.win.rooms[2]
+    assert box.kit.situation() == "elsewhere"
+
+
 def test_repeating_until_the_fight_is_won_is_no_failure(box):
     r = fight(box, 80, step("battle_orders", orders=[ATTACK, ATTACK]), times=10)
     assert r.ok and "做到第 3 遍第 1 步" in r.text, r.text
@@ -114,6 +151,37 @@ def test_all_steps_done_and_the_next_fight_has_begun(box):
 def test_steps_for_after_the_fight_were_not_done(box):
     r = fight(box, 20, step("battle_orders", orders=[ATTACK, ATTACK]), step("save_game", label="won"))
     assert not r.ok and "停在第 1 步" in r.text and "已经不在战斗中" in r.text and box.shortcuts.all["sweep"]["stopped"] == 1, r.text
+
+
+def test_a_fight_that_ends_as_expected_does_not_stop_it(box):
+    """"Fight to the end, then map; travel on": it stopped after the fight, and the player threw it away. Nor does it stop later on."""
+    right, up = step("walk_steps", direction="right", steps=2), step("walk_steps", direction="up", steps=1)
+    r = fight(box, 20, step("battle_round", "map", key="a"), right, up)
+    assert r.ok and "做完了" in r.text and box.kit.win.pos == (2, 2) and box.shortcuts.all["sweep"]["stopped"] == 0, r.text
+
+
+def ambushed(box):
+    """An enemy is met at the end of the first walk."""
+    walk, more = box.moves["walk_steps"], [FakeFight(enemies=((40, 60, 20),), blow=1)]
+
+    def go(args):
+        rep = walk(args)
+        box.kit.win.fight = more.pop() if more else None
+        return rep
+
+    box.moves["walk_steps"] = go
+
+
+def test_the_next_fight_stops_it_unless_it_is_expected(box):
+    ambushed(box)
+    r = fight(box, 20, step("battle_round", "map", key="a"), step("walk_steps", direction="right", steps=1), times=4)
+    assert "停在第 1 遍第 2 步" in r.text and "进了战斗" in r.text and box.kit.win.fight and not box.kit.win.fight.log, r.text
+
+
+def test_fights_on_the_way_until_there_are_no_more(box):
+    ambushed(box)
+    r = fight(box, 20, step("battle_round", "map", key="a"), step("walk_steps", "battle", direction="right", steps=1), times=4)
+    assert "停在第 2 遍第 2 步" in r.text and "应该在战斗中，现在却是在地图上" in r.text and box.kit.win.pos == (1, 2), r.text
 
 
 def test_a_lost_fight_is_a_failure(box):

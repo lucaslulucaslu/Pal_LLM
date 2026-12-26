@@ -18,7 +18,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .vision import FEET, OUT_H, OUT_W, SX, SY, H, W, font
+from pal_llm.pictures import differing
+
+from .vision import FEET, HERO, OUT_H, OUT_W, SX, SY, H, W, font
 
 Pos = tuple[int, int]
 DIRS: dict[str, Pos] = {"up": (1, 0), "right": (0, 1), "down": (-1, 0), "left": (0, -1)}
@@ -87,7 +89,21 @@ ALIKE = 12.0  # colour distance below which two floors count as the same kind
 SAME_FLOOR = 6.0
 USUAL = 0.05
 UNTRIED, ENDS, UNSURE = (70, 140, 255), (255, 150, 0), (190, 90, 220)  # their colours on the big map
+# Steps walked straight on over an assumed exit that show there is none, the same as when travel tries it. With 3 the real one was often
+# right there: for 8 of the 13 with just 3 walked beyond, on the latest maps. On those stored with 58 recordings 4 and more were
+# walked beyond 10 exits assumed to lead to another area, and none of these was ever walked. Of 312 exits that were walked, on the
+# maps of the second game, only one has so much walked ground beyond it, on a bridge.
+OVER = 4
 BESIDE = 3  # steps. Ground this close to where we walked was in full view and leads nowhere by itself
+# How well a picture fits itself one step aside, see _plain. On the lawn outside a wood every tile looks the same: steps were taken for
+# obstacles, and we were up to 14 tiles from where we thought. On the way out it was 0.94, 0.96, 0.96 and we still knew the tile, then
+# 0.985 and more and we did not. Of 99,000 walked tiles on the other maps of two games the plainest had 0.912, a yard at night, and
+# of 4800 recorded pictures 0.929, the red carpet of a throne hall.
+PLAIN = 0.936
+# Pixels in the hero's box that differ from the map drawn from other tiles. Behind a wall or a tree top 0 (8 times), with only his head in
+# sight 66 to 73 (3 times), in full view 338 and more (17 times). Whoever is hidden cannot be seen to turn.
+IN_VIEW = 200
+ALL_PLAIN = 0.98  # we are out there already, from a saved game for example: no way is better than another, so none is refused
 
 
 def add(p: Pos, d: Pos, n: int = 1) -> Pos:
@@ -298,6 +314,13 @@ class Area:
         slid = self._rippling(b, _mask[s], (x0, y0, x1, y1))
         return slid if slid > (q if q >= 0.5 else SWAYING) else q
 
+    def shows_hero(self, frame: np.ndarray, p: Pos) -> bool:
+        """Is he in full view on tile p, or hidden behind something? False as well if we do not know what is behind him."""
+        self._fit(p)
+        x, y = self._corner(p)
+        canvas, seen = self.canvas[y : y + H, x : x + W][HERO], self.seen[y : y + H, x : x + W][HERO]
+        return int((differing(canvas, frame[HERO]) & seen).sum()) >= IN_VIEW
+
     def _rippling(self, b: np.ndarray, mask: np.ndarray, box: tuple[int, int, int, int]) -> float:
         x0, y0, x1, y1 = box
         canvas, seen = (np.pad(m[y0:y1:4], ((0, 0), (RIPPLE, RIPPLE), *((0, 0),) * (m.ndim - 2))) for m in (self.canvas, self.seen))
@@ -358,6 +381,14 @@ class Area:
                 self.floor = len(self.floors) if self.floors[-1] is mine else 0
                 shared = self.floors[-1] - self._only(self.floors[-1])
                 self.walls = {(a, b) for a, b in self.walls if (a in shared) == (b in shared)}  # no railing: from the other floor it goes
+
+    def not_refused(self, p: Pos, d: Pos) -> None:
+        """Take back what `refused` has noted: there the hero could not move at all."""
+        q = add(p, d)
+        for tiles in (self.blocked, self.bumped, self.busy):
+            tiles.discard(q)
+        self.held = [step for step in self.held if step != (p, q)]
+        self.walked(p, d, 1)
 
     # --- floors that cross ------------------------------------------------
     def _crossed(self, floor: set[Pos], p: Pos, d: Pos) -> bool:
@@ -560,6 +591,75 @@ class Area:
         self.canvas = self.canvas * self.seen[..., None]
         self._patterns = None
 
+    def _plain_tiles(self) -> set[Pos]:
+        """Walked tiles from where the map shows PLAIN ground all over: _plain for all of them at once."""
+        for p in self.visited:
+            self._fit(p)
+        cut = np.s_[self.origin[1] % 4 :: 4, self.origin[0] % 4 :: 4]  # a step moves the picture by multiples of 4
+        px, seen, mask = self.canvas[cut].astype(np.int16), self.seen[cut], _mask[::4, ::4]
+        out = set(self.visited)
+        for a, b in ((np.s_[2:, :-4], np.s_[:-2, 4:]), (np.s_[:-2, :-4], np.s_[2:, 4:])):
+            ok = seen[a] & seen[b] & (np.maximum(px[a], px[b]).max(2) > DARK)
+            same, show = ok & (np.abs(px[a] - px[b]).max(2) <= 14), mask[a] & mask[b]
+            for p in tuple(out):
+                x, y = (v // 4 for v in self._corner(p))
+                part = np.s_[y : y + H // 4 - 2, x : x + W // 4 - 4]
+                n = (ok[part] & show).sum()
+                if n < 350 or (same[part] & show).sum() < PLAIN * n:
+                    out.discard(p)
+        return out
+
+    def _mow(self, tiles: set[Pos]) -> None:
+        """Where all these tiles show is plain ground, draw it over what stands there by itself: a friend, or a bit of a wood that is
+        somewhere else. What reaches beyond, like the edge of the wood itself, stays. Anything real is drawn again when next seen."""
+        self._patterns = None
+        known = self.views(tiles) & self.seen
+        ys, xs = np.nonzero(known)
+        at, grass = ys % 16 * 32 + xs % 32, np.zeros((512, 3), np.uint8)  # the ground repeats like this
+        for i in range(512):
+            if len(px := self.canvas[ys[at == i], xs[at == i]]):
+                grass[i] = np.median(px, axis=0)
+        h, w = (n // CELL for n in self.seen.shape)
+        rows, cols = np.indices((h * CELL, w * CELL), np.int32)
+        lawn = grass[rows % 16 * 32 + cols % 32]
+        off = self.seen[: h * CELL, : w * CELL] & (np.abs(self.canvas[: h * CELL, : w * CELL].astype(np.int16) - lawn).max(2) > 14)
+        strange, inside = (m[: h * CELL, : w * CELL].reshape(h, CELL, w, CELL) for m in (off, known))
+        strange, inside = strange.any((1, 3)), inside.all((1, 3))
+        for start in np.argwhere(strange & inside).tolist():
+            queue = [tuple(start)] if strange[tuple(start)] else []
+            for i, j in queue:
+                for n in ((i + di, j + dj) for di in (-1, 0, 1) for dj in (-1, 0, 1)):
+                    if 0 <= n[0] < h and 0 <= n[1] < w and strange[n]:
+                        strange[n] = False
+                        queue.append(n)
+            if all(inside[n] for n in queue):
+                for i, j in queue:
+                    part = np.s_[i * CELL : (i + 1) * CELL, j * CELL : (j + 1) * CELL]
+                    self.canvas[part] = lawn[part]
+
+    def lost_out_there(self) -> set[Pos]:
+        """Walked tiles amid ground that looks the same everywhere, see PLAIN: older programs did not notice when they no longer knew the
+        tile there. The first such tile from ground we can tell apart is right, walks stop there now. On the latest 211 maps, 45,000 tiles, only the lawn outside that wood has any."""
+        def beyond() -> set[Pos]:
+            plain = self._plain_tiles()
+            return {p for p in plain if not any(add(p, d) in self.visited - plain for d in DIRS.values())} - set(self.exits)
+
+        if not (tiles := beyond()):
+            return tiles
+        self._mow(tiles)  # friends drawn there hide how plain it is
+        return beyond()
+
+    def forget_tiles(self, tiles: set[Pos]) -> int:
+        """We do not know that we walked there, nor that we bumped into anything from there. What the map shows stays: a saved game from
+        there is still found by it. Returns how many obstacles are gone."""
+        self.forget_floors()
+        self.visited = self.visited - tiles
+        near = {q: [add(q, d) for d in DIRS.values()] for q in self.blocked}
+        gone = {q for q, ps in near.items() if tiles.intersection(ps) and not self.visited.intersection(ps)}
+        self.blocked = self.blocked - gone
+        self.walls = {step for step in self.walls if not tiles.intersection(step)}
+        return len(gone)
+
     def double(self, p: Pos, q: Pos) -> Pos | None:
         """Is the place around p drawn a second time around q? Then how far apart the two drawings are. Asked of tiles that walked
         ground leads to from p, 10 to 40 steps away, where p's side alone fills the screen: they all have to say the same."""
@@ -655,8 +755,19 @@ class Area:
     # --- routes -----------------------------------------------------------
     def forget_exit(self, p: Pos) -> None:
         """There is no exit at tile p, and so none that was only assumed either."""
-        del self.exits[p]
+        self.exits.pop(p, None)  # on the way to it World.save may have found out already
         self.guesses.discard(p)
+
+    def refuted(self) -> set[Pos]:
+        """Exits only assumed, where we have walked on in their direction and bumped into something before OVER steps. The map keeps what we
+        bumped into, so this is still known in the next game."""
+        out = set()
+        for t in self.guesses & set(self.exits):
+            line = [add(t, DIRS[self.exits[t][0]], n) for n in range(1, OVER + 1)]
+            end = next((q for q in line if q not in self.visited), None)
+            if end in self.blocked:
+                out.add(t)
+        return out
 
     def _ways_out(self) -> set[Pos]:
         """Tiles that take us off the map as soon as we step on them. An exit is kept with the last tile seen before the
@@ -851,6 +962,7 @@ class World:
         self._compared: dict[int, set[Pos]] = {}  # where we looked for the same place in other areas
         self._twins: dict[tuple[int, int, Pos], int] = {}  # (area, other area, offset) → times seen
         self._checked: set[int] = set()  # areas where separate has looked
+        self._tidied: set[int] = set()  # areas where tidy_lawn has looked
         self.mended: set[int] = set()  # areas put right by _forget_doubles, to be stored together
         self.moved: dict[tuple[int, Pos], tuple[int, Pos]] = {}  # (area, tile) it took off a map → where that really is, for the saves
         self.joined: dict[int, tuple[int, Pos]] = {}  # area that is gone → where its tiles are now, until Game has read it
@@ -943,6 +1055,15 @@ class World:
             if any(to == i and dist(at, q) <= 4 and add(DIRS[way_in[0]], DIRS[j]) == (0, 0) for j, to, at in walked):
                 a.forget_exit(t)
 
+    def _forget_walked_over(self, a: Area) -> None:
+        """A way back was assumed where we arrived, and we have walked OVER steps on from there in its direction: there is no exit.
+        One within the same map stays: a bridge where the picture goes dark is walked ground on both sides."""
+        for t in a.guesses & set(a.exits):
+            k, i, _ = a.exits[t]
+            line = [add(t, DIRS[k], n) for n in range(OVER + 1)]
+            if i != a.id and a.visited.issuperset(line[1:]) and not a.walls.intersection(zip(line, line[1:])):
+                a.forget_exit(t)
+
     def _forget_doubles(self) -> None:
         """A bridge was once taken for another that looks the same, and the whole town behind it drawn a second time, beside itself on
         its own map, until a step led "out" of the second drawing into the first. Such an exit is known by what lies around it: the same
@@ -999,7 +1120,10 @@ class World:
             self.mended.add(b.id)
 
     def save(self, *others: Area) -> None:
-        """Save the area we are in, and any others that changed."""
+        """Save the area we are in, and any others that changed. Every walk ends here, so this is where an assumed exit is given up,
+        and one on an older map as soon as we get there."""
+        if self.area:
+            self._forget_walked_over(self.area)
         if self.folder and self.area:
             others = (*others, *(self.areas[i] for i in self.mended if i in self.areas))
             self.mended.clear()
@@ -1228,6 +1352,21 @@ class World:
         self.save(*changed)
         return a.id, tiles, b.id
 
+    def tidy_lawn(self) -> None:
+        """Take off the map we are on what was noted where all the ground looks the same. Not while we stand there ourselves."""
+        a = self.area
+        if not a or a.id in self._tidied or self.news:  # one piece of news at a time
+            return
+        tiles = a.lost_out_there()
+        if self.pos in tiles:
+            return
+        self._tidied.add(a.id)
+        if tiles:
+            n = a.forget_tiles(tiles)
+            a.tread(None, self.pos, True)
+            self.news = f"程序从{a.label}的图上去掉了 {len(tiles)} 个走过的格子和 {n} 处障碍：那里满屏都是一样的地面，以前记的位置不准。别的格子坐标没有变。"
+            self.save()
+
     # --- longer routes ------------------------------------------------------
     def connect(self, i: int, p: Pos, k: str, to: int, q: Pos) -> None:
         """Walking off area i at tile p in direction k leads to tile q of area `to`."""
@@ -1276,6 +1415,10 @@ class World:
         tries = [(self._route, shut), (self._route, wrong), (self._area_route, shut), (self._area_route, self.astray), (self._area_route, set())]
         if any(a.floors for a in self.areas.values()):  # what we know about them may be wrong
             tries[2:2] = [(self._any_floor, shut), (self._any_floor, wrong)]
+        # A refuted one may still be a door that was shut then, so it is only put off, not forgotten: as soon as nothing but gaps in the
+        # walked ground would be left without it, it counts as before.
+        if refuted := {(i, p) for i, a in self.areas.items() for p in a.refuted()}:
+            tries[:0] = [(self._route, shut | refuted), (self._route, wrong | refuted)]
         for find, shut in tries:
             if (way := find(goal, tile, shut)) is not None:
                 here = self.area
@@ -1530,6 +1673,27 @@ def _patterns(px: np.ndarray, known: np.ndarray) -> np.ndarray:
         h = ((h ^ (h >> np.uint32(15))) + c[:, i : i + n]) * np.uint32(2654435761)
         ok &= known[:, i : i + n]
     return (h >> np.uint32(32 - PATTERN_BITS))[ok]
+
+
+def _plain(frame: np.ndarray, d: Pos, n: int = 0) -> float:
+    """How well does the part of a picture that is still on screen n steps on in direction d fit itself one step aside? The lower one
+    of both axes: along the edge of a street every step looks alike, but not across it."""
+    dx, dy = (n * v for v in to_px(d))
+    part = np.s_[max(0, dy) : H + min(0, dy), max(0, dx) : W + min(0, dx)]
+    f, mask, out = frame[part], _mask[part], []
+    for a, b in ((np.s_[8::4, :-16:4], np.s_[:-8:4, 16::4]), (np.s_[:-8:4, :-16:4], np.s_[8::4, 16::4])):
+        p, q = f[a].astype(np.int16), f[b].astype(np.int16)
+        ok = mask[a] & mask[b] & (np.maximum(p, q).max(2) > DARK)
+        if ok.sum() < 350:
+            return 0.0
+        out.append(float((np.abs(p - q).max(2) <= 14)[ok].mean()))
+    return min(out)
+
+
+def blind_ahead(frame: np.ndarray, d: Pos) -> bool:
+    """Would the picture soon no longer show where we are, if we walk on in direction d?"""
+    here = _plain(frame, d)
+    return PLAIN <= here < ALL_PLAIN and _plain(frame, d, 3) > here
 
 
 def _around(ps: set[Pos], n: int) -> set[Pos]:

@@ -41,7 +41,7 @@ def number(f, value, x, y, colour):
 class FakeFight:
     PLACES = [(240, 90), (275, 120)]
 
-    def __init__(self, enemies=((40, 60, 100), (90, 50, 60)), party=((100, 100, 50, 50), (80, 80, 90, 90)), blow=10, last_page=None, spells=SPELLS):
+    def __init__(self, enemies=((40, 60, 100), (90, 50, 60)), party=((100, 100, 50, 50), (80, 80, 90, 90)), blow=10, last_page=None, spells=SPELLS, bare=0.0):
         self.enemies = [list(e) for e in enemies]  # x, y, HP
         self.party = [list(p) for p in party]
         self.spells = spells
@@ -61,6 +61,7 @@ class FakeFight:
         self.stare = 0.0  # so long nothing moves after the blows
         self.failed = None  # so long into the next round "no effect" comes up for 0.7 s, and the blows after it wait
         self.note_t = -1.0
+        self.bare, self.since = bare, None  # so long after the first picture there are no wheel and no panels yet
 
     @property
     def won(self):
@@ -147,6 +148,7 @@ class FakeFight:
 
     def tick(self, t):
         self.t = t
+        self.since = t if self.since is None else self.since
         # A single enemy is chosen by the game itself: for a moment neither wheel nor list shows.
         if self.mode == "aim" and self.act not in ("heal", "item") and len(self.enemies) == 1:
             self.aim_t = self.aim_t or t
@@ -188,6 +190,8 @@ class FakeFight:
             if self.speech is None and int(self.t * 20) % 8 == 0:
                 f[60:85, 80:180] = BOX  # flames that look like a message for one picture
             f[100:115, 130:160] = int(self.t * 10) % 2 * 90  # something always moves
+            return f
+        if self.since is not None and self.t - self.since < self.bare:
             return f
         for i, (hp, top, mp, top_mp) in enumerate(self.party):
             x = 118 + 77 * i

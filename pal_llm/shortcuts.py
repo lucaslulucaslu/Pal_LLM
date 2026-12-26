@@ -105,7 +105,7 @@ class Shortcuts:
                 pages += new
                 same = ok and not acted and step["tool"] not in kit.waits and kit.same(before, kit.mark())  # may take a second
                 well = ok and step.get("then") in (None, now)
-                if well and (over := kit.over(start, now, s["steps"][i:])):
+                if well and (over := kit.over(start, now, step, s["steps"][i:])):
                     break
                 if well and news and i == len(s["steps"]) and round_ == times:
                     break  # nothing is left that it could keep us from, and the report of this step tells it
@@ -116,6 +116,7 @@ class Shortcuts:
                     stop = "已经做了很久"
                 if stop:
                     break
+                start = kit.since(start, now, step)
             if stop or over:
                 break
             done += 1

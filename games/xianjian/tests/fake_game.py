@@ -5,7 +5,7 @@ from fake_fight import FakeFight, number
 
 from games.xianjian.battle import CREAM
 from games.xianjian.game import Game
-from games.xianjian.vision import BODY, BOX, CENTRE, FEET, FRAME, NAME, H, W
+from games.xianjian.vision import BODY, BOX, CENTRE, FEET, FRAME, HERO, NAME, H, W
 from games.xianjian.world import DIRS, add, to_px
 from pal_llm.controls import Hands
 
@@ -31,10 +31,12 @@ class FakeWindow:
         self.room, self.pos, self.key, self.next_step = 1, (0, 0), None, 0.0
         self.holes: dict = {}  # like doors, but we are seen standing in them for a moment before the picture changes
         self.sink = None  # when we fall through the hole we stand in
+        self.hold_up = 0.3  # s until then
         self.stairs: dict = {}  # like doors, but first the game itself walks us up for a while, not from tile to tile
         self.climb = None  # when it began to do so
         self.leaves: dict = {}  # (room, tile) -> the steps, one letter of u r d l each, that a leaf there carries us, 0.1 s for half a step
         self.ride = None  # when it set off with us
+        self.birds: set = set()  # those of the leaves that are birds: wings on both sides of us, and gone when we are down
         self.rails: set = set()  # (room, tile, next tile): no step from one to the other
         self.cries: set = set()  # (room, tile) where a short "…!!" comes up once and holds us until space is pressed
         self.cry = False
@@ -48,6 +50,7 @@ class FakeWindow:
         self.lose_taps = 0
         self.taps: list[str] = []
         self.facing = "right"
+        self.turned = (-1.0, "right")  # when he turned, and from where: it shows a moment later
         self.fade_until = -1.0
         self.menu = False
         self.rows = [0]  # chosen row of the main menu, then of the system menu and the list of slots if they are open
@@ -59,6 +62,8 @@ class FakeWindow:
         self.deaf = 0.0  # so long after them the arrows do nothing
         self.hunter = None  # so long after them somebody beside us attacks again
         self.deaf_until, self.attack = -1.0, None
+        self.stunned = False  # the story goes on: the arrows neither move nor turn the hero
+        self.behind: set = set()  # (room, tile) where something hides him
         self.flicker = (-1.0, -1.0)  # picture gone for a moment, game goes on
         self.colours = lambda f: f  # the colour scheme: night, a flashback…
 
@@ -94,7 +99,10 @@ class FakeWindow:
         return int(p[0]) if p[0] % 1 == 0 else p[0], int(p[1]) if p[1] % 1 == 0 else p[1]
 
     def _step(self):
-        self.facing = self.key
+        if self.stunned:
+            return
+        if self.facing != self.key:
+            self.turned, self.facing = (self.t, self.facing), self.key
         if self.ride is not None or self.pages or self.cry or self.menu or self.sink or self.climb or self.fight or self.t < max(self.fade_until, self.deaf_until):
             return
         q = add(self.pos, DIRS[self.key])
@@ -107,7 +115,7 @@ class FakeWindow:
                 self.cries.discard((self.room, q))
                 self.cry = True
             if (self.room, q) in self.holes:
-                self.sink = self.t + 0.3
+                self.sink = self.t + self.hold_up
             if (self.room, q) in self.stairs:
                 self.climb = self.t
             if (self.room, q) in self.leaves:
@@ -216,7 +224,12 @@ class FakeWindow:
         up = 2 * int((self.t - self.climb) * 32) if self.climb else 0  # 64 px a second to the right and as many up
         x, y = 500 + dx + up, 350 + dy - up
         f = self.rooms[self.room][y : y + H, x : x + W].copy()
-        f[60:115, 145:178] = (230, 230, 230)  # hero
+        if self.ride is not None and (self.room, self.pos) in self.birds:
+            f[40:75, 100:220] = self.rooms[self.room][:35, :120]
+        if (self.room, self.pos) not in self.behind:
+            f[60:115, 145:178] = (230, 230, 230)  # hero
+            i = list(DIRS).index(self.facing if self.t - self.turned[0] > 0.02 else self.turned[1])
+            f[HERO][8:14, 7 * i : 7 * i + 6] = 40  # his face
         if self.menu:
             for (x0, x1, ys), row in zip(MENUS, self.rows):
                 f[ys[0] - 12 : ys[-1] + 13, x0 - 10 : x1 + 10] = BOX

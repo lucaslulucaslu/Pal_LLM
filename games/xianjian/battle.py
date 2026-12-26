@@ -428,9 +428,15 @@ class Battle:
             if not self._choose(row, col):
                 return False, f"{name}的列表里移不到第 {row} 行第 {col} 列"
             name = o.get("name") or f"{name}({row},{col})"
-            self.win.tap("enter")
-            if self._until(lambda f: self.state(f) != "list", 1.0) is None:
-                return False, f"{name}选不了（真气不够，或现在不能用）"
+            # A key may get lost while the game stutters. When it is heard, the list is gone within 0.25 s of getting to the
+            # entry (about 300 orders measured), so after 1 s it is not just late: a late one and a second one would give
+            # the next fighter's order too. On an entry that cannot be used the second one does nothing.
+            for _ in range(2):
+                self.win.tap("enter")
+                if self._until(lambda f: self.state(f) != "list", 1.0) is not None:
+                    break
+            else:
+                return False, f"{name}选不了：按了两次回车，列表都还开着（可能是真气不够，或现在不能用）"
         f = self._until(lambda f: given(f) or self.state(f) == "aim", 1.5)
         if f is None:
             return False, f"{name}没有反应"
