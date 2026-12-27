@@ -83,6 +83,21 @@ def test_others_may_think_for_three_seconds(sample):
     assert "蓝格亮着" in rep.text
 
 
+@pytest.mark.parametrize("name, why, before", [("fight_won", "战斗结束", 0.9), ("talk_who", "对话框", 0.2), ("fight_blue_cave", "蓝格亮着", 0.3)])
+def test_what_has_just_come_when_the_time_is_up_is_not_reported_as_missing(sample, name, why, before):
+    """Twice the page after a fight had been there for 0.9 s."""
+    rep, win = wait((sample("fight_auto"), 30 - before), (sample(name), 99), seconds=30)
+    assert rep.ok and why in rep.text and 30 <= win.t < 30.5
+
+
+def test_what_goes_again_or_never_rests_does_not_keep_it_waiting(sample):
+    auto, a, b = sample("fight_auto"), sample("fight_blue_cave"), sample("fight_blue_sand")
+    rep, win = wait((auto, 5.8), (a, 0.4), (auto, 99), seconds=6)
+    assert not rep.ok and "没等到" in rep.text and win.t < 6.5
+    rep, win = wait((auto, 5.8), *[(a, 0.3), (b, 0.3)] * 20, seconds=6)
+    assert not rep.ok and "没等到" in rep.text and 9 <= win.t < 9.3
+
+
 def test_it_gives_up_after_the_time_that_was_asked_for(sample):
     rep, win = wait((sample("fight_auto"), 99), seconds=6, pictures=0)
     assert not rep.ok and "没等到" in rep.text and 6 <= win.t < 6.3 and not rep.pages

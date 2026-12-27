@@ -52,6 +52,18 @@ def test_a_step_that_sets_something_going(sample):
     assert not Kit(Film([first, sample("fight_others"), sample("fight_others_near")])).same(before, first)
 
 
+def test_a_gathering_is_seen_when_its_button_goes(sample):
+    """The key was pressed beside a flower: for 2 s only the hero moved, and a shortcut stopped there though all went well."""
+    before, first, *rest = (sample(f"gather_{n}") for n in ("before", "0", "1", "2", "2", "done"))
+    assert not Kit(Film([first, *rest])).same(before, first)
+
+
+def test_a_key_that_leaves_the_button_there_did_nothing(sample):
+    before, *there = (sample(f"gather_{n}") for n in ("before", "0", "1", "2"))
+    win = Film(there)
+    assert Kit(win).same(before, there[0]) and win.t < 3.5
+
+
 class Meadow(FakeWindow):
     """The little game with grass that sways on a tenth of the field, all the time."""
 

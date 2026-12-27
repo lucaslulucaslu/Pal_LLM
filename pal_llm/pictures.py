@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import io
+from collections.abc import Collection
 from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+GROUND = (0, 90, 140)  # of a sheet, between its pictures
 
 
 def differing(a: np.ndarray, b: np.ndarray, by: int = 24) -> np.ndarray:
@@ -56,14 +59,37 @@ def rulers(img: Image.Image, every: int = 120) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
 
-def strips(pages: list[np.ndarray], width: int = 1280, height: int = 1500) -> Image.Image:
-    """Several pictures of the same screen on one sheet, numbered: only the part that changes between them if that is
-    small (the text in a box), else all of them made smaller."""
+def strips(pages: list[np.ndarray], width: int = 1280, height: int = 1500, whole: Collection[tuple] = ()) -> Image.Image:
+    """Several pictures on one sheet, numbered in their order. Those of one size are compared and stand together, the sizes one
+    below the other: one report may have whole screens and parts of them. If that gets too high, all are made smaller alike.
+    `whole`: shapes of pictures of which nothing is to be cut off, because what stays the same in them matters too."""
+    sizes: dict[tuple, list[int]] = {}
+    for i, p in enumerate(pages):
+        sizes.setdefault(p.shape, []).append(i)
+    ims = [_alike([pages[i] for i in group], group, width, height, shape in whole) for shape, group in sizes.items()]
+    if len(ims) == 1:
+        return ims[0]
+    if (total := sum(im.height for im in ims)) > height:  # made anew: small writing suffers from being shrunk twice
+        ims = [_alike([pages[i] for i in group], group, width, im.height * height / total, shape in whole) for (shape, group), im in zip(sizes.items(), ims, strict=True)]
+    out, y = Image.new("RGB", (max(im.width for im in ims), sum(im.height for im in ims)), GROUND), 0
+    for im in ims:
+        out.paste(im, (0, y))
+        y += im.height
+    return out
+
+
+def _alike(pages: list[np.ndarray], numbers: list[int], width: float, height: float, whole: bool = False) -> Image.Image:
+    """Pictures of the same size on one sheet: only the part that changes between them if that is small (the text in a box),
+    else all of them made smaller. `whole`: all of them in any case, below or beside each other, whichever leaves them larger.
+    `numbers`: which ones they are, from 0."""
     a = np.stack([p.astype(np.int16) for p in pages])
     moved = (np.abs(a - a[0]).max(3) > 40).any(0) if len(pages) > 1 else np.ones(pages[0].shape[:2], bool)
     ys, xs = np.nonzero(moved)
     h, w = moved.shape
-    if len(ys) and (ys.max() - ys.min()) * (xs.max() - xs.min()) < 0.45 * h * w:
+    if whole:
+        ims = [Image.fromarray(p) for p in pages]
+        columns = max((1, 2), key=lambda c: min(1.0, (width / c - 34) / w, (height / -(-len(ims) // c) - 6) / h))
+    elif len(ys) and (ys.max() - ys.min()) * (xs.max() - xs.min()) < 0.45 * h * w:
         m = 12
         box = np.s_[max(0, ys.min() - m) : ys.max() + m, max(0, xs.min() - m) : xs.max() + m]
         ims, columns = [Image.fromarray(p[box]) for p in pages], 1
@@ -73,12 +99,12 @@ def strips(pages: list[np.ndarray], width: int = 1280, height: int = 1500) -> Im
     k = min(1.0, (width / columns - 34) / ims[0].width, (height / rows - 6) / ims[0].height)
     ims = [i.resize((max(1, round(i.width * k)), max(1, round(i.height * k))), Image.Resampling.BOX) for i in ims] if k < 1 else ims
     cw, ch = ims[0].width + 34, ims[0].height + 6
-    out = Image.new("RGB", (columns * cw, rows * ch), (0, 90, 140))
+    out = Image.new("RGB", (columns * cw, rows * ch), GROUND)
     d = ImageDraw.Draw(out)
     for i, im in enumerate(ims):
         x, y = i % columns * cw, i // columns * ch
         out.paste(im, (x + 30, y))
-        d.text((x + 6, y + 4), str(i + 1), font=font(18), fill=(255, 255, 255))
+        d.text((x + 6, y + 4), str(numbers[i] + 1), font=font(18), fill=(255, 255, 255))
     return out
 
 

@@ -31,6 +31,9 @@ MAX_WAIT = 30.0
 MAX_PRESS = 3.0  # for one click; the cursor may be the one of the user
 MAX_SCROLL = 100  # notches at a time, 0.05 s each; players have asked for 47, in a list of saved games
 SAME = 0.002  # less of the picture than this changes by itself on a screen that stands still
+# But a number that goes from 1 to 2 is as little, and was told as no change at all: so it was with some 118 of 150 such reports in
+# the recordings of one game. They had 62 px and more of 1280 x 720 that differed, the others 3 at most. This is 14 px.
+NOTHING = 1.5e-5
 # Grass, mist and torches never stand still. Measured on 236 steps in the recordings of a game with much of that: clicks that hit
 # nothing changed up to 0.077 of the picture, up to 0.14 of that away from where it went on moving, and in the second after them
 # up to 2.7 times as much moved (four with less than 0.008 went beyond that, and pass unnoticed). Of the clicks that did
@@ -291,10 +294,12 @@ class Kit:
         before = self.win.capture()
         if not self._inside(before, x, y):
             return Report(f"没有移动鼠标：({x:g}, {y:g}) 在画面外。", ok=False)
-        seen = self.win.point(x, y)
-        share = changed(before, seen)
-        what = "画面没有变化。" if share < SAME else f"画面变了 {share:.0%}。" if share >= 0.01 else "画面只变了一点点。"
-        return Report(f"鼠标在 ({x:g}, {y:g}) 停了一会儿，那时的画面留了一张。{what}", [seen])
+        seen = self._rest_on(x, y, before)
+        return Report(f"鼠标在 ({x:g}, {y:g}) 停了一会儿，那时的画面留了一张。{self._told(before, seen)}", [seen])
+
+    def _rest_on(self, x: float, y: float, before: np.ndarray) -> np.ndarray:
+        """The picture while the cursor rests there. A game may need another way to get there; `before` shows where it is needed."""
+        return self.win.point(x, y)
 
     def drag(self, a: tuple[float, float], b: tuple[float, float], button: str = "left") -> Report:
         before = self.win.capture()
@@ -349,10 +354,22 @@ class Kit:
 
     def _difference(self, before: np.ndarray, most: float = 0.0) -> str:
         """`most`: how much had changed on the way. Menus that open and close again leave the screen as it was."""
-        share = changed(before, self.settle())
-        if share < SAME and most >= 0.01:
+        after = self.settle()
+        if most >= 0.01 and changed(before, after) < SAME:
             return f"画面途中变过（最多 {most:.0%}），现在又和按键前一样。"
-        return "画面没有变化。" if share < SAME else f"画面变了 {share:.0%}。" if share >= 0.01 else "画面只变了一点点。"
+        return self._told(before, after)
+
+    @staticmethod
+    def _told(before: np.ndarray, after: np.ndarray) -> str:
+        """How much has changed, in words. Of very little it says where: it may be what was clicked, or something that moves by itself."""
+        change = differing(before, after)
+        share = change.mean()
+        if share < NOTHING:
+            return "画面没有变化。"
+        if share < SAME:
+            ys, xs = np.nonzero(change)
+            return f"画面只变了很小一点，都在 ({xs.min()}, {ys.min()}) 到 ({xs.max()}, {ys.max()}) 之间。"
+        return f"画面变了 {share:.0%}。" if share >= 0.01 else "画面只变了一点点。"
 
     @staticmethod
     def _unknown(keys: list[str]) -> str:
