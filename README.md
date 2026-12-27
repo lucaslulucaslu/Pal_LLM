@@ -2,7 +2,7 @@
 
 让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
-*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice. Claude, GPT and Gemini can all play, each on its own subscription, and compete in Balatro on the same set of seeds. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
+*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
 
 ![Claude 在玩《仙剑奇侠传》：左边是游戏，右上是小地图，右下是对话，底部一排是笔记本](docs/playing.jpg)
 
@@ -12,11 +12,11 @@
 - **工程师**：另一个 Claude 看录像，给玩家做工具、修毛病、写测试，过了关才换上。
 - **录像**：游戏画面、游戏声音、对话、笔记本（有地图的游戏还有小地图）全部录下，工程师靠它查毛病。
 
-[玩成了什么](#玩成了什么) · [需要什么](#需要什么) · [安装](#安装) · [开始玩](#开始玩) · [录像](#录像) · [换一个游戏](#换一个游戏) · [模型比赛](#让几个模型比赛小丑牌) · [工程师](#工程师) · [框架](#框架) · [按键怎么送进游戏](#按键怎么送进游戏) · [文件](#文件) · [开发](#开发) · [已知的限制](#已知的限制)
+[玩成了什么](#玩成了什么) · [需要什么](#需要什么) · [安装](#安装) · [开始玩](#开始玩) · [录像](#录像) · [换一个游戏](#换一个游戏) · [模型比赛](#让几个模型比赛小丑牌) · [养孩子](#让几个模型养孩子中国式家长) · [工程师](#工程师) · [框架](#框架) · [按键怎么送进游戏](#按键怎么送进游戏) · [文件](#文件) · [开发](#开发) · [已知的限制](#已知的限制)
 
 ## 玩成了什么
 
-截至 2026 年 12 月 26 日：
+截至 2026 年 12 月 27 日：
 
 | 游戏 | 开始时有什么 | 结果 |
 |---|---|---|
@@ -25,6 +25,7 @@
 | 《仙剑奇侠传》，从零再来 | 只有按键和鼠标 | 三个小时玩到苏州的比武招亲，考试到此为止 |
 | 《逸剑风云决》 | 只有按键和鼠标 | **玩到七成左右，先停在这里**。25.5 小时，约两万个动作，按 API 价折合约 $770；主线约 19 章，打完 13 章，正在第 14 章“南疆之行” |
 | 《小丑牌》（Balatro） | 几样通用的工具，三家的模型同场比赛 | **9 个模型里有 7 个通关过**，39 局赢了 24 局。GPT-6.2 Sol 从最低难度一路赢到最高，八局全胜，见[战绩](#让几个模型比赛小丑牌) |
+| 《中国式家长》 | 几样通用的工具，几个模型各养一个孩子 | 从出生养到高考，比总分，**比赛进行中**，见[玩法](#让几个模型养孩子中国式家长) |
 
 ![《仙剑奇侠传》的结局画面：全剧终](docs/ending.jpg)
 
@@ -134,7 +135,7 @@ uv run pal-llm --game my_game season --hours 8                 # 开始玩，工
 
 通用的玩法提示（多试、常存档、读档重来）不适合某个游戏时，在它的文件夹里放一份 `playing.md`，就会换成这一份。
 
-**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在三个游戏上试过。
+**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在四个游戏上试过。
 
 ## 让几个模型比赛：《小丑牌》
 
@@ -171,6 +172,26 @@ uv run python -m games.balatro.contest standing                               # 
 - 中途断了会自己从那一步接着玩；几小时的额度用满了，就每 20 分钟看一次，恢复后接着玩。一周的额度用满了会停下，之后再运行同一条命令。`--trial 种子` 是试玩，不计分。`--fresh` 不带笔记，每局都像第一局。
 
 成绩在 `runs/balatro/results.jsonl`，每一步之后的局面在 `runs/balatro/<选手>/game-<局>.jsonl`。
+
+## 让几个模型养孩子：《中国式家长》
+
+每个模型从同一个刚出生的孩子养起，只养一代，比高考总分。需要 Steam 版《中国式家长》，Steam 要开着。
+
+先做一次准备：自己开一局，建好孩子，一回合都不要玩就退出，把 `%USERPROFILE%\AppData\LocalLow\moyuwan\chineseparentsgame\Save` 整个文件夹复制到 `state/parents/_start/Save`。以后每个选手都从这份存档开始。
+
+```powershell
+uv run python -m games.parents.contest play gpt-6.2-sol                 # 从出生养到高考
+uv run python -m games.parents.contest play claude-opus-5-6 --place 1   # 可以同时开，每个窗口用自己的编号
+uv run python -m games.parents.contest play gpt-6-luna --trial --actions 100   # 试玩，不计分
+uv run python -m games.parents.contest standing                         # 排名
+```
+
+- **会借鼠标**：这个游戏只认真的鼠标。点一下就借走一瞬间，再放回原处，见[按键怎么送进游戏](#按键怎么送进游戏)。同时开几个窗口，借得就更勤。
+- **不碰你的存档**：0 号窗口用装好的那份游戏，你的存档先收起来，结束后放回。1 号以后各用一份“分身”，文件是硬链接，几乎不占地方，只有产品名差一个字，所以存档和设置各归各的。装好的游戏文件不改。
+- 游戏在每回合结束时存档。几小时的额度用满了，窗口开着等，恢复后接着玩；一周的额度用满了会关掉游戏，之后再运行同一条命令，从那个回合的开头接着养。
+- **总分是选手自己报的**，存档加了密，没有裁判。算数之前，拿 `runs/parents/<选手>/end.png` 或录像里的录取通知书核对一下。
+
+成绩在 `runs/parents/results.jsonl`。
 
 ## 工程师
 
@@ -274,7 +295,7 @@ flowchart LR
 | `input` | 做法 | 你同时用电脑时 |
 |---|---|---|
 | `background`（默认） | 按键和点击直接发给游戏窗口 | 完全不受影响 |
-| `borrow` | 按键同上；点击时把真实光标移过去约 0.1 秒再放回来，指着看说明约 0.5 秒。会先等你的鼠标停住 0.6 秒；借用时你动了鼠标，放回来时会加上那一段 | 光标偶尔跳开一下就回来 |
+| `borrow` | 按键同上；点击时把真实光标移过去约 0.1 秒再放回来，指着看说明约 0.5 秒。会先等你的鼠标停住 0.6 秒；借用时你动了鼠标，放回来时会加上那一段。几个游戏都要借时排队，一次只有一个 | 光标偶尔跳开一下就回来 |
 | `front` | 用真的键盘和鼠标，游戏必须在最前面 | 不能同时用 |
 
 用 `borrow` 时，你自己在玩别的游戏它就不借鼠标：只要最前面的程序占满一整块屏幕，或把光标锁在自己的窗口里，它就停下来等，等你用完再接着玩。等的时候游戏保持暂停，也不算进这一段的游玩时间。你 5 分钟没碰键盘鼠标，它就当你走开了，照常玩。你一直在动鼠标时，它最多等 30 秒。万一你正好在借用的那一刻按了鼠标键，这一下会点进游戏；程序会提醒玩家先看一眼多出了什么。没有锁住光标的窗口游戏认不出来，这时先用 `uv run pal-llm stop` 停掉。
@@ -297,6 +318,7 @@ flowchart LR
 | `games/<游戏>/` | `game.toml`（名字、目标、窗口）、`kit.py`（工具包）、`manual.md`（给玩家的说明书）、`tests/` |
 | `games/xianjian/` | 另有 `game.py` 走路对话存读档、`battle.py` 战斗、`world.py` 地图、`vision.py` 识别屏幕 |
 | `games/balatro/` | 另有 `table.py` 开局和窗口、`referee.py` 裁判、`contest.py` 比赛、`playing.md` 比赛规则 |
+| `games/parents/` | 另有 `table.py` 窗口、存档和分身、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py` |
 | `exam/` | 给工程师出的考题（见下） |
 | `docs/` | 这份说明里的两张截图；作者自己上传视频用的小脚本的隐私说明 |

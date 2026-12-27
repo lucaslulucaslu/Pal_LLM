@@ -4,6 +4,7 @@
 one. Some games also want to see the real cursor: `borrow` puts it over the window for the moment of a click and back again,
 when the user has left the mouse alone for a while. It is always given back, with whatever way the user has moved it meanwhile.
 Nothing is borrowed while the user plays something that fills a screen or keeps the cursor to itself: the game waits.
+Several games of ours may be borrowing: only one has the cursor at a time.
 A game that Windows has told that it is no longer the active one may shut its ears, wholly or to some buttons only: `wake`
 tells it that it is active again. Nothing changes for the user, whose own window stays in front.
 `FrontHands` is for games that take nothing but the real keyboard and mouse; the game then has to be in front all the time."""
@@ -40,6 +41,26 @@ _post.argtypes = [C.c_void_p, C.c_uint, C.c_size_t, C.c_ssize_t]
 
 
 AWAY = 300  # s without a touch of mouse and keyboard: nobody is playing, whatever is on the screen
+
+
+class _Turn:
+    """Whose turn it is with the cursor, among all our programs on this PC. Windows gives it back when one of them dies."""
+
+    NAME = "pal_llm_cursor"
+    WITHIN = 5000  # ms; nobody needs it for longer, so after that something is wrong, and waiting would not help
+
+    def __init__(self):
+        k = C.windll.kernel32
+        k.CreateMutexW.restype = C.c_void_p
+        self._k, self._h, self._held = k, C.c_void_p(k.CreateMutexW(None, False, self.NAME)), False
+
+    def take(self) -> None:
+        self._held = self._k.WaitForSingleObject(self._h, self.WITHIN) in (0, 0x80)  # free, or left behind by one that died
+
+    def give(self) -> None:
+        if self._held:
+            self._held = False
+            self._k.ReleaseMutex(self._h)
 
 
 class _Monitor(C.Structure):
@@ -91,6 +112,7 @@ class Hands:
         self._lent = (0, 0)  # where we have put the user's cursor
         self.waited = 0.0  # s spent on waiting for the user
         self.disturbed = False  # has the user pressed a button while the cursor was on our game?
+        self._turn = _Turn() if borrow else None
 
     def look(self) -> None:
         """Call often. A window that was really in front hears from Windows when it no longer is."""
@@ -186,6 +208,12 @@ class Hands:
             if p != was or any(_u.GetAsyncKeyState(b) & 0x8000 for b in (1, 2, 4)):
                 was, since = p, now
             if now - since >= still or now - start > most:
+                self._turn.take()
+                p = self._cursor()
+                if p != was and now - start <= most:  # another game has just had it, or the user has moved it
+                    self._turn.give()
+                    continue
+                was = p  # not an older place: the way back is counted from here
                 self.waited += max(0.0, now - start - still)
                 return was
             time.sleep(0.01)
@@ -195,6 +223,7 @@ class Hands:
             p = self._cursor()
             self.disturbed |= any(_u.GetAsyncKeyState(b) for b in (1, 2, 4))  # not 0: down, or was down since we asked last
             _u.SetCursorPos(was[0] + p[0] - self._lent[0], was[1] + p[1] - self._lent[1])
+            self._turn.give()
 
     def button(self, button: str, x: int, y: int, down: bool) -> None:
         press, release, flag, _ = BUTTONS[button]

@@ -1,0 +1,5 @@
+name = "中国式家长"
+window = "中国式家长"
+goal = "把孩子从出生养到高考，高考总分越高越好"
+input = "borrow"
+engineer = false

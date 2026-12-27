@@ -1,6 +1,7 @@
 """Keys and mouse for a game in the background: nobody at the PC may notice more than a twitch of the cursor."""
 
 import ctypes as C
+import threading
 import time
 
 import pytest
@@ -271,3 +272,79 @@ def test_no_cursor_is_borrowed_while_the_user_plays(desk, monkeypatch, capsys):
     w.click(30, 40)
     assert w.hands.waited == pytest.approx(90, abs=1), "it does not count as time to play"
     assert len(naps) == 90 and u.moves == [(2730, 140), (5, 5)] and capsys.readouterr().out.count("全屏") == 1
+
+
+def test_two_games_never_have_the_cursor_together():
+    """Two players in two games that borrow the same cursor."""
+    a, b, had = controls._Turn(), controls._Turn(), []
+
+    def other():
+        b.take()
+        had.append(time.monotonic())
+        b.give()
+
+    a.take()
+    t = threading.Thread(target=other)
+    t.start()
+    time.sleep(0.2)
+    let_go = time.monotonic()
+    assert not had
+    a.give()
+    t.join(5)
+    assert had and had[0] >= let_go
+
+
+class Shared:
+    """One cursor for everybody on the PC, and nobody holds a button."""
+
+    def __init__(self):
+        self.at, self.left = (1800, 700), []
+
+    def GetCursorPos(self, p):
+        p._obj.x, p._obj.y = self.at
+
+    def SetCursorPos(self, x, y):
+        self.at = (x, y)
+
+    def ClientToScreen(self, hwnd, p):
+        p._obj.x += 3000
+
+    def GetAsyncKeyState(self, key):
+        return 0
+
+
+def _borrow_together(monkeypatch, rounds=12):
+    """Two games that begin to wait at the same moment, again and again. Returns where the cursor is after every round."""
+    u, after = Shared(), []
+    monkeypatch.setattr(controls, "_u", u)
+    monkeypatch.setattr(controls, "user_plays", lambda own: False)
+    for _ in range(rounds):
+        u.at, go = (1800, 700), threading.Barrier(2)
+
+        def play(x, go=go):
+            h = controls.Hands(x, borrow=True)
+            go.wait()
+            was = h._my_turn(still=0.03)
+            time.sleep(0.002)  # both have looked, if nothing keeps them apart
+            h._place(x, 100)
+            time.sleep(0.02)
+            h.back(was)
+
+        both = [threading.Thread(target=play, args=(x,)) for x in (100, 900)]
+        [t.start() for t in both]
+        [t.join(10) for t in both]
+        after.append(u.at)
+    return after
+
+
+def test_the_cursor_comes_home_when_two_games_want_it_at_once(monkeypatch):
+    """It ran off to the left: both had seen the same place, and both took the way back off it."""
+    assert set(_borrow_together(monkeypatch)) == {(1800, 700)}
+
+
+def test_a_user_who_never_rests_gets_the_cursor_back_where_they_are_now(desk, monkeypatch):
+    """After the longest wait it is taken all the same; the other game may have had it, and the user moved on, in between."""
+    w, u, sent = desk()
+    places = iter([(5, 5), (400, 300)])
+    monkeypatch.setattr(w.hands, "_cursor", lambda: next(places))
+    assert w.hands._my_turn(still=9, most=-1) == (400, 300)

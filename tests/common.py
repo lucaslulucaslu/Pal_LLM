@@ -1,12 +1,14 @@
 """Fixtures for all tests, also those of the games: `from common import *` in conftest.py."""
 
+import uuid
+
 import numpy as np
 import pytest
 from PIL import Image
 
-from pal_llm import config
+from pal_llm import config, controls
 
-__all__ = ["nothing_real", "sample"]
+__all__ = ["nothing_real", "own_turn", "sample"]
 
 
 @pytest.fixture(autouse=True)
@@ -34,3 +36,9 @@ def sample(request):
         return np.asarray(Image.open(path).convert("RGB"))
 
     return get
+
+
+@pytest.fixture(autouse=True)
+def own_turn(monkeypatch):
+    """Every test has a cursor of its own to wait for: not that of a game that is being played, nor one an earlier test kept."""
+    monkeypatch.setattr(controls._Turn, "NAME", f"pal_llm_test_{uuid.uuid4()}")
