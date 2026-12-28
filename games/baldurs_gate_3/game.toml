@@ -1,0 +1,6 @@
+name = "Baldur's Gate 3"
+window = "Baldur's Gate 3 ("
+goal = "finish the game"
+input = "background"
+language = "en"
+saves = "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story"
