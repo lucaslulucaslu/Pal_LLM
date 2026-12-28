@@ -119,6 +119,8 @@ uv run pal-llm --game my_game check                            # 能不能截到
 uv run pal-llm --game my_game season --hours 8                 # 开始玩，工程师同时做工具
 ```
 
+**英文游戏**：`new` 时加上 `--language en`，例如 `uv run pal-llm new baldurs_gate_3 --name "Baldur's Gate 3" --window "Baldur's Gate 3" --language en`。玩家看到的提示词、工具说明和报告全是英文，它的想法、笔记和说的话也用英文，工程师给这个游戏做的工具同样写英文。命令行里给你看的提示仍是中文。
+
 `new` 会建好 `games/my_game/`：一份 `game.toml`、一个空的工具包和一页说明书。玩家一开始只会看画面、按键、动鼠标和等待，哪个键管什么要自己试出来，记进笔记本。每玩一段，工程师就看录像，挑最费步数的地方做一件工具，过了关换上。
 
 要人来定的只有这些，都在 `game.toml` 里：
@@ -127,6 +129,7 @@ uv run pal-llm --game my_game season --hours 8                 # 开始玩，工
 |---|---|
 | `name` · `goal` · `about` | 游戏名、目标（默认“通关”）、想补充的一句话 |
 | `window` | 窗口标题的开头 |
+| `language` | 玩家用什么语言：`zh`（默认）或 `en` |
 | `start` | 怎样算新开一局，有没有不能碰的旧存档 |
 | `input` | 按键怎么送进去，见上 |
 | `saves` | 存档文件夹，供 `backup` 复制 |

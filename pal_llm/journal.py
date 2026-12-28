@@ -6,19 +6,21 @@ import difflib
 import json
 from pathlib import Path
 
+from .language import Both, say
+
 SECTIONS = {
-    "controls": "操作：哪个键、点哪里会发生什么，菜单怎么走，还没弄清的有哪些",
-    "quest": "任务：当前任务、未完成的任务、谁托付的、下一步做什么",
-    "places": "地点：各地怎么相通，哪里有什么人和东西",
-    "story": "剧情：到目前为止发生的事，简短概括",
-    "lessons": "经验：这个游戏里什么管用、什么不管用（打法、死路、规则）",
+    "controls": Both("操作：哪个键、点哪里会发生什么，菜单怎么走，还没弄清的有哪些", "Controls: what each key and click does, how to get through the menus, what is still unclear"),
+    "quest": Both("任务：当前任务、未完成的任务、谁托付的、下一步做什么", "Quests: the current one, unfinished ones, who gave them, what to do next"),
+    "places": Both("地点：各地怎么相通，哪里有什么人和东西", "Places: how they connect, which people and things are where"),
+    "story": Both("剧情：到目前为止发生的事，简短概括", "Story: what has happened so far, in short"),
+    "lessons": Both("经验：这个游戏里什么管用、什么不管用（打法、死路、规则）", "Lessons: what works in this game and what does not (tactics, dead ends, rules)"),
 }
 
 
 class Journal:
     def __init__(self, path: Path | None = None, about: dict[str, str] | None = None):
         """`about`: the sections and what belongs in each."""
-        self.path, self.about = path, about or SECTIONS
+        self.path, self.about = path, {k: say(v) for k, v in (about or SECTIONS).items()}
         self.sections = {k: "" for k in self.about}
         if path and path.exists():
             self.sections.update(json.loads(path.read_text(encoding="utf-8")))
@@ -30,14 +32,14 @@ class Journal:
             self.path.write_text(json.dumps(self.sections, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def render(self) -> str:
-        return "\n\n".join(f"## {k}\n{v or '（空）'}" for k, v in self.sections.items())
+        return "\n\n".join(f"## {k}\n{v or say('（空）', '(empty)')}" for k, v in self.sections.items())
 
     def titles(self) -> dict[str, str]:
         """What the recording calls the sections."""
-        return {k: v.partition("：")[0] for k, v in self.about.items()}
+        return {k: v.partition(say("：", ":"))[0] for k, v in self.about.items()}
 
     def sizes(self) -> str:
-        return "，".join(f"{k} {len(v)} 字" for k, v in self.sections.items())
+        return say("，", ", ").join(say(f"{k} {len(v)} 字", f"{k} {len(v)} characters") for k, v in self.sections.items())
 
 
 class Notes:
@@ -61,17 +63,23 @@ class Notes:
                 text = _put(text, old, new)
                 known = _put(known, old, new) if known.count(old) == 1 else known
             else:
-                wrong.append(f"第 {i} 处没有改：“{old[:30]}”" + (f"在这一部分里有 {n} 处，多抄几个字才分得清。" if n else "在这一部分里找不到，要和原文一字不差。"))
+                why = say(f"在这一部分里有 {n} 处，多抄几个字才分得清。", f" is there {n} times in this section; copy a few more words to tell them apart.") if n else say("在这一部分里找不到，要和原文一字不差。", " is not in this section; it has to match the text exactly.")
+                wrong.append(say(f"第 {i} 处没有改：“{old[:30]}”", f'Change {i} not made: "{old[:30]}"') + why)
         self.journal.write(section, text)
         self.known[section] = known.strip()
-        return "\n".join([f"改好 {len(changes) - len(wrong)} 处，{section} 现在 {len(self.journal.sections[section])} 字。", *wrong]) + (self.news(section) if wrong else "")
+        good, size = len(changes) - len(wrong), len(self.journal.sections[section])
+        return "\n".join([say(f"改好 {good} 处，{section} 现在 {size} 字。", f"{good} changes made; {section} now has {size} characters."), *wrong]) + (self.news(section) if wrong else "")
 
     def write(self, section: str, text: str) -> str:
         if self.known[section] != self.journal.sections[section]:
-            return "没有写入：这一部分刚被另一段对话改过，整块重写会把它的改动盖掉。看过下面的改动再写一次，或者用 edit_journal 只改几句。" + self.news(section)
+            no = say(
+                "没有写入：这一部分刚被另一段对话改过，整块重写会把它的改动盖掉。看过下面的改动再写一次，或者用 edit_journal 只改几句。",
+                "Not written: another conversation has just changed this section, and rewriting all of it would undo that. Look at its changes below and write again, or use edit_journal for single sentences.",
+            )
+            return no + self.news(section)
         self.journal.write(section, text)
         self.known[section] = self.journal.sections[section]
-        return f"已写入，{section} 现在 {len(self.known[section])} 字。"
+        return say(f"已写入，{section} 现在 {len(self.known[section])} 字。", f"Written; {section} now has {len(self.known[section])} characters.")
 
     def news(self, *sections: str) -> str:
         """What another conversation has changed since this one last knew it. Told once."""
@@ -80,8 +88,8 @@ class Notes:
             gone, new = differences(self.known[k], self.journal.sections[k])
             self.known[k] = self.journal.sections[k]
             if gone or new:
-                out.append("\n".join([f"## {k}", *(f"去掉：{x[:20]}…" for x in gone), *(f"新：{x}" for x in new)]))
-        return "\n\n" + "\n".join(["# 笔记本里被另一段对话改过的几行", *out]) if out else ""
+                out.append("\n".join([f"## {k}", *(say(f"去掉：{x[:20]}…", f"Removed: {x[:40]}…") for x in gone), *(say(f"新：{x}", f"New: {x}") for x in new)]))
+        return "\n\n" + "\n".join([say("# 笔记本里被另一段对话改过的几行", "# Lines of the journal changed by another conversation"), *out]) if out else ""
 
 
 def differences(old: str, new: str) -> tuple[list[str], list[str]]:

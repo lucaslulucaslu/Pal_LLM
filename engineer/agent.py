@@ -26,6 +26,7 @@ from claude_agent_sdk import (
 
 from pal_llm import games
 from pal_llm.config import Settings, prepare_auth
+from pal_llm.language import use
 from pal_llm.problems import Problems
 
 from . import lab
@@ -75,11 +76,20 @@ SYSTEM_PROMPT = """\
 全程用中文，话说得简短。"""
 
 
+IN_ENGLISH = """
+
+# 这个游戏用英文
+玩家和看录像的观众只看英文。凡是会给他们看到的都写英文：工具的名称（label）、说明和参数说明，工具的报告，facts 和 states 里的文字，manual.md，finish 里给玩家的那句话。\
+games/{id}/ 里的英文直接写，不用 say()；共用的 pal_llm/ 里每句话都是 say(中文, 英文) 两份，改了就两份一起改。\
+测试里通用工具的报告也是英文。你自己说的话、原因和 noticed 仍然用中文。"""
+
+
 def system_prompt(info: games.GameInfo) -> str:
     out = SYSTEM_PROMPT
     for k, v in {"name": info.name, "id": info.id, "open": "、".join(sorted(OPEN))}.items():
         out = out.replace("{" + k + "}", v)
-    return out
+    return out + (IN_ENGLISH.replace("{id}", info.id) if info.language == "en" else "")
+
 
 CALLED = {"broken": "工具不对劲", "wish": "想要的", "check": "例行检查", "build": "扩建工具"}
 
@@ -95,6 +105,7 @@ class Engineer:
     def __init__(self, s: Settings, shop: Workshop, problems: list[dict], minutes: float = 60, say=print):
         self.s, self.shop, self.list, self.minutes, self.say = s, shop, problems, minutes, say
         self.game = games.load(shop.game)
+        use(self.game.language)  # for the answers to the player
         self.judge = model_judge(s)
         lab.RUNS = shop.runs
         self.verdict: Verdict | None = None

@@ -7,7 +7,12 @@ import json
 import time
 from pathlib import Path
 
-KINDS = {"broken": "工具做的和说的不一样，或者看错了画面", "wish": "想要一个新工具，或者想让现有的工具多做一点"}
+from .language import Both, say
+
+KINDS = {
+    "broken": Both("工具做的和说的不一样，或者看错了画面", "a tool does not do what it says, or misreads the picture"),
+    "wish": Both("想要一个新工具，或者想让现有的工具多做一点", "you would like a new tool, or more from one you have"),
+}
 
 
 class Problems:
@@ -42,7 +47,7 @@ class Problems:
         self.save()
         for x in self.open():
             if x["id"] in ids and x["tries"] >= most:
-                self.close(x["id"], "declined", f"试了 {most} 次都没能处理好，请继续绕过去。", "时间内没有做完或没有过关。")
+                self.close(x["id"], "declined", say(f"试了 {most} 次都没能处理好，请继续绕过去。", f"{most} attempts did not solve it. Please go on working around it."), "时间内没有做完或没有过关。")
 
     def closed(self) -> list[dict]:
         return [x for x in self.items if x["state"] != "open"]
@@ -54,7 +59,13 @@ class Problems:
             x["told"] = True
         if new:
             self.save()
-        return "\n".join(f"- 第 {x['id']} 条“{x['text'][:60]}”：{'已处理' if x['state'] == 'done' else '没有改'}。{x['answer']}" for x in new)
+        return "\n".join(
+            say(
+                f"- 第 {x['id']} 条“{x['text'][:60]}”：{'已处理' if x['state'] == 'done' else '没有改'}。{x['answer']}",
+                f"- No. {x['id']}, \"{x['text'][:120]}\": {'done' if x['state'] == 'done' else 'not changed'}. {x['answer']}",
+            )
+            for x in new
+        )
 
     def save(self) -> None:
         if self.path:

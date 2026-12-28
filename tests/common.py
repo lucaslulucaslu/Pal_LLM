@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pal_llm import config, controls
+from pal_llm import config, controls, language
 
 __all__ = ["nothing_real", "own_turn", "sample"]
 
@@ -14,6 +14,7 @@ __all__ = ["nothing_real", "own_turn", "sample"]
 @pytest.fixture(autouse=True)
 def nothing_real(monkeypatch, tmp_path):
     """No test may reach what a real game has left behind, or start a conversation that costs something."""
+    language.use("zh")
     monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path / "nowhere")  # where Settings() puts state/ and runs/
 
     def refuse(*_, **__):

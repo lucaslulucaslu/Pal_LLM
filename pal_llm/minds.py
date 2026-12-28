@@ -26,6 +26,8 @@ import jsonschema
 from claude_agent_sdk import AssistantMessage, RateLimitEvent, ResultMessage, SdkMcpTool, TextBlock, ThinkingBlock, UserMessage, create_sdk_mcp_server, tool
 from claude_agent_sdk.types import RateLimitInfo
 
+from .language import Both, say
+
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MAKERS = {"claude-": "claude", "gpt-": "gpt", "gemini-": "gemini"}
 HOME = Path(os.environ.get("LOCALAPPDATA", ""))
@@ -198,7 +200,7 @@ class Codex(Program):
                 {
                     "model": self.model,
                     "baseInstructions": self.system_prompt,
-                    "developerInstructions": "用给你的工具玩，照上面的说明做。",  # an isolated thread wants both
+                    "developerInstructions": say("用给你的工具玩，照上面的说明做。", "Play with the tools you are given, and follow the instructions above."),  # an isolated thread wants both
                     "ephemeral": True,
                     "isolatedDynamicTools": True,
                     "dynamicTools": [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema} for t in self.tools.values()],
@@ -285,12 +287,19 @@ excludeDefaultComponents: true
 mainAgent: true
 ---
 {prompt}
-# 画面怎么送到
-工具的结果里只有文字。动作之后的画面放在紧接着的下一条消息里。所以用过一次工具就停下，什么也不用说，等画面来了再决定下一步。
+{pictures}
 """
-PICTURE_COMES = "（画面在下一条消息里。）"
-AFTER = "动作之后的画面。"
-WARM_UP = "游戏马上开始。先只回答一个“好”字，不要用工具。"
+HOW_PICTURES_COME = Both(
+    """\
+# 画面怎么送到
+工具的结果里只有文字。动作之后的画面放在紧接着的下一条消息里。所以用过一次工具就停下，什么也不用说，等画面来了再决定下一步。""",
+    """\
+# How you get the picture
+The result of a tool is text only. The picture after the action comes in the very next message. So stop after using one tool, without saying anything, and decide on the next step when the picture is there.""",
+)
+PICTURE_COMES = Both("（画面在下一条消息里。）", "(The picture is in the next message.)")
+AFTER = Both("动作之后的画面。", "The picture after the action.")
+WARM_UP = Both("游戏马上开始。先只回答一个“好”字，不要用工具。", "The game is about to begin. For now just answer OK, without using a tool.")
 
 
 class Antigravity(Program):
@@ -318,7 +327,7 @@ class Antigravity(Program):
             await self.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
             self.session = (await self.call("session/new", {"cwd": str(self.folder), "mcpServers": []}))["sessionId"]
             await self.call("session/set_model", {"sessionId": self.session, "modelId": self.model})
-            await self.query(WARM_UP)  # in the first turn of a session our tools are not there yet
+            await self.query(say(WARM_UP))  # in the first turn of a session our tools are not there yet
             async for _ in self.receive_response():
                 pass
         except BaseException:
@@ -352,7 +361,7 @@ class Antigravity(Program):
         home = self.folder / ".agents"
         (home / "agents").mkdir(parents=True, exist_ok=True)
         (home / "mcp_config.json").write_text(json.dumps({"mcpServers": {"pal": server}}), encoding="utf-8")
-        (home / "agents" / "player.md").write_text(AGENT.format(prompt=self.system_prompt), encoding="utf-8")
+        (home / "agents" / "player.md").write_text(AGENT.format(prompt=self.system_prompt, pictures=say(HOW_PICTURES_COME)), encoding="utf-8")
 
     def _without_pictures(self, t: SdkMcpTool) -> SdkMcpTool:
         @tool(t.name, t.description, t.input_schema)
@@ -361,7 +370,7 @@ class Antigravity(Program):
             pictures = [c for c in said["content"] if c["type"] == "image"]
             self.pictures += pictures
             words = [c for c in said["content"] if c["type"] != "image"]
-            return {**said, "content": [*words, {"type": "text", "text": PICTURE_COMES}] if pictures else words}
+            return {**said, "content": [*words, {"type": "text", "text": say(PICTURE_COMES)}] if pictures else words}
 
         return handler
 
@@ -436,7 +445,7 @@ class Antigravity(Program):
                 for k, v in (self.done.result().get("usage") or {}).items():
                     self.usage[k] = self.usage.get(k, 0) + (v or 0)
                 if self.pictures and not self.cut:
-                    await self._send(AFTER)
+                    await self._send(say(AFTER))
                     continue
                 yield result(self.began, self.usage, cut=self.cut)
                 return

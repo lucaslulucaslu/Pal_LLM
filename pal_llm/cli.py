@@ -11,6 +11,7 @@
   uv run pal-llm dark                    # monitors off, game and recording go on
   uv run pal-llm snap                    # save what the model would see now
   uv run pal-llm new my_game --name 某游戏 --window "Some Game"   # a game the program has never seen
+  uv run pal-llm new my_game --name "Some Game" --window "Some Game" --language en   # … played in English
   uv run pal-llm --game my_game season   # … and play it
 """
 
@@ -25,6 +26,7 @@ from pathlib import Path
 
 from . import games
 from .config import PROJECT_ROOT, Settings
+from .language import LANGUAGES, use
 
 
 def cmd_check(a, s: Settings) -> None:
@@ -71,12 +73,13 @@ def cmd_snap(a, s: Settings) -> None:
     out = s.runs_dir / "snaps" / f"{time.strftime('%Y%m%d-%H%M%S')}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     kit.picture().save(out)
+    use(info.language)
     print(kit.opening())
     print(f"Saved {out}")
 
 
 def cmd_new(a, s: Settings) -> None:
-    info = games.create(a.id, a.name, a.window, a.goal, a.start, a.input)
+    info = games.create(a.id, a.name, a.window, a.goal, a.start, a.input, a.language)
     print(f"登记好了：{info.folder}\n先打开游戏，再运行：uv run pal-llm --game {info.id} check")
 
 
@@ -176,7 +179,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("id", help="short name of its folder: small letters, digits, _")
     p.add_argument("--name", required=True, help="what the game is called")
     p.add_argument("--window", dest="window", required=True, help="how the title of its window begins")
-    p.add_argument("--goal", default="通关")
+    p.add_argument("--goal", default="", help="default: to finish the game")
+    p.add_argument("--language", choices=LANGUAGES, default="zh", help="what the player reads, says and writes")
     p.add_argument("--start", default="", help="how to begin a new game, if there is anything to be careful about")
     p.add_argument("--input", choices=["background", "borrow", "front"], default="background", help="how keys and mouse reach the game, see controls.py")
     p.set_defaults(func=cmd_new)

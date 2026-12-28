@@ -25,6 +25,7 @@ from claude_agent_sdk import (
 from . import games, minds, monitors
 from .config import Settings, prepare_auth
 from .journal import Journal
+from .language import say, use
 from .problems import Problems
 from .prompts import CARRY_ON, HAND_OVER, NEW_GAME, OPENING, TIDY, system_prompt
 from .recorder import Recorder, RunLog
@@ -39,6 +40,7 @@ class Player:
     def __init__(self, s: Settings):
         self.s = s
         self.game = games.load(s.game)
+        use(self.game.language)
         kind = self.game.kit()
         self._instance = SingleInstance(s.seat)
         self.window = GameWindow(s.title(self.game.window), kind.native, self.game.input)
@@ -120,12 +122,12 @@ class Player:
         """Play until the conversation is full. "Started" once it has handed over: the next one may play from then on."""
         self.box.new_session()
         n, notes, place = self.box.session, self.box.notes, self.kit.opening()
-        prompt = OPENING.format(
-            handover=f"# 上一段对话的交接\n{handover}\n\n" if handover else "",
+        prompt = say(OPENING).format(
+            handover=f"# {say('上一段对话的交接', 'Handover from the last conversation')}\n{handover}\n\n" if handover else "",
             journal=self.journal.render(),
-            tools="".join(f"# {head}\n{text}\n\n" for head, text in (("你做的快捷动作", self.box.shortcuts.render()), ("工程师的回话", self.box.problems.news())) if text),
-            place=f"# 你在哪里\n{place}\n\n" if place else "",
-            start=CARRY_ON if handover or not self.kit.fresh() or any(self.journal.sections.values()) else self.game.start or NEW_GAME,
+            tools="".join(f"# {head}\n{text}\n\n" for head, text in ((say("你做的快捷动作", "Shortcuts you have made"), self.box.shortcuts.render()), (say("工程师的回话", "Answers from the engineer"), self.box.problems.news())) if text),
+            place=f"# {say('你在哪里', 'Where you are')}\n{place}\n\n" if place else "",
+            start=say(CARRY_ON) if handover or not self.kit.fresh() or any(self.journal.sections.values()) else self.game.start or say(NEW_GAME),
         )
         idle, handed_over = 0, False
         try:
@@ -142,13 +144,13 @@ class Player:
                     idle = idle + 1 if self.box.actions == before else 0
                     if idle >= 3:
                         raise RuntimeError("The model stopped acting.")
-                    prompt, self.box.think_first = self.box.think_first or "继续玩。", ""
-                said = await self._turn(client, n, HAND_OVER, playing=False)
+                    prompt, self.box.think_first = self.box.think_first or say("继续玩。", "Play on."), ""
+                said = await self._turn(client, n, say(HAND_OVER), playing=False)
                 self.box.tidying += 1
                 handed_over = True
                 task_status.started(said)
                 with anyio.fail_after(TIDY_WITHIN):
-                    await self._turn(client, n, TIDY.format(sizes=self.journal.sizes(), news=notes.news()), playing=False, aside=True)
+                    await self._turn(client, n, say(TIDY).format(sizes=self.journal.sizes(), news=notes.news()), playing=False, aside=True)
         except Exception as e:
             if not handed_over:
                 raise
@@ -211,7 +213,8 @@ class Player:
                     failures += 1
                     self.log.write("error", text=f"{type(e).__name__}: {e}")
                     print(f"\n!! 对话中断：{type(e).__name__}: {e}", flush=True)
-                    handover = f"{handover}\n\n（写完这份交接之后的那段对话中断了，它最后的动作是：\n{self.box.recent_actions()}）"
+                    broke_off = say("（写完这份交接之后的那段对话中断了，它最后的动作是：", "(The conversation after this handover broke off. Its last actions were:")
+                    handover = f"{handover}\n\n{broke_off}\n{self.box.recent_actions()}{say('）', ')')}"
                     if failures >= 3 or self.stop_reason:
                         break
                     await anyio.sleep(10 * failures)
