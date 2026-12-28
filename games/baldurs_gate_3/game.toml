@@ -1,6 +1,9 @@
 name = "Baldur's Gate 3"
 window = "Baldur's Gate 3 ("
 goal = "finish the game"
-input = "background"
+input = "stay"
 language = "en"
 saves = "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story"
+film = 1080
+aloud = true
+sign = true

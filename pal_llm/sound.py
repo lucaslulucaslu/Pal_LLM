@@ -3,6 +3,8 @@
 Windows hands out the sound of a single process (WASAPI process loopback), but after its slider in the
 volume mixer: a muted program records as silence. So the slider goes down to a level nobody can hear and the
 recording is amplified by the same factor. The audio engine works in 32-bit floats, so nothing is lost.
+Some games have sound that does not obey the slider, and amplified it would be a roar: `aloud` in game.toml leaves the slider
+alone and records what is played, as loud as it is.
 
     runs/<time>/sound.mka     FLAC; timestamps on the same clock as game.mkv
 """
@@ -227,7 +229,7 @@ class Track:
         self._out.close()
 
 
-def record(pid: int, path: Path, t0: float, ended: threading.Event) -> None:
+def record(pid: int, path: Path, t0: float, ended: threading.Event, aloud: bool = False) -> None:
     com_here()
     C.windll.kernel32.SetPriorityClass(C.c_void_p(-1), 0x80)  # Windows keeps unread sound for only 30 ms
     held, lock = [], threading.Lock()
@@ -251,6 +253,8 @@ def record(pid: int, path: Path, t0: float, ended: threading.Event) -> None:
 
     def look() -> float:
         """The slider's level. A muted program cannot be recorded, so it is made inaudible instead."""
+        if aloud:
+            return 1.0
         level = 0.0
         for s in sliders(pid):
             v, mute = read(s)
@@ -260,12 +264,12 @@ def record(pid: int, path: Path, t0: float, ended: threading.Event) -> None:
             level = max(level, v)
         return level or SILENT
 
-    first = [(s, read(s)) for s in sliders(pid)]
+    first = [] if aloud else [(s, read(s)) for s in sliders(pid)]
     for s, _ in first:
         move(s, SILENT, False)
     listener = threading.Thread(target=listen, daemon=True)
     listener.start()
-    track, before = Track(path, t0), SILENT
+    track, before = Track(path, t0), 1.0 if aloud else SILENT
     try:
         while True:
             last = ended.wait(0.5)
@@ -289,14 +293,14 @@ def record(pid: int, path: Path, t0: float, ended: threading.Event) -> None:
 
 
 def main() -> None:
-    """sound.py <process id> <file> <time 0 of the recording>; ends when its input closes."""
+    """sound.py <process id> <file> <time 0 of the recording> [aloud]; ends when its input closes."""
     import sys
 
     sys.stdout.reconfigure(encoding="utf-8")
     ended = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
     try:
-        record(int(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), ended)
+        record(int(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), ended, "aloud" in sys.argv[4:])
     except Exception as e:  # the picture and the game go on without sound
         print(f"\n!! 声音没有录（游戏和画面继续）：{type(e).__name__}: {e}", flush=True)
         sys.exit(1)

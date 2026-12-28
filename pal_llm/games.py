@@ -35,6 +35,9 @@ class GameInfo:
     input: str = "background"  # how keys and mouse reach it, see controls.METHODS
     grow: bool = True  # the engineer looks for tools to build even when nobody has asked for one
     engineer: bool = True  # is there one to whom the player can turn? False: everybody has to make do with the same tools
+    film: int = 0  # height of the recorded video, such as 1080; 0: the frames as the player gets them
+    sign: bool = False  # a small sign over the game while the player thinks and the game is held; not in the recording, see sign.py
+    aloud: bool = False  # record its sound as loud as it is played: for a game that does not wholly obey its slider in the volume mixer, see sound.py
     saves: str = ""  # folder with its saved games, only for a copy before a run; %NAME% stands for environment variables
 
     @property

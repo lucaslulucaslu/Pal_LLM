@@ -47,8 +47,15 @@ def action(run: str, n: int) -> dict[str, dict]:
     return {e["type"]: e for e in events(run) if e.get("n") == n and e["type"] in ("call", "act", "freeze", "result")}
 
 
+def _as_played(run: str):
+    """A video may be larger than the frames the kit goes by: makes them of it again."""
+    size = next((tuple(e["size"]) for e in events(run) if e["type"] == "film"), None)
+    return lambda f: f if size in (None, f.shape[1::-1]) else np.asarray(Image.fromarray(f).resize(size, Image.Resampling.BOX))
+
+
 def frames(run: str, start: float, end: float, every: float = 0.0):
     """(t, picture as height x width x 3 uint8) from the recording. A frame is only stored when the picture changed."""
+    played = _as_played(run)
     with av.open(str(RUNS / run / "game.mkv")) as c:
         s = c.streams.video[0]
         c.seek(max(0, int(start / s.time_base)), stream=s)
@@ -59,7 +66,7 @@ def frames(run: str, start: float, end: float, every: float = 0.0):
                 return
             if t >= start and t - last >= every:
                 last = t
-                yield t, g.to_ndarray(format="rgb24")
+                yield t, played(g.to_ndarray(format="rgb24"))
 
 
 def frame(run: str, t: float) -> np.ndarray:
@@ -76,7 +83,7 @@ def frame(run: str, t: float) -> np.ndarray:
                 if float(g.pts * s.time_base) > t:
                     break  # nothing before t from here
             if best is not None and float(best.pts * s.time_base) <= t or back == 300 and best is not None:
-                return best.to_ndarray(format="rgb24")
+                return _as_played(run)(best.to_ndarray(format="rgb24"))
     raise StopIteration
 
 

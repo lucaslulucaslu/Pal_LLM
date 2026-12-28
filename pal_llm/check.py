@@ -14,6 +14,7 @@ from .config import Settings, prepare_auth
 
 GOOD, NOTE, BAD = "✓", "！", "✗"
 GB_PER_HOUR = 1.5  # of recording, at most; pixel graphics need less
+GB_PER_HOUR_FILM = 4  # with `film` in game.toml
 
 
 def windows() -> tuple[str, str]:
@@ -24,7 +25,7 @@ def windows() -> tuple[str, str]:
 def disk(s: Settings) -> tuple[str, str]:
     s.runs_dir.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(s.runs_dir).free / 1e9
-    text = f"磁盘剩 {free:.0f} GB，录像每小时最多约 {GB_PER_HOUR} GB"
+    text = f"磁盘剩 {free:.0f} GB，录像每小时最多约 {GB_PER_HOUR_FILM if games.load(s.game).film else GB_PER_HOUR} GB"
     return (GOOD, text) if free > 20 else (NOTE, text + "，可能不够录很久。")
 
 

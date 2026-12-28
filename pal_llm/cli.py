@@ -9,6 +9,7 @@
   uv run pal-llm engineer                # an engineer model works through what the player has reported about its tools
   uv run pal-llm season --hours 8        # play for hours while the engineer looks after the tools
   uv run pal-llm dark                    # monitors off, game and recording go on
+  uv run pal-llm archive                 # copy the recordings to the folder PAL_RECORDINGS (.env); a run does so by itself
   uv run pal-llm snap                    # save what the model would see now
   uv run pal-llm new my_game --name 某游戏 --window "Some Game"   # a game the program has never seen
   uv run pal-llm new my_game --name "Some Game" --window "Some Game" --language en   # … played in English
@@ -91,6 +92,26 @@ def cmd_backup(a, s: Settings) -> None:
     to = PROJECT_ROOT / "workshop" / "saves" / s.game / time.strftime("%Y%m%d-%H%M%S")
     shutil.copytree(folder, to)
     print(f"存档已复制到 {to}")
+
+
+def cmd_archive(a, s: Settings) -> None:
+    from .archive import archive, finished
+    from .screen import AlreadyRunning, SingleInstance
+
+    if not s.recordings:
+        raise SystemExit("先在 .env 里写 PAL_RECORDINGS=存录像的文件夹。")
+    upto = a.upto
+    if not upto:
+        try:
+            one = SingleInstance(s.seat)
+            del one
+        except AlreadyRunning:  # the latest one is still being recorded
+            done = finished(s.runs_dir)[:-1]
+            if not done:
+                print("正在录的这一局结束后再复制。")
+                return
+            upto = done[-1].name
+    sys.exit(0 if archive(s, upto) else 1)
 
 
 def cmd_dark(a, s: Settings) -> None:
@@ -182,11 +203,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--goal", default="", help="default: to finish the game")
     p.add_argument("--language", choices=LANGUAGES, default="zh", help="what the player reads, says and writes")
     p.add_argument("--start", default="", help="how to begin a new game, if there is anything to be careful about")
-    p.add_argument("--input", choices=["background", "borrow", "front"], default="background", help="how keys and mouse reach the game, see controls.py")
+    p.add_argument("--input", choices=["background", "borrow", "stay", "front"], default="background", help="how keys and mouse reach the game, see controls.py")
     p.set_defaults(func=cmd_new)
 
     p = sub.add_parser("backup", help="copy the game's saves (game.toml: saves) before a run")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("archive", help="copy the recordings to the folder PAL_RECORDINGS in .env")
+    p.add_argument("--upto", default="", help="the last recording to copy, by the name of its folder")
+    p.set_defaults(func=cmd_archive)
 
     p = sub.add_parser("snap", help="save the picture the model would see")
     p.set_defaults(func=cmd_snap)

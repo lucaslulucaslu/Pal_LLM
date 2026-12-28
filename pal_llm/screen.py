@@ -60,7 +60,7 @@ _user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 
 
 def _grab(hwnd: int, w: int, h: int) -> np.ndarray:
-    """What the window itself shows, whatever lies on top of it."""
+    """What the window itself shows, whatever lies on top of it: height x width x 4, BGRA."""
     p = ctypes.c_void_p
     screen = p(_user32.GetDC(None))
     mem = p(_gdi32.CreateCompatibleDC(screen))
@@ -72,7 +72,7 @@ def _grab(hwnd: int, w: int, h: int) -> np.ndarray:
             raise RuntimeError("Capturing the game window failed.")
         _gdi32.GdiFlush()
         buf = (ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)
-        return np.frombuffer(buf, np.uint8).reshape(h, w, 4)[..., 2::-1].copy()  # BGRA → RGB
+        return np.frombuffer(buf, np.uint8).reshape(h, w, 4).copy()
     finally:
         _gdi32.SelectObject(mem, old)
         _gdi32.DeleteObject(bmp)
@@ -114,7 +114,9 @@ class GameWindow:
         self.pid = pid.value
         self.hands, self._native = METHODS[method](self.hwnd), native
         self._hold = Hold(self.pid)
-        self._still: np.ndarray | None = None  # the picture while the game is held
+        self._still: np.ndarray | None = None  # the picture while the game is held, as `film` has it
+        self.hands.game = self
+        self.sign = None  # tells whoever watches that the game is held, see sign.py
         self._eye = threading.RLock()  # a held game does not answer: nobody may be asking for a picture then
 
     @property
@@ -152,24 +154,32 @@ class GameWindow:
     def hold(self) -> None:
         with self._eye:
             if self._still is None:
-                f = np.asarray(self.capture_full())
+                f = self.film()
                 self._hold.set(True)
                 self._still = f
+                if self.sign:
+                    self.sign.show(True)
 
     def release(self) -> None:
         with self._eye:
             if self._still is not None:
                 self._hold.set(False)
                 self._still = None
+                if self.sign:
+                    self.sign.show(False)
 
-    def capture_full(self) -> Image.Image:
+    def film(self) -> np.ndarray:
+        """The window's picture just as Windows hands it over, in BGRA: the quickest way to it. Not to be written to."""
         self.hands.look()
         with self._eye:
             if self._still is not None:
-                return Image.fromarray(self._still)
+                return self._still
             if _user32.IsIconic(self.hwnd):
                 self._unminimise()
-            return Image.fromarray(_grab(self.hwnd, *self._size()))
+            return _grab(self.hwnd, *self._size())
+
+    def capture_full(self) -> Image.Image:
+        return Image.fromarray(self.film()[..., 2::-1].copy())
 
     def capture(self) -> np.ndarray:
         """The current picture as a frame of this game."""
@@ -178,6 +188,8 @@ class GameWindow:
     # --- keys and mouse ------------------------------------------------------
     def _ready(self) -> None:
         """Before every key and click."""
+        if self.hands.stay:
+            self.hands.leave_to_user()
         self.release()
         self.hands.wake()
 
@@ -259,7 +271,14 @@ class GameWindow:
 
     def sleep(self, seconds: float) -> None:
         self.hands.refresh()
-        time.sleep(seconds)
+        if not self.hands.stay:
+            time.sleep(seconds)
+            return
+        end = self.now() + seconds
+        while (rest := end - self.now()) > 0:
+            self.hands.leave_to_user()
+            time.sleep(min(0.1, rest))
 
     def now(self) -> float:
-        return time.monotonic()
+        """The clock of the tools. It stands still while the game has to because it is not in front."""
+        return time.monotonic() - self.hands.away

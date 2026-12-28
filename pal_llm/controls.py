@@ -7,6 +7,8 @@ Nothing is borrowed while the user plays something that fills a screen or keeps 
 Several games of ours may be borrowing: only one has the cursor at a time.
 A game that Windows has told that it is no longer the active one may shut its ears, wholly or to some buttons only: `wake`
 tells it that it is active again. Nothing changes for the user, whose own window stays in front.
+`stay` is for games that do some things only while they really are in front: ours then plays only while it is, and stands still
+when the user goes to another window.
 `FrontHands` is for games that take nothing but the real keyboard and mouse; the game then has to be in front all the time."""
 
 from __future__ import annotations
@@ -40,6 +42,8 @@ _post = C.WinDLL("user32").PostMessageW
 _post.argtypes = [C.c_void_p, C.c_uint, C.c_size_t, C.c_ssize_t]
 
 
+ASIDE = "（游戏不在最前面，先停住。点一下游戏窗口就接着玩。）"
+RETURN = 60  # s without a touch after which a game that has to stay in front comes back by itself, such as after a pop-up
 AWAY = 300  # s without a touch of mouse and keyboard: nobody is playing, whatever is on the screen
 
 
@@ -75,11 +79,43 @@ def _now() -> int:
     return C.windll.kernel32.GetTickCount()
 
 
-def user_plays(own: int) -> bool:
-    """Is the user in a game of their own (or a film): something that fills a screen, or keeps the cursor inside its window?"""
+_ours = (-1, -1)  # when Windows took a key of `_bring` for the user's, and when the user had really touched something before
+
+
+def _last_input() -> int:
     last = _LastInput(C.sizeof(_LastInput))
     _u.GetLastInputInfo(C.byref(last))
-    if (_now() - last.tick) % 2**32 > AWAY * 1000:
+    return _ours[1] if last.tick == _ours[0] else last.tick
+
+
+def untouched() -> float:
+    """Seconds since the user last touched mouse or keyboard."""
+    return (_now() - _last_input()) % 2**32 / 1000
+
+
+def foreground() -> int:
+    return _u.GetForegroundWindow() or 0
+
+
+def _bring(hwnd: int) -> bool:
+    """Windows lets only the program with the latest input do so: hence the release of a key that no keyboard has."""
+    global _ours
+    i, before, last = _Input(type=1), _last_input(), _LastInput(C.sizeof(_LastInput))
+    i.u.key = _Key(0xFF, 0, 0x2, 0, 0)
+    _u.SendInput(1, C.byref(i), C.sizeof(_Input))
+    _u.GetLastInputInfo(C.byref(last))
+    _ours = (last.tick, before)
+    _u.SetForegroundWindow(C.c_void_p(hwnd))
+    for _ in range(20):
+        if foreground() == hwnd:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def user_plays(own: int) -> bool:
+    """Is the user in a game of their own (or a film): something that fills a screen, or keeps the cursor inside its window?"""
+    if untouched() > AWAY:
         return False
     r = W.RECT()
     _u.GetClipCursor(C.byref(r))
@@ -103,8 +139,11 @@ class Hands:
 
     REPEAT = 0.1  # s
 
-    def __init__(self, hwnd: int, borrow: bool = False):
-        self.hwnd, self.borrow = hwnd, borrow
+    def __init__(self, hwnd: int, borrow: bool = False, stay: bool = False):
+        self.hwnd, self.borrow, self.stay = hwnd, borrow, stay
+        self.game = None  # the GameWindow, which can hold the game while it is not in front
+        self.away = 0.0  # s for which it was not
+        self.absences: list[tuple[float, float]] = []  # from when to when it was not (time.perf_counter)
         # s for the game to notice what the cursor is on, and s a click takes: short while the cursor is the user's
         self.settle, self.brief = (0.02, 0.04) if borrow else (0.08, 0.08)
         self._held: dict[str, float] = {}  # key → when it was last sent
@@ -188,6 +227,9 @@ class Hands:
 
     def leave_to_user(self) -> bool:
         """Wait as long as the user plays a game of their own, if ours needs their cursor. Returns whether they did."""
+        if self.stay and foreground() != self.hwnd:
+            self._aside()
+            return True
         if not self.borrow or not user_plays(self.hwnd):
             return False
         print(WAITS, flush=True)
@@ -196,6 +238,41 @@ class Hands:
             time.sleep(1)
         self.waited += time.monotonic() - since
         return True
+
+    def _aside(self) -> None:
+        """Hold the game until it is in front again. A game that is held cannot come to the front, not even when the user clicks
+        on it: Windows waits for its answer, and until then no window is in front, or a stand-in for the game is. Then it is let go
+        for a moment. If that was not it (a locked screen looks the same), the next try comes later."""
+        print(ASIDE, flush=True)
+        game, since, pause, again = self.game, time.perf_counter(), 1.0, 0.0
+        held = game.held
+        game.hold()
+        while foreground() != self.hwnd and _u.IsWindow(C.c_void_p(self.hwnd)):
+            front, now = foreground(), time.perf_counter()
+            called = front == 0 or _u.HungWindowFromGhostWindow(C.c_void_p(front)) == self.hwnd
+            if not called and untouched() <= RETURN:
+                pause = 1.0
+            elif now >= again:
+                game.release()
+                if not called:
+                    _bring(self.hwnd)
+                until = time.perf_counter() + 0.6
+                while foreground() != self.hwnd and time.perf_counter() < until:
+                    time.sleep(0.02)
+                if foreground() != self.hwnd:
+                    game.hold()
+                    again, pause = time.perf_counter() + pause, min(60.0, 2 * pause)
+            time.sleep(0.05)
+        (game.hold if held else game.release)()
+        gone = time.perf_counter() - since
+        self.absences.append((since, since + gone))
+        self.waited += gone
+        self.away += gone
+
+    def come_forward(self) -> None:
+        """At the beginning of a run, which the user has just started from another window."""
+        if self.stay and foreground() != self.hwnd:
+            _bring(self.hwnd)
 
     def _my_turn(self, still: float = 0.6, most: float = 30.0) -> tuple[int, int]:
         """Wait until the user leaves the mouse alone for a moment, and holds no button. Returns where the cursor is."""
@@ -315,5 +392,6 @@ class FrontHands(Hands):
 METHODS = {
     "background": lambda hwnd: Hands(hwnd),
     "borrow": lambda hwnd: Hands(hwnd, borrow=True),
+    "stay": lambda hwnd: Hands(hwnd, borrow=True, stay=True),
     "front": lambda hwnd: FrontHands(hwnd),
 }

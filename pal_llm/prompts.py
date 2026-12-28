@@ -178,6 +178,7 @@ If you are gaining levels on purpose, say how far you want to go.
 Correct whatever is wrong in the journal, then play on.""",
 )
 
+THINKING = Both("AI 正在思考…", "AI is thinking…")
 WAITED = Both("（其中 {s:.0f} 秒没有操作：这台电脑的主人正在用鼠标，要等到空出来。）", "(For {s:.0f} seconds of that nothing was done: the owner of this PC was using the mouse, and the game had to wait for it.)")
 DISTURBED = Both("（鼠标借到游戏里的那一下，这台电脑的主人正好按了鼠标键，可能点到了游戏。先看看画面有没有多出什么。）", "(Just while the mouse was lent to the game, the owner of this PC pressed a mouse button, which may have clicked in the game. Check the picture for anything unexpected.)")
 AGAIN = Both("刚才这 {n} 步已经连着做了 3 遍。", "You have now done these last {n} steps 3 times in a row.")

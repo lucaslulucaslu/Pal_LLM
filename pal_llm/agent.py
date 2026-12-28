@@ -22,15 +22,16 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from . import games, minds, monitors
+from . import archive, games, minds, monitors
 from .config import Settings, prepare_auth
 from .journal import Journal
 from .language import say, use
 from .problems import Problems
-from .prompts import CARRY_ON, HAND_OVER, NEW_GAME, OPENING, TIDY, system_prompt
+from .prompts import CARRY_ON, HAND_OVER, NEW_GAME, OPENING, THINKING, TIDY, system_prompt
 from .recorder import Recorder, RunLog
 from .screen import GameWindow, SingleInstance
 from .shortcuts import Shortcuts
+from .sign import Sign
 from .tools import Toolbox
 
 TIDY_WITHIN = 400  # seconds for bringing the journal up to date
@@ -201,6 +202,9 @@ class Player:
             self.recorder.start()
         # Maps and notes as they were: whoever looks into the recording later needs them.
         shutil.copytree(s.state_dir, self.log.dir / "state_before", ignore=shutil.ignore_patterns("backup*", "v2"), dirs_exist_ok=True)
+        if self.game.sign:
+            self.window.sign = Sign(self.window.hwnd, say(THINKING))
+        self.window.hands.come_forward()
         self.kit.pause()
         handover_path, failures = s.state_dir / "handover.txt", 0
         handover = handover_path.read_text(encoding="utf-8") if handover_path.exists() else ""
@@ -237,5 +241,8 @@ def run(s: Settings) -> None:
     finally:
         if not player.window.gone:
             player.window.release()
+        if sign := getattr(player.window, "sign", None):
+            sign.close()
         if player.recorder:
             player.recorder.stop()
+            archive.start(s, player.log.dir.name)

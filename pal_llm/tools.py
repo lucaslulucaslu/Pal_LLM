@@ -134,6 +134,9 @@ class Toolbox:
                 rep = Report(rep) if isinstance(rep, str) else rep
                 if (s := hands.waited - waited) >= 3:
                     rep.text += "\n" + say(WAITED).format(s=s)
+                while hands.absences:  # for whoever cuts the recording
+                    start, end = hands.absences.pop(0)
+                    self.log.write("away", start=round(start - self.log.t0, 3), end=round(end - self.log.t0, 3))
                 if hands.disturbed:
                     rep.text, hands.disturbed = rep.text + "\n" + say(DISTURBED), False
                 if picture is not True:

@@ -38,6 +38,8 @@ class Settings:
     # A fresh conversation starts after this many actions; the journal carries over.
     session_actions: int = 60
 
+    recordings: str = _env("PAL_RECORDINGS")  # a folder on another drive that gets a copy of every recording, see archive.py
+
     state_dir: Path | None = None
     runs_dir: Path | None = None
 
