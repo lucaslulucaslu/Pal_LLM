@@ -16,6 +16,6 @@ Google's own handling of data is described in the [Google Privacy Policy](https:
 - The script is for the author's personal use and comes without any warranty.
 - Using it also means accepting the [YouTube Terms of Service](https://www.youtube.com/t/terms).
 
-Questions: [open an issue](https://github.com/lucaslulucaslu/Pal_LLM/issues).
+Questions: [open an issue](https://github.com/lucaslulucaslu/ai-plays-to-the-end/issues).
 
 Last updated: 26 December 2026

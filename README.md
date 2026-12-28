@@ -1,4 +1,4 @@
-# Pal LLM
+# AI Plays to the End · AI通关记
 
 让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
@@ -70,8 +70,8 @@
 ## 安装
 
 ```powershell
-git clone https://github.com/lucaslulucaslu/Pal_LLM.git
-cd Pal_LLM
+git clone https://github.com/lucaslulucaslu/ai-plays-to-the-end.git
+cd ai-plays-to-the-end
 uv sync
 ```
 
