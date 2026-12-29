@@ -124,6 +124,21 @@ def test_it_does_not_walk_where_it_should_not(sample):
         assert not walk(win, *legs).ok and not win.keys
 
 
+def test_it_waits_for_the_light_when_it_is_black_at_the_start(sample):
+    """As in the recording: another place was coming after a talk, and the player got the black picture."""
+    there = sample("arrive_map")
+    win = Way((sample("walk_black"), 0.4), (sample("arrive_dim"), 0.2), (there, 99))
+    rep = walk(win, ("a", 1.6))
+    assert not rep.ok and not win.keys and "没有走：开始时画面黑了，0.4 秒后亮了。" in rep.text
+    assert win.capture() is there and 0.4 + LIT < win.t < 0.4 + LIT + 1
+    win = Way((sample("walk_black"), 0.7), (sample("talk_who"), 99))
+    assert "秒后亮了，对话框开了" in walk(win, ("w", 1)).text and not win.keys and win.t < 0.7 + LIT
+    win = Way((sample("walk_black"), 99))
+    assert "还没有亮" in walk(win, ("w", 1)).text and not win.keys and win.t < 2 + MOST_BLACK
+    win = Way((sample("talk_who"), 99))
+    assert "开始时对话框开了" in walk(win, ("w", 1)).text and win.t == 0
+
+
 def test_the_keys_are_let_go_if_it_breaks_off(sample):
     win = Way((sample("near_0"), 99))
     win.sleep = lambda seconds: 1 / 0

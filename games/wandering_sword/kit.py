@@ -12,7 +12,7 @@ from PIL import Image
 
 from pal_llm import kit
 from pal_llm.kit import INT, MAX_HOLD, MAX_WAIT, NUM, STR, Report, Tool
-from pal_llm.pictures import changed, strips
+from pal_llm.pictures import GROUND, changed, strips
 
 # The white "v" at the bottom right of nearly every talk bobs up and down; its tip is always in one of these rows, and in the first of
 # these columns where somebody speaks, in the second where the story is told, with no face and no name.
@@ -30,7 +30,14 @@ STRIP = np.s_[586:706, 130:1130]  # speaker and sentence: a name ends at 699, wh
 # On the sheet only SAID of each strip, with NAMED moved up to UNDER, where nothing but the face is. In 1277 boxes the writing went from
 # 590 to 659 (three lines, once), a name from 676 to 700 and from 146 to 338.
 SAID, NAMED, UNDER = np.s_[:, 1:75], np.s_[:, 88:116, :215], np.s_[:, 46:74, :215]
-MOST = 20 # sentences at a time; as many strips fit on one sheet in full size. With 12, 36 of 67 readings in one run only went on with the last
+MOST = 1494  # px: as much fits on one sheet in full size
+ROOMY = 20  # sentences that fit like that. With no more at a time, 12 of 34 readings in one run were only full, and the next went on with the last
+# More of them stand closer: the name BESIDE the first line, and only the lines that are written on. That was one in 1452 of 1933 sentences,
+# two in 471, three in 10, and below these rows not one px was brighter than 140, let alone INK. Without a name, 0 px of ink there
+# instead of 81 and more, all rows stay.
+BESIDE, WORDS, LINES, SPECK, NAMELESS = np.s_[:28, :215], np.s_[:, 236:915], (28, 52), 3, 40
+BETWEEN = 2  # px between two sentences then, to tell them from two lines of one
+LONGEST = 76  # px of one with three lines: the next may be one
 # Some boxes have no "v" at all: "呜哇！", told by nobody, which waits for a key, and "是否立刻离开地窖？" with its options. And
 # something like a "v" was there without a box: for one picture while the view moved, for seconds on a page with a guide. But the
 # brushwork at the right end of the box is always the same, so it alone tells: places in it, (x, y) bright and 6 px away dark.
@@ -56,9 +63,17 @@ CELL = 24
 STILL = 3.5  # s without any movement. Others once took 2.9 s at speed x1, a fight that waits for an order stands still for good
 LATELY = 0.5  # s between two looks at the field. Beams of light wander: 0.3 of the field in 17 s, with nobody moving
 MOVED = 0.1  # of the field in that time: torches, glows and beams change 0.068 of it, whoever walks or strikes 0.2 and more
+# But in two fights on sunlit ground the light alone changed 0.08 to 0.17, for as long as the cells were blue: one wait took 23 s, another 14 s. The view
+# stood there, see STOOD: 0.53 and more of it was where it had been. In close-ups it stands too, and their sky passes for blue cells, for 1.0 s
+# at most in 282 waits; with others acting and no cells for 2.0 s at most. So this is only for what stays longer: s for blue cells, without them STILL.
+SETTLED = 2.0
 # s more for what is there when the time is up, but not at rest yet: twice the page after a fight had come 0.9 s before, and was
 # reported as not there. From its first picture to its rest it took 1.0 to 2.9 s in 22 fights.
 COMING = 3.0
+# s one of these waits may take. With MAX_WAIT, 51 of 478 rows of them in 56 recordings took more than one, most in fights that go by themselves: 8 of
+# them more than 60 s in all, 5 more than 90, the longest 121. A shortcut cannot ask again, it stops at a wait that ran out.
+MOST_TURN = 120.0
+SHOTS = 72  # pictures kept from on the way, for the few that are shown: with one every 0.5 s all the time they would take 700 MB
 # The page after a fight has a white dragon on either side of the title: places on it, and beside it. What is told about an
 # item may cover one of them.
 DRAGONS = [
@@ -141,6 +156,11 @@ OTHER_ICON = 0.3  # share of the picture inside that differs: 0.72 and 0.84 when
 # this row. That it is another is not enough: the icon of a move let go turns grey, with a number on it.
 ROW, ASIDE = 657, -7
 LIKE = 0.65  # how alike the clicked icon and the one on the slip are: 0.82 and more in 7 changes, 0.31 at most before them, 0.48 at most for other moves
+# What is told about a move lies right of the icons, but there is no room for that beside those of "轻功" and "心法": it covers them, and lets
+# 0.14 of their light through. The line has 13 to 16 there, 0 to 3 outside. Only the writing on top is brighter than 37, and hides parts of it.
+FAINT, NIGHT, WRITTEN = (9, 24), 7, 30
+COVERED = 0.43  # share of the line seen where nothing is written, mean of the two worst sides: 0.5 and more for 40 such icons, 0.36 at most without in 270 pictures of fights
+GLYPH = 45  # grey levels: brighter than that, or beside it, is writing. LIKE holds for the rest: 0.75 and more for the same icon, 0.58 at most for others
 ON_IT = 0.1  # s from the small icon to the press, for the game to notice the cursor there
 
 # While a move is aimed, the red cells turn to the cursor within 0.1 s or so, and once the button is down only if it goes on to another
@@ -177,7 +197,19 @@ AFTER = 1.0  # s to go on looking after the last leg
 DIMMER = 0.95  # of the light: with less than that, look on
 FADE = 0.7  # s for it to go black: from there it took 0.2 to 0.4 s mostly, 0.63 at most in 24 cases
 LIT = 1.5  # s of light after the black, for a fight or a place to fade in: it took 0.2 to 1.5 s
-MOST_BLACK = 8.0  # s to wait for that: mostly 0.4 to 3.7 s, once 5.8
+# s to wait for that: mostly 0.4 to 3.7 s, once 5.8. In one of 366 walks lines came on the black screen, see LINES_AT, after 7.1 s; they and the
+# next ones stood there for some 8 s each, with 2 s between them. So while there are any, this time does not run.
+MOST_BLACK = 8.0
+
+# The view goes with the hero, so when it stands still while a key is down, something is in his way, though he runs on the spot: in all
+# 30 such legs that were looked at he was in the middle, or hidden there. Of 459 walks in four recordings, 103 had a leg that ended like that, 132 s in all, 53 of them with more legs to
+# come; "走完了，画面变了 74%" did not say so, and in some he was hidden behind a roof. Tiles of 40 x 40 px without the writing at the edges, every 2nd px:
+SCENE, TILES = np.s_[160:680:2, 200:1240:2], (13, 20, 26, 20)
+PLAIN, FEW = 6, 12  # a tile with less in it than this does not tell; fewer tiles than this that tell are no picture of a place
+SLIGHT = 0.35  # of what moving by 4 px each way would change: a tile with less has not moved
+SWAY = (0, 0), (0, 1), (0, -1), (1, 0), (-1, 0)  # the view shakes a little while he runs on the spot: without these 0.54 of the tiles at times
+STOOD = 0.5  # share of the tiles, 0.1 s apart: 0.2 at most in 5328 of 5331 pairs with the view moving, 0.7 and more mostly with it at rest, by night too
+STUCK = 0.3  # s of that up to the end of a leg. The view starts within 0.3 s of the key in 437 of 457 walks; up to 0.7 s when a place has just been entered
 
 # Before some fights of the story the screen goes black and asks how to fight, in a box without the "v": "回合" in yellow, "即时" in
 # red, always in these places. All of it is there from its first picture on.
@@ -195,6 +227,41 @@ GAINED = np.array([
     (653, 136, 659, 136), (627, 137, 627, 131), (651, 133, 651, 127), (624, 140, 624, 134),
 ])  # fmt: skip
 ENTITLED = 125  # grey levels, as INKED: 237 and more in 4476 pictures with it, 16 at most in 63187 others of talks and 1207 from everywhere else
+# The row of icons at the top right ("Tab", "B", "V" ...) is gone while somebody speaks and in the scenes in between, and comes back when
+# the story lets go of the hero. Places on six of them, as in BRUSH, away from the red dots; they are the same where one more icon stands at the left.
+ICONS = np.array([
+    (851, 48, 845, 48), (858, 61, 858, 67), (873, 55, 873, 61), (919, 36, 913, 36), (937, 61, 937, 67), (988, 44, 982, 44),
+    (1010, 65, 1010, 71), (1008, 25, 1008, 19), (1075, 32, 1069, 32), (1084, 61, 1084, 67), (1081, 25, 1081, 19), (1145, 52, 1145, 58),
+    (1162, 22, 1168, 22), (1170, 58, 1170, 64), (1227, 61, 1227, 67), (1253, 49, 1253, 55),
+])  # fmt: skip
+SHOWN = 160  # grey levels, as INKED: 200 and more with them, 80 to 120 behind a page with a guide, 24 at most without, in 1544 readings of talks in 41 recordings
+# s they have to stay. Three times in those readings the story went on after all, 0.12 to 0.5 s after they had come. After 1 s it never did,
+# though 457 readings waited on, 1633 s in all; three times the hero ran into a fight, 1.4 to 2.9 s after they had come.
+LET_GO = 1.0
+# Two other icons are at the top right all through a fight, "手动" or "自动" and "×1" or "×2", also when it goes by itself and has no slips.
+# Places on both, as in BRUSH, that are the same whatever is written there. They come on the black screen, the field is lit 0.3 s later.
+FIGHT = np.array([
+    (1126, 90, 1120, 90), (1133, 93, 1133, 99), (1132, 82, 1132, 88), (1109, 77, 1103, 77), (1124, 80, 1118, 80), (1120, 86, 1126, 86),
+    (1109, 88, 1115, 88), (1136, 86, 1136, 92), (1202, 81, 1202, 75), (1192, 91, 1186, 91), (1201, 92, 1201, 98), (1185, 86, 1179, 86),
+    (1194, 107, 1200, 107), (1194, 64, 1194, 58), (1165, 85, 1165, 79), (1172, 86, 1172, 92),
+])  # fmt: skip
+# grey levels, as INKED: 198 and more with them, 133 to 142 in one picture while they come or go, 8 at most without, in 1619 readings of
+# talks in 45 recordings. A fight may begin with a talk: two of those did, within 0.5 s of the icons. After LET_GO nobody spoke; once somebody did 9 s
+# into a fight, while the player waited. In the first and last pictures of 1449 walks and rows of small steps: 200 and more in the 112
+# that ended in a fight, 8 at most in the others.
+FIGHTING = 70
+# Between two scenes a few lines may stand on the black screen, "十日后" for instance, for some 5 s with their fading; then it is black for 2 s and more.
+# No box, so the player never got to see them, and a reading of a talk was often over before the talk went on. They are always in the
+# middle: in 253 pictures of them, from 28 of 928 readings of talks in 23 recordings, their rows had it at 340.5 to 343 and their columns at 633 to 643. Above
+# and below nothing was brighter than 2. Notices ("好感度增加") come to rest with it at 363, between two thin lines.
+LINES_AT, DARK, LEGIBLE = slice(200, 480), 40, 100  # rows for them; grey levels: all else is darker, the writing brighter once it can be read
+MIDDLE, OFF = (342, 639.5), (6, 9)  # row and column, and px beside it
+RULED = 300  # px brighter than 25 in one row: 184 at most in those lines, 425 and more in the thin ones of a notice
+# s: what stands there for longer is no reason to wait on. All 25 that were timed went by themselves, also the 6 during which space was pressed:
+# 18 after 3.9 to 7.1 s, the others after 7.9 to 36.2 s, the longest with five lines, 5501 px brighter than LEGIBLE. None took more than
+# 5 s and one more for every 153 px. With 10 s for all, readings were over in the middle of them, and the player pressed space.
+STANDS, PACE = 10.0, 150  # and a second more for so many px
+APART_BY = 8  # rows without writing from one line to the next, 36 or so
 
 
 def inked(frame: np.ndarray, places: np.ndarray, up: int = 0) -> float:
@@ -239,9 +306,45 @@ def differ(a: np.ndarray, b: np.ndarray) -> bool:
 def closer(page: np.ndarray) -> np.ndarray:
     """The strips of a talk, one below the other, without the rows that say nothing."""
     each = page.reshape(-1, STRIP[0].stop - STRIP[0].start, *page.shape[1:])
+    if len(each) > ROOMY:
+        return np.vstack([closest(strip) for strip in each])
     said = each[SAID].copy()
     said[UNDER] = each[NAMED]
     return said.reshape(-1, *page.shape[1:])
+
+
+def closest(strip: np.ndarray) -> np.ndarray:
+    """One strip with the name beside the first line, no higher than its lines need."""
+    said, name = strip[None][SAID][0].copy(), strip[None][NAMED][0]
+    if (name.max(2) > INK).sum() > NAMELESS:
+        ink = said[WORDS].max(2) > INK
+        said = said[: next((h for h in LINES if ink[h:].sum() <= SPECK), len(said))]
+        said[BESIDE] = name
+    return np.vstack([said, np.full((BETWEEN, *said.shape[1:]), GROUND, said.dtype)])
+
+
+def caption(frame: np.ndarray) -> np.ndarray | None:
+    """The lines that stand in the middle of a black screen, as strips like those of a talk, two lines on each. None without any."""
+    if max(frame[: LINES_AT.start].max(), frame[LINES_AT.stop :].max()) > DARK:
+        return None
+    light = frame[LINES_AT].max(2)
+    (ys, xs), at = np.nonzero(light > LEGIBLE), LINES_AT.start
+    if not len(ys) or (light > 25).sum(1).max() > RULED:
+        return None
+    if any(abs((v.min() + v.max()) / 2 + o - m) > off for v, o, m, off in zip((ys, xs), (at, 0), MIDDLE, OFF)):
+        return None
+    rows = np.unique(ys)
+    lines = np.split(rows, np.flatnonzero(np.diff(rows) > APART_BY) + 1)
+    out = np.zeros((-(-len(lines) // 2), STRIP[0].stop - STRIP[0].start, STRIP[1].stop - STRIP[1].start, 3), frame.dtype)
+    for i, line in enumerate(lines):
+        part = frame[line[0] + at - 2 : line[-1] + at + 3, STRIP[1]][:22]
+        out[i // 2, 3 + i % 2 * 24 :][: len(part)] = part
+    return out.reshape(-1, *out.shape[2:])
+
+
+def stands(lines: np.ndarray) -> float:
+    """For how many seconds at most such lines are waited for, see STANDS."""
+    return STANDS + float((lines.max(2) > LEGIBLE).sum()) / PACE
 
 
 def slips(frame: np.ndarray) -> bool:
@@ -365,14 +468,41 @@ def square(frame: np.ndarray, x: float, y: float) -> tuple[float, int, int]:
     return best, x - SIDE - 2 + u + SIDE // 2, y - SIDE - 2 + v + SIDE // 2
 
 
-def on_slip(seen: np.ndarray, x: float, y: float, frame: np.ndarray) -> float:
-    """How alike the small icon at (x, y) in `seen` and the icon on the slip below it in `frame` are, 1 for the same."""
+def covered(frame: np.ndarray, x: float, y: float) -> tuple[float, int, int]:
+    """As `square`, for a small icon with what is told about a move on top of all of it or of a part, see COVERED."""
+    x, y = round(x), round(y)
+    if not (SIDE + 2 <= x < frame.shape[1] - SIDE - 2 and SIDE + 2 <= y < frame.shape[0] - SIDE - 2):
+        return 0.0, x, y
+    g = frame[y - SIDE - 2 : y + SIDE + 3, x - SIDE - 2 : x + SIDE + 3].astype(np.int16).mean(2)
+    sides = []
+    for g, far in ((g, False), (g, True), (g.T, False), (g.T, True)):  # left, right, top, bottom
+        out = np.roll(g, -2 if far else 2, 1)
+        line = (g >= FAINT[0]) & (g <= FAINT[1]) & (out < NIGHT) | (g > 80) & (g < 135) & (out < 25)
+        plain = line | (g <= WRITTEN) & (out <= WRITTEN)
+        n, of = (np.pad(a.cumsum(0), ((1, 0), (0, 0))) for a in (line, plain))
+        at = np.s_[6 + SIDE : 2 * SIDE - 1] if far else np.s_[6 : SIDE - 1]
+        share = (n[50:90, at] - n[10:50, at]) / np.maximum(of[50:90, at] - of[10:50, at], 14)  # of 40 px; with fewer than 14 to go by it is less
+        sides.append(share if len(sides) < 2 else share.T)
+    best = np.sort(sides, axis=0)[:2].mean(0)
+    v, u = np.unravel_index(best.argmax(), best.shape)
+    return float(best[v, u]), x - SIDE - 2 + 6 + int(u) + SIDE // 2, y - SIDE - 2 + 6 + int(v) + SIDE // 2
+
+
+def on_slip(seen: np.ndarray, x: float, y: float, frame: np.ndarray, under: bool = False) -> float:
+    """How alike the small icon at (x, y) in `seen` and the icon on the slip below it in `frame` are, 1 for the same. `under`: it is
+    covered in `seen`, and only what is not written on counts."""
+    _, x, y = (covered if under else square)(seen, x, y)
+    use = np.ones((35, 35), bool)
+    if under:
+        lit = seen[y - 18 : y + 19, x - 18 : x + 19].max(2) > GLYPH
+        use = ~(lit[1:-1, 1:-1] | lit[:-2, 1:-1] | lit[2:, 1:-1] | lit[1:-1, :-2] | lit[1:-1, 2:])
+        if use.mean() < 0.3:
+            return 0.0
 
     def icon(f, x, y):
-        p = f[y - 17 : y + 18, x - 17 : x + 18].astype(np.float32)
+        p = f[y - 17 : y + 18, x - 17 : x + 18][use].astype(np.float32)
         return (p - p.mean()) / max(1.0, p.std())
 
-    _, x, y = square(seen, x, y)
     small = icon(seen, x, y)
     return max(float((small * icon(frame, x + ASIDE + i, ROW + j)).mean()) for i in range(-3, 4) for j in range(-3, 4))
 
@@ -408,11 +538,55 @@ def gained(frame: np.ndarray) -> bool:
     return inked(frame, GAINED) > ENTITLED
 
 
+def let_go(frame: np.ndarray) -> bool:
+    """Are the icons at the top right there, which are gone as long as a talk or a scene goes on?"""
+    return inked(frame, ICONS) > SHOWN
+
+
+def fighting(frame: np.ndarray) -> bool:
+    """Are the two icons of a fight at the top right there? Also while it goes by itself; not on the pages that come after it."""
+    return inked(frame, FIGHT) > FIGHTING
+
+
+def ended(frame: np.ndarray) -> str:
+    """Which page after a fight is there, in words, "" if none is. Nobody speaks before a click: of 35 such pages in 14
+    recordings, 2 of them of lost fights, that were only watched until the next key or click, none went by itself. Two readings of talks waited 12 s before one."""
+    if fight_over(frame):
+        return "出了战斗结束的那一页，没有去点"
+    return "打输了，出了战败的那一页，没有去点" if fight_lost(frame) else ""
+
+
+def moved_on(frame: np.ndarray) -> str:
+    """What shows that the game has gone on from a talk, in words, "" if nothing does."""
+    if what := ended(frame):
+        return what
+    if fighting(frame):
+        return "进了战斗"
+    return "右上角那排图标又出来了" if let_go(frame) else ""
+
+
+def unmoved(a: np.ndarray, b: np.ndarray) -> float:
+    """Two pictures a moment apart: the share of the view that is where it was. People, grass and water that move by themselves are a
+    small part of it. 0 where there is nothing to tell by, as on a black screen."""
+    a, b = (f[SCENE].astype(np.int16).sum(2) for f in (a, b))
+
+    def differs(c, d):
+        return np.abs(c - d).reshape(TILES).mean((1, 3))
+
+    own = differs(a, np.roll(a, 2, 1)) + differs(a, np.roll(a, 2, 0))
+    tells = own > PLAIN
+    if tells.sum() < FEW:
+        return 0.0
+    return max(float((differs(np.roll(a, by, (0, 1)), b) < SLIGHT * own)[tells].mean()) for by in SWAY)
+
+
 def came_up(frame: np.ndarray) -> str:
     """What puts an end to a walk, in words, "" if nothing does."""
     if what := stage(frame):
         return {"talk": "对话框开了", "choice": "出了战斗方式的选项", "over": "出了战斗结束的那一页", "lost": "出了战败的那一页"}.get(what, "进了战斗")
-    return "画面黑了" if frame.mean() < BLACK else ""
+    if frame.mean() < BLACK:  # first: the icons of a fight come on the black screen, and the field is still to be waited for
+        return "画面黑了"
+    return "进了战斗" if fighting(frame) else ""  # one that goes by itself has no slips
 
 
 def stage(frame: np.ndarray) -> str:
@@ -473,20 +647,20 @@ class Kit(kit.Kit):
         return [
             *(replace(t, description=t.description + more.get(t.name, "")) for t in super().tools()),
             Tool("read_dialogue", "翻对话",
-                 f"从眼前这一句起，用空格把对话一句句往下翻，最多 {MOST} 句，每句的说话人和文字都拼在一张图里给你看（名字在文字左边，头像只露一部分），没有头像的旁白也算一句，右下角没有小箭头的也算。只在对话框开着时才按空格。"
-                 f"对话框不见了就等下一个，等满 wait 秒（不填是 4，最多 {MAX_WAIT:g}）还没有就停。按了空格还是同一句也会停，比如出了选项；没有小箭头又带选项的提示，一次空格也不按就停。剧情战前黑屏上出了“回合”“即时”的选项，马上停，不去点。出了“获得”窗口也马上停，不按键去关，窗口留在画面上。"
+                 f"从眼前这一句起，用空格把对话一句句往下翻，每句的说话人和文字都拼在一张图里给你看，放满一张就停：都是一行的约 48 句，两行的约 27 句（名字在文字左边，头像只露一部分；超过 {ROOMY} 句时排得更紧，名字和第一行并排，两句之间有细蓝线），没有头像的旁白也算一句，右下角没有小箭头的也算。只在对话框开着时才按空格。"
+                 f"对话框不见了就等下一个，等满 wait 秒（不填是 4，最多 {MAX_WAIT:g}）还没有就停；翻过话、或黑屏上出过字以后，右上角那排图标（Tab、B、V 等）又出来满 {LET_GO:g} 秒，或进了战斗（自动的也认）满 {LET_GO:g} 秒，就不再等，并说明是哪一种。战斗结束或战败的那一页在画面上满 {LET_GO:g} 秒，也停并说明，不去点；一句都没翻到、开始时它已经在，也一样。按了空格还是同一句也会停，比如出了选项；没有小箭头又带选项的提示，一次空格也不按就停。过场时黑屏正中出的字（如“十日后”）也按先后排在图里，不算句数，会报告有几段；字在时不计时（一段最多等十几秒到约五十秒，字越多越久），收起后重新等 wait 秒。剧情战前黑屏上出了“回合”“即时”的选项，马上停，不去点。出了“获得”窗口也马上停，不按键去关，窗口留在画面上。"
                  "会报告翻了几句、为什么停。两句之间的过场和一闪而过的提示不留画面。",
                  {"wait": NUM}, lambda a: self.read_dialogue(a.get("wait", 4)), [], move=True),
             Tool("wait_turn", "等轮到",
-                 "战斗里用：不按键也不点，让战斗自己走，直到下面一样出现就停：可走的蓝格亮起来并停稳；战斗结束的那一页；战败的那一页（会报告打输了，快捷动作停在这一步）；对话框；剧情战前“回合”“即时”的选项；"
+                 f"战斗里用：不按键也不点，让战斗自己走，直到下面一样出现就停：可走的蓝格亮起来并停稳（约半秒；地上光影一直在变时，镜头停住 {SETTLED:g} 秒）；战斗结束的那一页；战败的那一页（会报告打输了，快捷动作停在这一步）；对话框；剧情战前“回合”“即时”的选项；“获得”窗口（不去关）；黑屏正中出的字（不等它收起）；"
                  f"招式栏在、没有蓝格、战场停住 {STILL:g} 秒没有动静（比如人已走到位，或在等人选方向、点目标、调息）。"
-                 f"等满 seconds 秒（不填是 20，最多 {MAX_WAIT:g}）还没有就算没等到；期满时蓝格、结束页或对话框刚露出来、还没停稳，会再看最多 {COMING:g} 秒。会报告等了多久、为什么停。"
+                 f"等满 seconds 秒（不填是 20，最多 {MOST_TURN:g}）还没有就算没等到；期满时这几样（招式栏那一样除外）刚露出来、还没停稳，会再看最多 {COMING:g} 秒。会报告等了多久、为什么停。"
                  "pictures 是途中留几张画面给你看（不填是 4，最多 12）。",
                  {"seconds": NUM, "pictures": INT}, lambda a: self.wait_turn(a.get("seconds", 20),a.get("pictures", 4)), [], move=True),
             Tool("swap_move", "换招式",
                  "战斗里用：鼠标停在招式图标 (x, y) 上，等上方冒出同类招式的小图标，再直接移到小图标 (to_x, to_y) 上左键点一下，中间鼠标不离开。"
-                 "点之前会看 (to_x, to_y) 处有没有小图标的方框，没有就不点。会报告点没点、换没换成：点后小图标换成了另一个，或底部的招式图标换成了点的那个，都算换成；没换成算没做成。"
-                 "留两张画面：点之前，和最后鼠标还在那里时。",
+                 "点之前会看 (to_x, to_y) 处有没有小图标的方框，没有就不点；被半透明的说明框盖住的（心法、轻功）也认。会报告点没点、换没换成：点后小图标换成了另一个，或底部的招式图标换成了点的那个，都算换成；没换成算没做成。"
+                 "留两张画面：点之前，和最后鼠标还在那里时；小图标被说明框盖住时，第二张是鼠标离开以后的。",
                  {"x": NUM, "y": NUM, "to_x": NUM, "to_y": NUM}, lambda a: self.swap_move((a["x"], a["y"]), (a["to_x"], a["to_y"])), move=True),
             Tool("rest_click", "停稳再点",
                  f"先把鼠标移到左边或右边 {BY_WAY} 像素处，再移到 (x, y)，停 rest 秒（不填是 {REST:g}，0.1 到 {MOST_REST:g}），中间不离开，再在原处左键点一下。用在要等画面跟上鼠标才能点的地方，比如战斗里选招式方向的红格。"
@@ -494,18 +668,19 @@ class Kit(kit.Kit):
                  {"x": NUM, "y": NUM, "rest": NUM}, lambda a: self.rest_click(a["x"], a["y"], a.get("rest", REST)), ["x", "y"], move=True),
             Tool("step_to_button", "走近",
                  f"朝一个方向一小步一小步地走，每步按 seconds 秒（不填是 {STEP:g}，最多 0.3）就松开，看 {LOOK:g} 秒；人旁边一冒出黑底细灰框的按钮（交谈、开启、采集之类）就停，并报告有几个、各在哪里，不去点。"
-                 f"最多走 steps 步（不填是 6，最多 {MOST_STEPS}），走完还没有就算没做成。按钮露了一下又没了、对话框开了、画面黑了、进了战斗，也马上停。"
-                 f"画面黑了会等它亮起来 {LIT:g} 秒（黑着最多等 {MOST_BLACK:g} 秒），所以给你看的是黑过以后的画面。走完时画面正在变暗，会再多看最多 {FADE:g} 秒。"
-                 "开始时按钮已经在，就一步不走。",
+                 f"最多走 steps 步（不填是 6，最多 {MOST_STEPS}），走完还没有就算没做成。按钮露了一下又没了、对话框开了、画面黑了、进了战斗（自动的也认），也马上停。"
+                 f"画面黑了会等它亮起来 {LIT:g} 秒（黑着最多等 {MOST_BLACK:g} 秒），所以给你看的是黑过以后的画面，亮起来是战斗也会说明。黑屏正中出了字就等它收起，字在时不计时，一段最多等十几秒到约五十秒，字越多越久；字按先后留在图里，会报告有几段。走完时画面正在变暗，会再多看最多 {FADE:g} 秒。"
+                 "开始时按钮已经在、对话框开着或在战斗里，就一步不走。",
                  {"key": {**STR, "enum": list(WAYS)}, "steps": INT, "seconds": NUM},
                  lambda a: self.step_to_button(a["key"], a.get("steps", 6), a.get("seconds", STEP)), ["key"], move=True),
             Tool("walk", "连着走",
-                 f"按 legs 里的顺序一段接一段地走，每段朝 key 按住 seconds 秒，中间不停；最多 {MOST_LEGS} 段，一共最多 {MAX_HOLD:g} 秒。途中一直看着画面：画面黑了（换地方、开战、过场）、对话框开了、出了战斗方式的选项、进了战斗，就马上松开键，后面的不走。"
-                 f"走完再看 {AFTER:g} 秒有没有这几样，那时画面正在变暗就再多看最多 {FADE:g} 秒。画面黑了会等它亮起来 {LIT:g} 秒（黑着最多等 {MOST_BLACK:g} 秒），所以给你看的是黑过以后的画面。"
-                 "会报告每段画面变了多少、停在哪一段、为什么停；没走完算没做成。它不认路，被挡住也照样走下一段。each_picture 为 true 时，每段走完留一张画面。",
+                 f"按 legs 里的顺序一段接一段地走，每段朝 key 按住 seconds 秒，中间不停；最多 {MOST_LEGS} 段，一共最多 {MAX_HOLD:g} 秒。途中一直看着画面：画面黑了（换地方、开战、过场）、对话框开了、出了战斗方式的选项、进了战斗（自动的也认），就马上松开键，后面的不走；开始时就是这样，一步也不走。"
+                 f"走完再看 {AFTER:g} 秒有没有这几样，那时画面正在变暗就再多看最多 {FADE:g} 秒。画面黑了会等它亮起来 {LIT:g} 秒（黑着最多等 {MOST_BLACK:g} 秒），所以给你看的是黑过以后的画面，亮起来是战斗也会说明；开始时就黑着也这样等，但一步不走。黑屏正中出了字就等它收起，字在时不计时，一段最多等十几秒到约五十秒，字越多越久；字按先后留在图里，会报告有几段。"
+                 "会报告每段画面变了多少、停在哪一段、为什么停；没走完算没做成。"
+                 f"视野平时跟着人走：一段走到最后，视野有 {STUCK:g} 秒以上没动（多半是被挡住了），会报告从第几秒起没有再动。它不认路，这时也照样走下一段；stop_when_stuck 为 true 时，后面的段就不走了，算没走完。each_picture 为 true 时，每段走完留一张画面。",
                  {"legs": {"type": "array", "items": {"type": "object", "properties": {"key": {**STR, "enum": list(WAYS)}, "seconds": NUM}, "required": ["key", "seconds"]}},
-                  "each_picture": {"type": "boolean"}},
-                 lambda a: self.walk([(leg["key"], leg["seconds"]) for leg in a["legs"]], a.get("each_picture", False)), ["legs"], move=True),
+                  "each_picture": {"type": "boolean"}, "stop_when_stuck": {"type": "boolean"}},
+                 lambda a: self.walk([(leg["key"], leg["seconds"]) for leg in a["legs"]], a.get("each_picture", False), a.get("stop_when_stuck", False)), ["legs"], move=True),
         ]  # fmt: skip
 
     def click(self, x: float, y: float, button: str = "left", double: bool = False, seconds: float = 0) -> Report:
@@ -531,7 +706,7 @@ class Kit(kit.Kit):
         if key not in WAYS:
             return Report(f"没有走：方向只能是 {'、'.join(WAYS)}。", ok=False)
         before = self.win.capture()
-        if what := stage(before):  # the buttons stay beside an open talk
+        if (what := stage(before)) or fighting(before):  # the buttons stay beside an open talk
             return Report("没有走：" + (CHOICE if what == "choice" else "对话框开着，或者在战斗里。"), ok=False)
         if found := buttons(before):
             return Report(f"没有走：按钮已经在了，{self._places(found)}。", acted=True)
@@ -560,13 +735,15 @@ class Kit(kit.Kit):
         return Report(f"{walked}没有等到按钮。{told}", ok=False)
 
     def _no_button(self, walked: str, why: str) -> Report:
+        lines: list[np.ndarray] = []
         if why == "画面黑了":
-            why += self._lit()
+            why += self._lit(lines)
             self.settle()
-        return Report(f"{walked}{why}。停在这里，没有等到按钮。", ok=False)
+        return Report(f"{walked}{why}。停在这里，没有等到按钮。", lines, ok=False)
 
-    def walk(self, legs: list[tuple[str, float]], each: bool = False) -> Report:
-        """One leg after the other, without a stop between them, for as long as nothing comes up."""
+    def walk(self, legs: list[tuple[str, float]], each: bool = False, careful: bool = False) -> Report:
+        """One leg after the other, without a stop between them, for as long as nothing comes up. `careful`: nor after a leg that
+        ended with something in the way, see STUCK."""
         if not 0 < len(legs) <= MOST_LEGS:
             return Report(f"没有走：要有 1 到 {MOST_LEGS} 段，这里有 {len(legs)} 段。", ok=False)
         if bad := next((key for key, _ in legs if key not in WAYS), ""):
@@ -574,10 +751,15 @@ class Kit(kit.Kit):
         legs = [(key, max(0.05, seconds)) for key, seconds in legs]
         if (total := sum(seconds for _, seconds in legs)) > MAX_HOLD + 1e-6:
             return Report(f"没有走：一共 {total:g} 秒，最多 {MAX_HOLD:g} 秒。", ok=False)
-        seen = [self.win.capture()]  # at the beginning and after each leg
+        seen, lines = [self.win.capture()], []  # at the beginning and after each leg; what was written on a black screen
         if why := came_up(seen[0]):
-            return Report(f"没有走：开始时{why}。", ok=False)
+            if why == "画面黑了":  # another place comes after a talk: once, in 971 walks and small steps
+                why += self._lit(lines)
+                self.settle()
+            return Report(f"没有走：开始时{why}。", lines, ok=False)
         down: list[str] = []
+        stood: dict[int, float] = {}  # leg → s after which the view did not move any more
+        old, held = seen[0], False
         try:
             for key, seconds in legs:
                 keys = key.split("+")
@@ -587,17 +769,24 @@ class Kit(kit.Kit):
                 for k in [k for k in keys if k not in down]:
                     down.append(k)
                     self.win.key_down(k)
-                start = self.win.now()
+                start = moved = self.win.now()
                 while not why and (left := start + seconds - self.win.now()) > 0:
                     self.win.sleep(min(0.1, left))
                     if left > 0.2:  # looking takes time, and the leg is to end when it should
-                        why = came_up(self.win.capture())
+                        f = self.win.capture()
+                        why = came_up(f)
+                        old, moved = f, self.win.now() if unmoved(old, f) < STOOD else moved
                 went = min(seconds, self.win.now() - start)
                 if why:
                     break
                 seen.append(self.win.capture())
                 if why := came_up(seen[-1]):
                     break
+                old, moved = seen[-1], self.win.now() if unmoved(old, seen[-1]) < STOOD else moved
+                if self.win.now() - moved > STUCK - 0.01:
+                    stood[len(seen) - 1] = moved - start
+                    if held := careful and len(seen) <= len(legs):
+                        break
         finally:
             for k in down:
                 self.win.key_up(k)
@@ -607,14 +796,17 @@ class Kit(kit.Kit):
             f = self.win.capture()
             why, light = came_up(f), max(light, f.mean())
         why = why or self._dimmed(light)
-        told = [f"{i} {key} {seconds:g} 秒，画面变了 {changed(a, b):.0%}" for i, ((key, seconds), a, b) in enumerate(zip(legs, seen, seen[1:]), 1)]
-        if done < len(legs):
+        still = {i: f"，从 {s:.1f} 秒起视野没有再动" if s > 0.05 else "，整段视野没有动" for i, s in stood.items()}
+        told = [f"{i} {key} {seconds:g} 秒，画面变了 {changed(a, b):.0%}{still.get(i, '')}" for i, ((key, seconds), a, b) in enumerate(zip(legs, seen, seen[1:]), 1)]
+        if held:
+            told.append("后面的段没有走")
+        elif done < len(legs):
             told.append(f"{done + 1} {legs[done][0]} 走到 {went:.1f} 秒停下")
         text = f"{'走完了' if done == len(legs) else '没走完'}，一共 {len(legs)} 段：{'；'.join(told)}。"
         if why:
-            text += f"{why}{self._lit() if why == '画面黑了' else ''}。"
+            text += f"{why}{self._lit(lines) if why == '画面黑了' else ''}。"
             self.settle()
-        return Report(text, seen[1:] if each else [], ok=done == len(legs), stop=why, acted=bool(why))
+        return Report(text, [*(seen[1:] if each else []), *lines], ok=done == len(legs), stop=why, acted=bool(why))
 
     def _dimmed(self, light: float) -> str:
         """The look is over, `light` was the brightest in it: if it is getting dark, what comes of that, as `came_up` says it."""
@@ -625,20 +817,39 @@ class Kit(kit.Kit):
             self.win.sleep(0.05)
         return ""
 
-    def _lit(self) -> str:
-        """Wait until the screen has been light again for a while. What there is to see then, in words."""
-        start, since = self.win.now(), None
+    def _lit(self, lines: list[np.ndarray]) -> str:
+        """Wait until the screen has been light again for a while. What there is to see then, in words. What is written on the
+        black screen meanwhile is put on `lines`."""
+        start = dark = self.win.now()  # dark: when nothing was written there yet, or was last
+        since = begun = None
         while True:
             self.win.sleep(0.1)
             f, now = self.win.capture(), self.win.now()
             if (what := came_up(f)) == "画面黑了":
-                since = None
-                if now - start >= MOST_BLACK:
-                    return f"，等了 {now - start:.1f} 秒还没有亮"
-                continue
-            since = now if since is None else since
-            if what in ("对话框开了", "出了战斗方式的选项") or now - since >= LIT:
-                return f"，{since - start:.1f} 秒后亮了" + (f"，{what}" if what else "")
+                since, begun = None, self._written(f, now, begun, lines)
+                if begun is not None and now - begun < stands(lines[-1]):
+                    dark = now
+                if now - dark < MOST_BLACK:
+                    continue
+                text = f"，等了 {now - start:.1f} 秒还没有亮"
+            else:
+                since, begun = now if since is None else since, None
+                if what not in ("对话框开了", "出了战斗方式的选项") and now - since < LIT:
+                    continue
+                text = f"，{since - start:.1f} 秒后亮了" + (f"，{what}" if what else "")
+            return text + (f"，黑屏正中出过 {len(lines)} 段字，按先后留在图里（底是全黑的）" if lines else "")
+
+    @staticmethod
+    def _written(f: np.ndarray, now: float, begun: float | None, told: list[np.ndarray]) -> float | None:
+        """Put the lines on a black screen on `told`, each once. `begun`: when those came that were there a moment ago; returns it for now."""
+        if (lines := caption(f)) is None:
+            return None
+        if begun is None:
+            told.append(lines)
+            return now
+        if lines.sum() > told[-1].sum():  # they fade in, and out again
+            told[-1] = lines
+        return begun
 
     @staticmethod
     def _places(found: list[tuple[int, int]]) -> str:
@@ -651,24 +862,37 @@ class Kit(kit.Kit):
             return Report("没有点：有一处在画面外。", ok=False)
         win._ready()
         p, q = win._own(*a), win._own(*b)
-        was = hands.reach(*p)
+        was, first, under = hands.reach(*p), before, False
+
+        def there(f: np.ndarray) -> bool:
+            nonlocal first, under
+            first, under = f, edge(f, *b) <= EDGE
+            return not under or covered(f, *b)[0] > COVERED
+
         try:
-            if not self._until(lambda f: edge(f, *b) > EDGE, 1.0):
+            if not self._until(there, 1.0):
                 return Report(f"没有点：鼠标在 ({a[0]:g}, {a[1]:g}) 停了 1 秒，({b[0]:g}, {b[1]:g}) 处没有看到小图标。", [win.capture()], ok=False)
             was = self._go_on(was, p, q)
             win.sleep(ON_IT)
             seen = win.capture()
-            if edge(seen, *b) <= EDGE:
+            if edge(seen, *b) <= EDGE and not (under and covered(seen, *b)[0] > COVERED):
                 return Report("没有点：鼠标移过去时，小图标已经收起了。", [seen], ok=False)
             hands.button("left", *q, True)
             win.sleep(hands.brief)
             hands.button("left", *q, False)
             x, y = round(b[0]), round(b[1])
             inside = np.s_[y - 14 : y + 15, x - 14 : x + 15]
-            other = self._until(lambda f: edge(f, *b) > EDGE and changed(seen[inside], f[inside]) > OTHER_ICON or on_slip(seen, *b, f) > LIKE, 0.6)
+            other = not under and self._until(lambda f: edge(f, *b) > EDGE and changed(seen[inside], f[inside]) > OTHER_ICON or on_slip(seen, *b, f) > LIKE, 0.6)
+            if under:
+                win.sleep(hands.brief)  # as in `click`: the game has to see it go up before the cursor leaves
             pages = [seen, win.capture()]
         finally:
             hands.back(was)
+        if under:  # what is told may cover the slip as well, until the cursor is gone
+            other = self._until(lambda f: on_slip(first, *b, f, True) > LIKE, 1.0)
+            pages[1] = win.capture()
+            what = "底部的招式图标换成了点的那个，招式换过来了。" if other else "鼠标离开后 1 秒内，底部的招式图标没有换成点的那个，多半没换成。"
+            return Report(f"鼠标停在 ({a[0]:g}, {a[1]:g})，认出说明框底下的小图标后点了 ({b[0]:g}, {b[1]:g})。{what}", pages, ok=other, acted=other)
         what = "招式换过来了。" if other else "0.6 秒内小图标没有换成另一个，底部的招式图标也没有换成点的那个，多半没换成。"
         return Report(f"鼠标停在 ({a[0]:g}, {a[1]:g})，冒出小图标后点了 ({b[0]:g}, {b[1]:g})。{what}", pages, ok=other, acted=other)
 
@@ -743,16 +967,22 @@ class Kit(kit.Kit):
 
     def wait_turn(self, seconds: float = 20, pictures: int = 4) -> Report:
         """Until the player is asked for something. Twelve others in a row once took 15 s."""
-        seconds, pictures = max(1.0, min(MAX_WAIT, seconds)), max(0, min(12, pictures))
-        start = since = at = self.win.now()
+        seconds, pictures, every = max(1.0, min(MOST_TURN, seconds)), max(0, min(12, pictures)), 0.5
+        start = since = at = rests = self.win.now()  # rests: since when the view stands, whatever the light does
         old, seen, on_the_way, why = None, "", [], ""  # old: the field a moment ago (at), seen: what it showed when it last moved
         while not why:
             self.win.sleep(0.1)
             f, now = self.win.capture(), self.win.now()
-            if now - start >= 0.5 * (len(on_the_way) + 1):
+            if now - start >= every * (len(on_the_way) + 1):
                 on_the_way.append(f)
-            what = stage(f)
+                if len(on_the_way) == SHOTS:
+                    on_the_way, every = on_the_way[1::2], 2 * every
+            # A fight of the story may end without its page: twice in 554 of these waits, with lines on the black screen and with the window
+            # "获得". The waits went on for 21 s and 16 s after these had come. In none of the others was there anything like either, see ENTITLED: 34 at most.
+            what = stage(f) or ("gained" if gained(f) else "lines" if caption(f) is not None else "")
             if old is None or what != seen or changed(old[FIELD], f[FIELD]) > MOVED:
+                if old is None or what != seen or unmoved(old, f) < STOOD:
+                    rests = now
                 old, seen, since, at = f, what, now, now
             elif now - at >= LATELY:
                 old, at = f, now
@@ -765,45 +995,65 @@ class Kit(kit.Kit):
                 why = "对话框开了。"
             elif what == "choice" and still >= 0.3:
                 why = CHOICE
-            elif what == "blue" and still >= 0.5:  # the view has come to rest: cells can be clicked where they are seen
+            elif what == "gained" and still >= 0.3:
+                why = "出了“获得”窗口，没有按键去关。"
+            elif what == "lines" and still >= 1:  # from the first that can be read to full brightness it takes 1 s
+                why = "黑屏正中出了字，没有等它收起。"
+            elif what == "blue" and (still >= 0.5 or now - rests >= SETTLED):  # the view has come to rest: cells can be clicked where they are seen
                 why = "蓝格亮着，可以走动。"
-            elif what == "none" and still >= STILL:
+            elif what == "none" and now - rests >= STILL:  # rests is never later than since
                 why = f"没有蓝格，战场停住 {STILL:g} 秒没有动静。"
-            elif now - start >= seconds + (COMING if what in ("over", "lost", "talk", "choice", "blue") else 0):
+            elif now - start >= seconds + (COMING if what in ("over", "lost", "talk", "choice", "gained", "lines", "blue") else 0):
                 break
         n = min(pictures, len(on_the_way))
         pages = [on_the_way[(i + 1) * len(on_the_way) // (n + 1)] for i in range(n)]
         return Report(f"等了 {now - start:.1f} 秒。{why or '没等到：没有蓝格停稳，没有结束页，也没有对话框。'}", pages, ok=bool(why), stop="打输了" if what == "lost" else "")
 
     def read_dialogue(self, wait: float = 4) -> Report:
-        wait, pages, on = max(0.5, min(MAX_WAIT, wait)), [], False  # on: a key took the talk on, though the screen may end up as it was
-        page = self._sentence(None, wait)
+        wait, told, count, height, on = max(0.5, min(MAX_WAIT, wait)), [], 0, 0, False  # told: strips, in their order; on: a key took the talk on, though the screen may end up as it was
+        page = self._sentence(None, wait, told)
         if page is None:
+            sheet, more = [np.vstack(told)] if told else [], self._captions(len(told))
             if what := self._instead():
-                return Report(f"没有按键：{what}", ok=False)
-            return Report(f"没有按键：等了 {wait:g} 秒，没有看到对话框。", ok=False)
+                return Report(f"没有按键：{what}{more}", sheet, ok=False)
+            if what := (moved_on if told else ended)(self.win.capture()):
+                return Report(f"没有按键：没有看到对话框，{what}，没有再等。{more}", sheet, ok=False)
+            return Report(f"没有按键：等了 {wait:g} 秒，没有看到对话框。{more}", sheet, ok=False)
+        measured = 0  # of told, for the height
         while True:
-            pages.append(page)
-            if len(pages) == MOST:
-                why = "一次最多翻这么多，最后一句还开着，后面可能还有。"
+            told.append(page[STRIP])
+            count += 1
+            height += sum(len(closest(strip)) for part in told[measured:] for strip in part.reshape(-1, *told[-1].shape))
+            measured = len(told)
+            if height + LONGEST > MOST:
+                why = "一张图放满了，一次最多翻这么多，最后一句还开着，后面可能还有。"
                 break
             if offering(page) and not arrow(page):  # nobody has tried what the key does there: it may choose
                 why = "最后一句带着选项，没有小箭头，没有按空格，停在这一句。"
                 break
             for _ in range(2):  # a key may get lost
                 self.win.tap("space")
-                following = self._sentence(page, wait)
+                following = self._sentence(page, wait, told)
                 if following is not page:
                     on = True
                     break
             if following is None:
-                why = f"最后一句之后{what}" if (what := self._instead()) else f"最后一句之后对话框关了，等了 {wait:g} 秒没有再出现。"
+                if what := self._instead():
+                    why = f"最后一句之后{what}"
+                elif what := moved_on(self.win.capture()):
+                    why = f"最后一句之后对话框关了，{what}，没有再等下一句。"
+                else:
+                    why = f"最后一句之后对话框关了，等了 {wait:g} 秒没有再出现。"
                 break
             if following is page:
                 why = "最后一句按了两次空格都没有变，停在这一句。"
                 break
             page = following
-        return Report(f"翻了 {len(pages)} 句。{why}", [np.vstack([p[STRIP] for p in pages])], acted=on)
+        return Report(f"翻了 {count} 句。{why}{self._captions(len(told) - count)}", [np.vstack(told)], acted=on)
+
+    @staticmethod
+    def _captions(n: int) -> str:
+        return f"黑屏上出过 {n} 段字，没有算在句数里，也按先后排在图里（底是全黑的）。" if n else ""
 
     def _instead(self) -> str:
         """What has come that ends the reading of a talk, in words, "" if there is just no box."""
@@ -812,11 +1062,16 @@ class Kit(kit.Kit):
             return "出了“获得”窗口，没有按键去关。" + ("它后面的对话框还开着，那一句可能还没有翻到。" if talking(f) else "")
         return CHOICE if choosing(f) else ""
 
-    def _sentence(self, old: np.ndarray | None, wait: float) -> np.ndarray | None:
+    def _sentence(self, old: np.ndarray | None, wait: float, told: list[np.ndarray]) -> np.ndarray | None:
         """The next sentence once it stands still, `old` itself if that one just stays, None if there is no box for so long, or at once if the game asks how to fight or the window "获得" is open.
+        None as well once the page after a fight has been there for a while, and after a talk the icons or a fight: before one, these two tell nothing,
+        unless there were lines on a black screen: the story goes on then. In 14 of 16 such cases in 56 recordings the talk came without the icons; in the other two they came, and nobody spoke.
+        What stands on a black screen in between is put on `told`, and the time to wait begins anew when it has gone.
         Notices ("好感度增加") drift up through the box for half a second: 0.49 and more of the ink differs from one look to the next."""
-        start = seen = moving = self.win.now()
+        start = seen = moving = held = self.win.now()  # held: when nothing of `over` was last there
+        over = ended if old is None else moved_on
         last = None  # the picture before, if it had a new sentence
+        begun = None  # when the lines on the black screen came that are still there
         while True:
             self.win.sleep(0.1)
             f, now = self.win.capture(), self.win.now()
@@ -826,10 +1081,16 @@ class Kit(kit.Kit):
             # its "v". While the old sentence stands there, the box is open.
             if not talking(f) and (old is None or differ(old, f)):
                 old = last = None  # whatever comes now is new, even with the same words
-                if now - seen >= wait or choosing(f):  # no talk comes before the player has chosen
+                if not over(f):
+                    held = now
+                begun = self._written(f, now, begun, told)
+                over = moved_on if told else over
+                if begun is not None and now - begun < stands(told[-1]):
+                    seen = now
+                if now - seen >= wait or choosing(f) or now - held >= LET_GO:  # no talk comes before the player has chosen
                     return None
                 continue
-            seen = now
+            seen = held = now
             if old is not None and not differ(old, f):
                 if now - start >= 1.5:
                     return old

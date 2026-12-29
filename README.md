@@ -2,7 +2,7 @@
 
 让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
-*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
+*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice, and the 2023 RPG 逸剑风云决 (Wandering Sword) once, there starting with nothing but keys and mouse. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
 
 ![Claude 在玩《仙剑奇侠传》：左边是游戏，右上是小地图，右下是对话，底部一排是笔记本](docs/playing.jpg)
 
@@ -16,14 +16,14 @@
 
 ## 玩成了什么
 
-截至 2026 年 12 月 27 日：
+截至 2026 年 12 月 27 日（《逸剑风云决》到 29 日）：
 
 | 游戏 | 开始时有什么 | 结果 |
 |---|---|---|
 | 《仙剑奇侠传》（Win95 版），第一次 | 手写的工具包 `games/xianjian/`：会走路、拼地图、翻对话、下战斗指令、存读档 | **通关**。录了 49.5 小时，约两万个动作，玩家按 API 价折合约 $830 |
 | 《仙剑奇侠传》，第二次 | 第一次用下来、修好的工具包；笔记本、地图和存档清空，从标题画面重来 | **通关**。录了 31.5 小时，约一万五千个动作，按 API 价折合约 $500 |
 | 《仙剑奇侠传》，从零再来 | 只有按键和鼠标 | 三个小时玩到苏州的比武招亲，考试到此为止 |
-| 《逸剑风云决》 | 只有按键和鼠标 | **玩到七成左右，先停在这里**。25.5 小时，约两万个动作，按 API 价折合约 $770；主线约 19 章，打完 13 章，正在第 14 章“南疆之行” |
+| 《逸剑风云决》 | 只有按键和鼠标 | **通关**，简单难度。录了约 39 小时，约两万六千五百个动作，玩家按 API 价折合约 $1,120 |
 | 《小丑牌》（Balatro） | 几样通用的工具，三家的模型同场比赛 | **9 个模型里有 7 个通关过**，39 局赢了 24 局。GPT-6.2 Sol 从最低难度一路赢到最高，八局全胜，见[战绩](#让几个模型比赛小丑牌) |
 | 《中国式家长》 | 几样通用的工具，几个模型各养一个孩子 | 从出生养到高考，比总分，**比赛进行中**，见[玩法](#让几个模型养孩子中国式家长) |
 
@@ -44,7 +44,7 @@
 
 也有变慢的：荷花池从 22 分钟变成 49 分钟。两次都只跑了一遍，路线不同，快慢里也有运气。
 
-**《逸剑风云决》** 考完四个小时以后接着玩，是我们叫停的，随时可以从存档接上。章数是照网上攻略的目录数的，只用来估计进度，没有给玩家看。接着玩的这二十来个小时里，工程师又添了四件工具：`walk`、`step_to_button`、`swap_move`、`rest_click`（见[框架](#框架)）。
+**《逸剑风云决》** 是第一个从零做起玩到通关的：开始时没有工具，笔记本也是空的。前四个小时是考试（经过见下面），考完接着玩，2026 年 12 月 29 日打败最后的对手桓王，看完各人的结局，出了“终”字和通关结算。难度是它自己选的，选了简单。中途我们叫停过三天，把额度让给别的游戏，之后从存档接上。考完以后工程师又添了四件工具：`walk`、`step_to_button`、`swap_move`、`rest_click`（见[框架](#框架)）；最后十四个小时没有再添，只把已有的几件改得更省时间、少出错。攻略同样没有查过；游戏是 2023 年出的，模型训练时也可能读到过它的剧情。
 
 <details>
 <summary><b>从零开始的两场考试，经过和数字</b></summary>
@@ -279,11 +279,11 @@ flowchart LR
 
 | 模型的工具 | 程序做的事 |
 |---|---|
-| `read_dialogue` | 一次最多翻 20 句对话，每句的说话人和文字拼成一张图；出了选项就停，不替模型选 |
-| `wait_turn` | 战斗里等到轮到自己、打完、出对话或者没有动静了，说明停在哪一样，途中留几张画面 |
+| `read_dialogue` | 把对话往下翻，每句的说话人和文字拼成一张图，放满才停，一般四十句上下；黑屏上的字幕也留下来。出了选项就停，不替模型选；话说完了、开战了或战斗打完了，也马上停 |
+| `wait_turn` | 战斗里等到轮到自己、打完、出对话、出字幕或者没有动静了，说明停在哪一样，途中留几张画面；一次最多等两分钟 |
 | `step_to_button` | 朝一个方向一小步一小步地走，人旁边一冒出按钮（交谈、采集、开启）就停，报告按钮在哪里 |
-| `walk` | 几段路连着走，途中换了地方、开了对话或进了战斗就松开键 |
-| `swap_move` | 战斗里换招式：鼠标停在图标上，等同类招式的小图标冒出来再点，中间不离开 |
+| `walk` | 几段路连着走，途中换了地方、开了对话或进了战斗就松开键；哪一段是推着墙没动，会说出来 |
+| `swap_move` | 战斗里换招式和心法：鼠标停在图标上，等同类招式的小图标冒出来再点，中间不离开 |
 | `rest_click` | 鼠标先停稳再点，用在要等画面跟上鼠标的地方，比如选出招方向 |
 
 几条设计上的决定：

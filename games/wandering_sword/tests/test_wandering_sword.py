@@ -1,9 +1,8 @@
 """Reading a talk, on pictures from the recordings."""
 
-import numpy as np
 import pytest
 
-from games.wandering_sword.kit import MOST, STRIP, Kit, differ, talking
+from games.wandering_sword.kit import STRIP, Kit, differ, talking
 
 TALKS = ["talk_who", "talk_xiaotong", "talk_headache", "talk_desert", "talk_dots_jiang", "talk_dots_yuwen", "talk_choice", "talk_thanks", "talk_poison", "talk_crates_clear", "talk_crates_faint"]
 TOLD = ["talk_told_lake", "talk_told_temple"]  # by nobody: no face, no name, the "v" 2 px further to the right
@@ -139,10 +138,3 @@ def test_a_notice_that_drifts_through_the_box_is_no_sentence(sample):
 def test_nothing_is_pressed_without_a_box(sample):
     rep, win = read([[(sample("scene_village"), 9)]])
     assert not rep.ok and "没有按键" in rep.text and not win.presses and not rep.pages
-
-
-def test_a_long_talk_is_read_in_parts_in_full_size(sample):
-    a, b = sample("talk_who"), sample("talk_xiaotong")
-    rep, win = read([[(p, 9)] for p in [a, b] * 15])
-    assert f"翻了 {MOST} 句" in rep.text and len(win.presses) == MOST - 1, "the last one is still open"
-    assert len(sentences(rep)) == MOST and np.asarray(Kit(win).sheet(rep.pages)).shape[1] >= rep.pages[0].shape[1]

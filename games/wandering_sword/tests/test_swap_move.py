@@ -17,10 +17,10 @@ SWAP = {"x": MOVE[0], "y": MOVE[1], "to_x": SMALL[0], "to_y": SMALL[1]}
 class Desk:
     """Stands for Windows and for the game, which looks only at where the real cursor is. `pops`: does a small icon come up at
     all? `deaf`: clicks do nothing. `nudge`: the user moves the mouse by that much when it is put on the move. `shows`: the
-    pictures without the small icon, with it, and after the click."""
+    pictures without the small icon, with it, after the click and, if it is another than the first, when the cursor has gone then."""
 
     def __init__(self, sample, pops=True, deaf=False, nudge=(0, 0), shows=("before", "icon", "done")):
-        self.pictures = {n: sample(f"swap_{s}") for n, s in zip(("before", "icon", "done"), shows)}
+        self.pictures = {n: sample(f"swap_{s}") for n, s in zip(("before", "icon", "done", "after"), shows)}
         self.pops, self.deaf, self.nudge = pops, deaf, nudge
         self.cursor, self.open, self.swapped, self.presses = HOME, False, False, []
 
@@ -50,7 +50,9 @@ class Desk:
         return 1
 
     def capture(self):
-        return self.pictures["before" if not self.open else "done" if self.swapped else "icon"]
+        if not self.open:
+            return self.pictures["after" if self.swapped and "after" in self.pictures else "before"]
+        return self.pictures["done" if self.swapped else "icon"]
 
 
 @pytest.fixture
@@ -147,6 +149,50 @@ def test_the_clicked_icon_is_found_on_the_slip(sample, icon, after, at):
         x, y = at[0] + d, at[1] + d
         assert on_slip(seen, x, y, sample(f"swap_{after}")) > LIKE + 0.1
         assert on_slip(seen, x, y, seen) < LIKE - 0.2
+
+
+HEART = ("heart_before", "heart_icons", "heart_icons", "heart_done")  # one man's "心法", and the same with the uppermost small icon on the slip
+
+
+@pytest.fixture
+def on_heart(monkeypatch):
+    monkeypatch.setitem(globals(), "MOVE", (842, 657))
+    monkeypatch.setitem(globals(), "SMALL", (846, 441))
+
+
+def test_what_is_told_covers_the_small_icons(desk, on_heart):
+    """Nothing was clicked, though the icons shone through."""
+    d, kit = desk(shows=HEART)
+    rep = kit.swap_move(MOVE, SMALL)
+    assert d.presses == [(SMALL, True)] and rep.ok and rep.acted and "换过来了" in rep.text, rep.text
+    assert d.cursor == HOME and rep.pages[1] is d.pictures["after"]
+
+
+def test_a_covered_one_that_did_not_change_is_not_called_done(desk, on_heart):
+    d, kit = desk(shows=HEART, deaf=True)
+    rep = kit.swap_move(MOVE, SMALL)
+    assert len(d.presses) == 1 and not rep.ok and "没换成" in rep.text, rep.text
+
+
+def test_nothing_is_clicked_where_only_words_are(desk, on_heart):
+    d, kit = desk(shows=("heart_before", "heart_one", "heart_one"))
+    rep = kit.swap_move(MOVE, SMALL)
+    assert not rep.ok and not d.presses and "没有看到小图标" in rep.text
+
+
+@pytest.mark.parametrize("name, x, rows", [
+    ("heart_icons", 846, (555, 498, 441)), ("heart_three", 846, (555, 498, 441)), ("heart_waiting", 846, (555, 498, 441)),
+    ("heart_one", 846, (555,)), ("heart_none", 846, ()), ("steps_two", 767, (555, 498)), ("told_only", 767, ()),
+])  # fmt: skip
+def test_covered_icons_are_told_from_words(sample, name, x, rows):
+    from games.wandering_sword.kit import COVERED, covered
+
+    f = sample(f"swap_{name}")
+    for y in (555, 498, 441):
+        for d in (-12, 0, 12):
+            share, u, v = covered(f, x + d, y + d)
+            assert share > COVERED + 0.05 and abs(u - x) < 3 and abs(v - y) < 3 if y in rows else share < COVERED - 0.05
+    assert covered(f, 3, 3)[0] == covered(f, 1279, 719)[0] == 0
 
 
 def test_the_way_the_user_moves_the_mouse_meanwhile_is_not_lost(desk):
