@@ -92,7 +92,13 @@ class Workshop:
             return rc, out.read().decode("utf-8", "replace").replace("\r\n", "\n") + note
 
     def pytest(self, *what: str, code: Path | None = None, timeout: float = 120) -> tuple[int, str]:
-        return self.caged("-m", "pytest", "-q", "-c", str(self.dir / "pytest.ini"), "-p", "no:cacheprovider", *what, code=code, timeout=timeout)
+        # From a file: Windows takes no command longer than 32,767 characters, and the names of a thousand tests are longer.
+        with tempfile.NamedTemporaryFile("w", dir=self.temp, prefix="tests_", suffix=".txt", encoding="utf-8", newline="\n", delete=False) as f:
+            f.write("\n".join(what))
+        try:
+            return self.caged("-m", "pytest", "-q", "-c", str(self.dir / "pytest.ini"), "-p", "no:cacheprovider", f"@{f.name}", code=code, timeout=timeout)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
 
     def test_ids(self, root: Path, code: Path | None = None) -> list[str]:
         """Names like tests/test_kit.py::test_walks, seen from the folder of a copy of the program.
@@ -285,10 +291,13 @@ class Workshop:
     def swap(self) -> list[str]:
         """Put the changed files into the program the player uses. What was there is kept."""
         plain = lambda p: p.read_bytes().replace(b"\r\n", b"\n") if p.exists() else None  # noqa: E731
-        moved = [f for f in self._files(self.base) if plain(self.project / f) != plain(self.base / f)]
+        files, mine = self.changed(), f"games/{self.game}/"
+        # Another game may be played, and its tools changed, at the same time. That matters only to a change in what all games share.
+        shared = any(not f.startswith(mine) for f in files)
+        concerns = lambda f: shared or f.startswith(mine) or not re.match(r"games/[^/]+/", f)  # noqa: E731
+        moved = [f for f in self._files(self.base) if concerns(f) and plain(self.project / f) != plain(self.base / f)]
         if moved:  # the change was made for, and tested with, the program as it was
             raise RuntimeError(f"程序在这期间改过了（{'、'.join(moved)}）")
-        files = self.changed()
         for f in files:
             live, new, kept = self.project / f, self.code / f, self.dir / "before" / f
             if live.exists():

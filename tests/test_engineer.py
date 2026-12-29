@@ -263,6 +263,32 @@ def test_nothing_is_swapped_in_when_another_part_of_the_program_has_changed(shop
     assert "96" not in (shop.project / EYES).read_text()
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_another_game_may_change_meanwhile_unless_the_change_is_for_all_games(shop, tmp_path, shared):
+    other = shop.project / "games/other/kit.py"
+    other.parent.mkdir()
+    other.write_text("Kit = 1\n")
+    shop = Workshop(shop.project, shop.runs, "toy", tmp_path / "second")
+    change(shop, 96)
+    if shared:
+        (shop.code / "pal_llm/kit.py").write_text("# for everybody\n")
+    other.write_text("Kit = 2\n")  # its own engineer has finished something
+    if shared:
+        with pytest.raises(RuntimeError, match="games/other/kit.py"):
+            shop.swap()
+    else:
+        assert shop.swap() == [EYES, TEST] and "96" in (shop.project / EYES).read_text()
+    assert other.read_text() == "Kit = 2\n"
+
+
+def test_more_tests_than_fit_into_one_command(shop):
+    (shop.code / TEST).write_text("import pytest\n\n\n@pytest.mark.parametrize('n', [f'{\'x\' * 90}{i}' for i in range(400)])\ndef test_many(n):\n    assert not n.endswith('x7')\n")
+    ids = [i for i in shop.test_ids(shop.code) if "test_many" in i]
+    assert len(ids) == 400 and sum(len(f"{shop.code}/{i} ") for i in ids) > 32767
+    failed, out = shop.test(ids, shop.code, parts=1)
+    assert [i[-3:] for i in failed] == ["x7]"] and "WinError" not in out
+
+
 def test_what_was_learned_about_the_game_goes_along_but_is_no_change(shop, tmp_path):
     known = shop.project / "looks" / "wheel.png"
     known.parent.mkdir()
