@@ -1,0 +1,5 @@
+name = "仙剑奇侠传三"
+window = "PAL3--SOFTSTAR"
+goal = "通关"
+start = "从标题画面选“新的故事”开始。存档页现在是空的。"
+input = "background"

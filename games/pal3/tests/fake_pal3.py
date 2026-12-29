@@ -1,0 +1,173 @@
+"""A little 仙剑三: a made-up place with walls, the small map of it on the screen, a hero who walks by the arrow keys of whatever way
+the view looks, and rooms, talks and another place to go to."""
+
+import math
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from games.pal3.atlas import FLOOR, HERO, LEFT, NORTH, SIZE, SOLID, TOP, UNSEEN, WALL
+from pal_llm.controls import Hands
+from pal_llm.pictures import widened
+
+INK = {FLOOR: (52, 74, 100), WALL: (177, 105, 38), SOLID: (10, 116, 121)}
+WAYS = {"up": 0, "right": 90, "down": 180, "left": 270}
+SPEED = 25  # px of the small map in a second
+
+
+def place(rooms, size=(700, 700), bridges=(), rocks=0) -> np.ndarray:
+    """Codes of a place: solid all over but for these boxes (x, y, x2, y2), which have walls around them, with some rocks along them."""
+    out = np.full((size[1], size[0]), SOLID, np.uint8)
+    for x, y, x2, y2 in rooms:
+        part = out[y - 6 : y2 + 6, x - 6 : x2 + 6]
+        part[part == SOLID] = WALL
+    for x, y, x2, y2 in (*rooms, *bridges):
+        out[y:y2, x:x2] = FLOOR
+    rng = np.random.default_rng(3)
+    ys, xs = np.nonzero(out == WALL)
+    for i in rng.integers(0, len(ys), rocks):
+        h, w = rng.integers(2, 5, 2)
+        out[ys[i] - h : ys[i] + h, xs[i] - w : xs[i] + w] = WALL
+    for x, y, x2, y2 in rooms:  # they leave the middle free
+        out[y + 5 : y2 - 5, x + 5 : x2 - 5] = FLOOR
+    return out
+
+
+class Pal3:
+    gone, title, pid = False, "PAL3--SOFTSTAR.sh", None
+    hands = Hands(0)
+
+    def __init__(self, places, at=(200, 200), north=0.0, exits=None, doors=(), dark=(), glow=25):
+        self.places, self.i, self.at, self.north = places, 0, [float(v) for v in at], north
+        self.exits, self.doors = exits or {}, doors  # (place, box) → (place, where to); boxes that lead into a room
+        self.lit = {i: np.zeros_like(places[i], bool) for i in dark}  # places of which the small map shows only what he has been near
+        self.glow = glow  # px that light up on each side of him there: not the same in every place
+        self.night = FLOOR  # what the rest of it looks like
+        self.flicker = 0.0  # share of the black line around walls that looks like wall for a moment; 0: there is no such line
+        self.rng = np.random.default_rng(3)
+        self.t, self.down, self.held, self.log = 0.0, set(), False, []
+        self.talk, self.indoors, self.dark = 0.0, False, 0.0  # talk, dark: until when
+        self.cursor = (35.0, 567.0)  # on the compass: then he does not walk
+        self.shut = False  # the small map
+        self.jumps, self.flight = {}, None  # (place, box) → where the right button takes him from there; (from, to, since when)
+        self.tired = 0  # so many jumps fail first
+        self.people = []  # (x, y): nobody gets closer than 6 px
+
+    # --- the picture ---------------------------------------------------------------------------------------------------------
+    def capture(self) -> np.ndarray:
+        if self.t < self.dark:
+            return np.zeros((600, 800, 3), np.uint8)
+        f = np.full((600, 800, 3), (90, 110, 70), np.uint8)
+        f[52:92, 765:800][:13] = (90, 90, 230)  # the frame of the portrait: a third of it blue
+        if self.indoors:
+            return f
+        im = Image.fromarray(f)
+        d = ImageDraw.Draw(im)
+        a = math.radians(-self.north)
+        x, y = NORTH[0] + 18 * math.sin(a), NORTH[1] - 18 * math.cos(a)
+        d.rectangle((x - 4, y - 3, x + 4, y + 3), fill=(250, 250, 60))
+        f = np.asarray(im).copy()
+        if self.shut:
+            return f
+        x, y = (int(round(v)) for v in self.at)
+        place = self.places[self.i]
+        if self.i in self.lit:
+            self.lit[self.i][max(0, y - self.glow) : y + self.glow - 1, max(0, x - self.glow - 1) : x + self.glow - 2] = True
+            if self.flicker:
+                line = widened(place == WALL, 1) & (place != WALL)
+                place = np.where(line, np.where(self.rng.random(place.shape) < self.flicker, WALL, UNSEEN), place)
+            place = np.where(self.lit[self.i], place, self.night)
+        codes = np.pad(place, 200, constant_values=self.night)[y + 200 - HERO[0] : y + 200 - HERO[0] + SIZE[0], x + 200 - HERO[1] : x + 200 - HERO[1] + SIZE[1]]
+        part = np.zeros((*SIZE, 3), np.uint8)
+        for code, colour in INK.items():
+            part[codes == code] = colour
+        f[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1]] = part
+        f[HERO[0] + TOP - 4 : HERO[0] + TOP + 5, HERO[1] + LEFT - 4 : HERO[1] + LEFT + 5] = (255, 240, 80)
+        f[385:560, 36:39], f[385:562, 215:219] = (119, 131, 199), (40, 40, 140)
+        x, y = (int(v) for v in self.cursor)
+        if LEFT <= x < LEFT + SIZE[1] - 20 and TOP <= y < TOP + SIZE[0] - 34:  # it lies on the small map: a blade, nearly white
+            for i in range(20):
+                f[y + i, x + i // 2 : x + i // 2 + 8] = (235, 235, 240)
+        if self.t < self.talk:
+            f[450:590, 6:796] = (6, 3, 22)
+            f[450:590, (6, 795)] = (10, 254, 254)  # the frame of the box
+        return f
+
+    def capture_full(self) -> Image.Image:
+        return Image.fromarray(self.capture())
+
+    # --- time ------------------------------------------------------------------------------------------------------------------
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        assert not self.held
+        while seconds > 0:
+            dt = min(0.02, seconds)
+            seconds -= dt
+            self.t += dt
+            if self.flight:
+                a, b, since = self.flight
+                part = min(1.0, (self.t - since) / 0.6)
+                self.at = [p + (q - p) * part for p, q in zip(a, b)]
+                self.flight = None if part == 1 else self.flight
+                continue
+            if self.down and self.t >= max(self.talk, self.dark) and not self.indoors and math.dist(self.cursor, NORTH) > 40:
+                self._walk(dt)
+
+    def _walk(self, dt: float) -> None:
+        x = sum(math.sin(math.radians(WAYS[k])) for k in self.down)
+        y = sum(math.cos(math.radians(WAYS[k])) for k in self.down)
+        if math.hypot(x, y) < 0.1:
+            return
+        a = math.atan2(x, y) + math.radians(self.north)
+        for dx, dy in ((math.sin(a), -math.cos(a)), (math.sin(a), 0), (0, -math.cos(a))):  # he slides along the walls
+            to = self.at[0] + SPEED * dt * dx, self.at[1] + SPEED * dt * dy
+            free = self.places[self.i][int(round(to[1])), int(round(to[0]))] == FLOOR
+            if free and all(math.dist(to, p) >= 6 or math.dist(to, p) > math.dist(self.at, p) for p in self.people):
+                self.at = list(to)
+                break
+        for (i, (x, y, x2, y2)), (to, at) in self.exits.items():
+            if i == self.i and x <= self.at[0] < x2 and y <= self.at[1] < y2:
+                self.i, self.at, self.dark = to, [float(v) for v in at], self.t + 0.8
+                return
+        for x, y, x2, y2 in self.doors:
+            if x <= self.at[0] < x2 and y <= self.at[1] < y2:
+                self.indoors, self.dark = True, self.t + 0.5
+
+    def hold(self) -> None:
+        self.held = True
+
+    def release(self) -> None:
+        self.held = False
+
+    def point(self, x: float, y: float, seconds: float = 0.5) -> np.ndarray:
+        self.release()
+        self.cursor = x, y
+        self.sleep(seconds)
+        return self.capture()
+
+    def key_down(self, key: str) -> None:
+        self.release()
+        self.log.append(key)
+        self.down.add(key)
+
+    def key_up(self, key: str) -> None:
+        self.down.discard(key)
+
+    def tap(self, key: str, ms: int = 60) -> None:
+        self.release()
+        self.log.append(key)
+        self.sleep(ms / 1000)
+
+    def click(self, x: float, y: float, button: str = "left", seconds: float = 0) -> None:
+        self.release()
+        self.cursor = x, y
+        self.log.append(f"{button} button")
+        for (i, (x, y, x2, y2)), to in self.jumps.items():
+            if button == "right" and i == self.i and x <= self.at[0] < x2 and y <= self.at[1] < y2 and not self.flight:
+                self.tired -= 1
+                if self.tired < 0:
+                    self.flight = tuple(self.at), to, self.t
+                break
+        self.sleep(0.05)

@@ -10,6 +10,8 @@ state/
 workshop/
 looks/
 exam/papers/
+# built from games/pal3/adapter/dinput8.cpp
+games/pal3/adapter/*.dll
 # pictures of a game, for tests: they belong to its makers
 games/*/samples/
 .ruff_cache/
