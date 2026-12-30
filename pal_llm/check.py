@@ -24,7 +24,7 @@ def windows() -> tuple[str, str]:
 def disk(s: Settings) -> tuple[str, str]:
     s.runs_dir.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(s.runs_dir).free / 1e9
-    text = f"磁盘剩 {free:.0f} GB，录像每小时最多约 {GB_PER_HOUR} GB"
+    text = f"磁盘剩 {free:.0f} GB，录像每小时最多约 {GB_PER_HOUR} GB（另存大画面的游戏约 4 GB）"
     return (GOOD, text) if free > 20 else (NOTE, text + "，可能不够录很久。")
 
 
@@ -39,7 +39,7 @@ def game(s: Settings) -> Iterator[tuple[str, str]]:
         yield NOTE, "已经有一局在玩，跳过对游戏窗口的检查。"
         return
     try:
-        w = GameWindow(s.title(info.window), kind.native, info.input)
+        w = GameWindow(s.title(info.window), kind.native, info.input, kind.direct)
     except RuntimeError as e:
         yield BAD, f"找不到游戏窗口，或者控制不了它。先打开游戏；标题不同就改 games/{s.game}/game.toml 里的 window。（{e}）"
         return

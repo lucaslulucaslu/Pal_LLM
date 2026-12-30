@@ -59,25 +59,34 @@ for _f in (_user32.GetDC, _gdi32.CreateCompatibleDC, _gdi32.CreateDIBSection, _g
 _user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 
 
-def _grab(hwnd: int, w: int, h: int) -> np.ndarray:
-    """What the window itself shows, whatever lies on top of it."""
-    p = ctypes.c_void_p
-    screen = p(_user32.GetDC(None))
-    mem = p(_gdi32.CreateCompatibleDC(screen))
-    info, bits = _BitmapInfo(40, w, -h, 1, 32), p()
-    bmp = p(_gdi32.CreateDIBSection(screen, ctypes.byref(info), 0, ctypes.byref(bits), None, 0))
-    old = p(_gdi32.SelectObject(mem, bmp))
-    try:
-        if not _user32.PrintWindow(hwnd, mem, 1 | 2):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+class _Canvas:
+    """Where Windows puts pictures of one size. Making a new one for every picture took a quarter of the time."""
+
+    def __init__(self, w: int, h: int):
+        p, info, bits = ctypes.c_void_p, _BitmapInfo(40, w, -h, 1, 32), ctypes.c_void_p()
+        self.size = w, h
+        self._mem = p(_gdi32.CreateCompatibleDC(None))
+        self._bmp = p(_gdi32.CreateDIBSection(self._mem, ctypes.byref(info), 0, ctypes.byref(bits), None, 0))
+        self._old = p(_gdi32.SelectObject(self._mem, self._bmp))
+        self._buf = (ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)
+
+    def grab(self, hwnd: int, direct: bool) -> Image.Image:
+        """What the window itself shows, whatever lies on top of it."""
+        if direct:
+            dc = ctypes.c_void_p(_user32.GetDC(hwnd))
+            done = _gdi32.BitBlt(self._mem, 0, 0, *self.size, dc, 0, 0, 0x00CC0020)  # SRCCOPY
+            _user32.ReleaseDC(hwnd, dc)
+        else:
+            done = _user32.PrintWindow(hwnd, self._mem, 1 | 2)  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        if not done:
             raise RuntimeError("Capturing the game window failed.")
         _gdi32.GdiFlush()
-        buf = (ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)
-        return np.frombuffer(buf, np.uint8).reshape(h, w, 4)[..., 2::-1].copy()  # BGRA → RGB
-    finally:
-        _gdi32.SelectObject(mem, old)
-        _gdi32.DeleteObject(bmp)
-        _gdi32.DeleteDC(mem)
-        _user32.ReleaseDC(None, screen)
+        return Image.frombuffer("RGB", self.size, self._buf, "raw", "BGRX", 0, 1)  # a copy: the letters are in another order
+
+    def close(self) -> None:
+        _gdi32.SelectObject(self._mem, self._old)
+        _gdi32.DeleteObject(self._bmp)
+        _gdi32.DeleteDC(self._mem)
 
 
 class Hold:
@@ -101,8 +110,8 @@ class Hold:
 
 
 class GameWindow:
-    def __init__(self, title_prefix: str, native: Callable[[Image.Image], np.ndarray] = np.asarray, method: str = "background"):
-        """`native`: makes a frame of the window's picture, see Kit.native. `method`: one of controls.METHODS."""
+    def __init__(self, title_prefix: str, native: Callable[[Image.Image], np.ndarray] = np.asarray, method: str = "background", direct: bool = False):
+        """`native`: makes a frame of the window's picture, see Kit.native. `method`: one of controls.METHODS. `direct`: see Kit.direct."""
         matches = [w for w in gw.getAllWindows() if w.title.startswith(title_prefix)]
         if not matches:
             titles = sorted({w.title for w in gw.getAllWindows() if w.title.strip()})
@@ -114,7 +123,8 @@ class GameWindow:
         self.pid = pid.value
         self.hands, self._native = METHODS[method](self.hwnd), native
         self._hold = Hold(self.pid)
-        self._still: np.ndarray | None = None  # the picture while the game is held
+        self._still: Image.Image | None = None  # the picture while the game is held
+        self._direct, self._canvas = direct, None
         self._eye = threading.RLock()  # a held game does not answer: nobody may be asking for a picture then
 
     @property
@@ -152,7 +162,7 @@ class GameWindow:
     def hold(self) -> None:
         with self._eye:
             if self._still is None:
-                f = np.asarray(self.capture_full())
+                f = self.capture_full()
                 self._hold.set(True)
                 self._still = f
 
@@ -166,10 +176,15 @@ class GameWindow:
         self.hands.look()
         with self._eye:
             if self._still is not None:
-                return Image.fromarray(self._still)
+                return self._still.copy()
             if _user32.IsIconic(self.hwnd):
                 self._unminimise()
-            return Image.fromarray(_grab(self.hwnd, *self._size()))
+            size = self._size()
+            if self._canvas is None or self._canvas.size != size:
+                if self._canvas:
+                    self._canvas.close()
+                self._canvas = _Canvas(*size)
+            return self._canvas.grab(self.hwnd, self._direct)
 
     def capture(self) -> np.ndarray:
         """The current picture as a frame of this game."""

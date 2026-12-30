@@ -13,7 +13,7 @@ class Window:
     title, pid = "Pal Win95", 0
     stubborn = False
 
-    def __init__(self, title, native, method):
+    def __init__(self, title, native, method, direct):
         self.native = native
 
     def capture_full(self):

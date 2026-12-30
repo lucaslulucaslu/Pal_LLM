@@ -4,7 +4,8 @@ A click on the compass (司南) in the lower left corner opens a small map aroun
 walked teal, everything else can be walked. It is always drawn with north at the top and the hero in its middle, so it slides
 along as he walks, whatever the view does. In the wild only what he has been near is drawn: a square around him lights up as he
 goes, and what is still dark looks just like ground that can be walked. After a saved game has been loaded all of it is lit. In some
-places, such as a cave, there are no lines: the ground itself is orange all over, and `read` turns it into what we have elsewhere. Laid side by side these pictures give the map of the whole place, and how far it has
+places, such as a cave, there are no lines: the ground itself is orange all over, and `read` turns it into what we have elsewhere. In others
+the walls are only broader, see `bordered`. Laid side by side these pictures give the map of the whole place, and how far it has
 slid says where he is. It is not there indoors, in menus and in fights.
 
 Positions are (x, y) in pixels of the small map, x to the east and y to the south, counted from where the hero first stood."""
@@ -42,6 +43,8 @@ _clear = (np.hypot(_y - HERO[0], _x - HERO[1]) > 9) & (np.hypot(_y - (567 - TOP)
 for _cy, _cx in ((14, 14), (14, SIZE[1] - 15), (SIZE[0] - 15, SIZE[1] - 15)):  # nor beyond the round corners
     _clear &= ~((np.sign(_cy - SIZE[0] / 2) * (_y - _cy) > 0) & (np.sign(_cx - SIZE[1] / 2) * (_x - _cx) > 0) & (np.hypot(_y - _cy, _x - _cx) > 11))
 _clear[:2] = _clear[-3:] = _clear[:, :2] = _clear[:, -2:] = False  # nor where the frame blends into it
+BLOCKS = 9  # px at the rim: orange ground is drawn in whole blocks of 5 x 5 px, and where the next one does not fit in, it stays blank. 8 of them, with the 2 of the frame, at most on 13 looks in the cave of 璧山
+_rim = np.minimum(np.minimum(_y, SIZE[0] - 1 - _y), np.minimum(_x, SIZE[1] - 1 - _x)) < BLOCKS
 _behind = _clear & (np.minimum(np.minimum(_y, SIZE[0] - 1 - _y), np.minimum(_x, SIZE[1] - 1 - _x)) > 10)  # not at the rim, where more comes into view
 GLOW = 27  # px on each side of him, a bit more than ever lights up there
 _wide = (np.abs(_x - HERO[1] + 2) <= GLOW) & (np.abs(_y - HERO[0] + 1) <= GLOW)
@@ -94,12 +97,14 @@ CLIMB = 6  # px at least that a pole or a ladder takes him; 9 and 12 so far
 LANDED = 3  # looks in a row at the other piece of ground before we take it that he has crossed over
 POCKET = 40  # cells that hang together, below which it is a hole in a wall and no ground to walk on
 THICK, FILLED = 4, 500  # px of orange with this much of it all around: 6 at most in 800 views with walls as lines, 3217 and more in 80 where the ground is orange
+BROAD, MASSIVE = 8, 700  # px of orange with this much of it all around: 244 at most in 119 views with broad borders, which have up to 1215 by THICK, and more on the screen than in the recordings; 1556 and more on orange ground …
+ENDS, TEAL = 100, 0.7  # … where the bluish part ends on so many px, and at teal on less than this share of them: 184 px and more and 0.61 at most with borders; on narrow orange ground 95 px at most, or 0.78 and more
 STEP = 2  # px of the grid on which ways are looked for
 BLACK, LIGHT = 2.5, 6  # mean of the picture: it has turned black, and it is there again. The night scenes stay above that
 CARRIED = 2  # times it turned black without him being movable in between: a scene has taken him elsewhere. 2 to 6 in five scenes; once at most by raft, through a hall or out on foot
 CLOSE = 60  # px: what stays blank so near to where he walked lies past the edge of the game's map. Beyond an exit it was up to 55 away; farther off, `beyond` may take a court behind a wall for that
 _close = _clear & (np.hypot(_y - HERO[0], _x - HERO[1]) <= CLOSE)
-MENDED = 6 # goes up whenever mend.py learns something new: maps kept with a lower number go through it once more
+MENDED = 7  # goes up whenever mend.py learns something new: maps kept with a lower number go through it once more
 
 
 def is_open(frame: np.ndarray) -> bool:
@@ -133,14 +138,32 @@ def read(frame: np.ndarray) -> np.ndarray | None:
 def plain(codes: np.ndarray) -> np.ndarray:
     """Where the ground is orange all over: the same as elsewhere, with walls around it. He walks on the orange there, and beside it
     are rocks and water, teal as always. What is bluish lies past the edge of the game's map, or is not lit yet. When he comes into a
-    cave there may be so little orange that only the colour right around him tells."""
+    cave there may be so little orange that only the colour right around him tells. At the rim of the view bluish says nothing, see
+    BLOCKS: a wall there cut off the passages in the cave of 璧山, and stayed on our map as he went on."""
     orange = codes == WALL
     around = codes[_ring] if codes.shape == SIZE else codes[:0]  # it may be a whole map
     if (~widened(~orange, THICK)).sum() < FILLED and not (around.size and (around == WALL).mean() >= 0.4 and (around == FLOOR).mean() <= 0.05):
         return codes
+    if bordered(codes):
+        return codes
     out = np.where(orange, FLOOR, np.where(codes == FLOOR, UNSEEN, codes)).astype(np.uint8)
-    out[~orange & (codes != UNSEEN) & widened(orange, 2)] = WALL
+    walls = ~orange & (codes != UNSEEN) & widened(orange, 2)
+    if codes.shape == SIZE:
+        walls &= ~(_rim & (codes == FLOOR) & ~widened(codes == SOLID, 2))
+    out[walls] = WALL
     return out
+
+
+def bordered(codes: np.ndarray) -> bool:
+    """Are the walls broad borders of orange, two or three blocks of 5 px, with the ground bluish between them? So it is in the cave behind
+    the hut of 九龙坡 and on the river. The bluish part ends at orange there, while around narrow orange ground it ends at teal."""
+    orange, blue = codes == WALL, _whole(codes == FLOOR)
+    if (codes > FLOOR).sum() < LITTLE:  # not lit yet
+        return False
+    beside = widened(blue, 3) & ~widened(blue, 1)
+    teal, ends = int((beside & (codes == SOLID)).sum()), int((beside & (codes > FLOOR)).sum())
+    whole = ~widened(~widened(orange, 2), 2)  # without the specks of a recording, which make it look thinner
+    return ends >= ENDS and teal < TEAL * ends and int((~widened(~whole, BROAD)).sum()) < MASSIVE
 
 
 def unlit(view: np.ndarray) -> np.ndarray:
@@ -251,6 +274,26 @@ def walks(frame: np.ndarray) -> bool:
     0.32 to 0.33 in all of 56 pictures that had it, 0 in scenes, 0.38 and more in the menus."""
     part = frame[52:92, 765:800].astype(int)
     return bool(0.28 < ((part[..., 2] > 170) & (part[..., 2] - part[..., 0] > 50)).mean() < 0.36)
+
+
+def turn(frame: np.ndarray) -> bool | None:
+    """In a fight, does somebody stand in the box in the middle of the bar at the top? Whoever is to be told what to do waits there. None: no
+    fight, or no telling, as when a spell flashes over it. The bar has two white lines: 0.92 and more of them in 587 pictures of fights, 0 in
+    1039 others. With somebody there the middle of the box is pink, red by 150 and more and by 40 over green; empty it is cyan, red by 83 at most."""
+    if frame.shape[:2] != (600, 800) or (frame[[29, 37], 705:760].min((0, 2)) > 200).mean() < 0.5:
+        return None
+    r, g, b = frame[33:36, 690:693].mean((0, 1))
+    if r > 130 and r - g > 40 and abs(g - b) < 30:
+        return True
+    return False if r < 100 and min(g, b) > 110 else None
+
+
+def acted(before: np.ndarray, after: np.ndarray) -> bool:
+    """Has the one who waited there got his order from one picture to the other? Then the box is empty and his portrait above it has gone: 0.34
+    and more of that part changed each time in 238 steps. Enemies hang below the bar, so it stays as it is when one of them passes the box."""
+    if not turn(before) or turn(after) is not False:
+        return False
+    return bool((np.abs(before[5:27, 682:701].astype(np.int16) - after[5:27, 682:701]).max(2) > 24).mean() > 0.2)
 
 
 IN_MENU, BEFORE_TITLE = (53, 505), (77, 573)  # row, column of the first of five boxes for pictures in the list of saved games
@@ -676,7 +719,7 @@ class Area:
         free, (right, below) = self.ground(shut), self._joints()
         room = _room_around(free)
         joined = lambda c, n: (right[c[0], min(c[1], n[1])] if c[0] == n[0] else below[min(c[0], n[0]), c[1]])  # noqa: E731
-        start, end = self._nearest(free, self.cell(a)), self.cell(b)
+        start, end = self._nearest(free, (right, below), self.cell(a)), self.cell(b)
         if start is None:
             return [], False
         ahead = lambda c: math.hypot(c[0] - end[0], c[1] - end[1])  # noqa: E731
@@ -710,9 +753,11 @@ class Area:
         return [self.centre(c) for c in reversed(line)], math.dist(there, b) <= near
 
     @staticmethod
-    def _nearest(free: np.ndarray, c: tuple[int, int], most: int = 8) -> tuple[int, int] | None:
-        """The free cell to start from: the nearest one that is more than a pocket. He may stand on something that is drawn as a wall."""
-        t, l = max(0, c[0] - most), max(0, c[1] - most)
+    def _nearest(free: np.ndarray, joints: tuple[np.ndarray, np.ndarray], c: tuple[int, int], most: int = 8) -> tuple[int, int] | None:
+        """The free cell to start from: the nearest one that is more than a pocket. He may stand on something that is drawn as a wall.
+        Cells hang together only by their joints, as in `_flood`: behind a house in 渝州西南 he stood on two with others right beside
+        them, but walls in between, and there was no way from there."""
+        (right, below), t, l = joints, max(0, c[0] - most), max(0, c[1] - most)
         rs, cs = np.nonzero(free[t : c[0] + most + 1, l : c[1] + most + 1])
         order = np.hypot(rs + t - c[0], cs + l - c[1]).argsort()
         cells, seen = [(int(rs[i]) + t, int(cs[i]) + l) for i in order], set()
@@ -722,8 +767,8 @@ class Area:
             group, todo = {start}, [start]
             while todo and len(group) < POCKET:
                 r, k = todo.pop()
-                for n in ((r + 1, k), (r - 1, k), (r, k + 1), (r, k - 1)):
-                    if 0 <= n[0] < free.shape[0] and 0 <= n[1] < free.shape[1] and free[n] and n not in group:
+                for n, whole in (((r + 1, k), below[r, k]), ((r - 1, k), below[r - 1, k]), ((r, k + 1), right[r, k]), ((r, k - 1), right[r, k - 1])):
+                    if whole and 0 <= n[0] < free.shape[0] and 0 <= n[1] < free.shape[1] and free[n] and n not in group:
                         group.add(n)
                         todo.append(n)
             if len(group) >= POCKET:
@@ -733,9 +778,9 @@ class Area:
 
     def reachable(self, p: Pos) -> np.ndarray:
         """The cells that hang together with p on seen ground."""
-        free = self.ground()
-        start = self._nearest(free, self.cell(p))
-        return np.zeros_like(free) if start is None else _flood(free, self._joints(), start)
+        free, joints = self.ground(), self._joints()
+        start = self._nearest(free, joints, self.cell(p))
+        return np.zeros_like(free) if start is None else _flood(free, joints, start)
 
     # --- from one level to another ---------------------------------------------------------------------------------------------
     def learn(self, path: list[tuple[Pos, str]]) -> bool:
@@ -743,7 +788,7 @@ class Area:
         ground to another that does not hang together with it on the map? Then this can be done again."""
         if not any(self.codes[p[1] + self.origin[1], p[0] + self.origin[0]] > FLOOR for p, _ in path):
             return False
-        pieces, on = _Pieces(self), []
+        pieces, on = Pieces(self), []
         for k, (p, _) in enumerate(path):
             if (i := pieces.under(p)) is not None:
                 on.append((i, p, k))
@@ -769,7 +814,7 @@ class Area:
         the other way it may work as well, or not: it is steep."""
         if not self.links:
             return []
-        pieces = _Pieces(self)
+        pieces = Pieces(self)
         start, end = pieces.of(a), pieces.of(b)
         back = [Link(x.end, x.start, x.how, False) for x in self.links]
         ways = self.links + [x for x in back if not any(x.near(y) for y in (*self.links, *self.refused))]
@@ -792,7 +837,7 @@ class Area:
         """`open_ends`, also of the levels that can be reached from p by links he has taken."""
         out = self.open_ends(p)
         if self.links:
-            pieces = _Pieces(self)
+            pieces = Pieces(self)
             todo, seen = [pieces.of(p)], {pieces.of(p)}
             while todo and None not in seen:
                 i = todo.pop()
@@ -845,7 +890,7 @@ def _flood(free: np.ndarray, joints: tuple[np.ndarray, np.ndarray], start: tuple
     return out
 
 
-class _Pieces:
+class Pieces:
     """The pieces of ground of an area that do not hang together, numbered as they are asked for."""
 
     def __init__(self, area: Area):
@@ -868,7 +913,7 @@ class _Pieces:
 
     def of(self, p: Pos) -> int | None:
         """The piece that is nearest to p."""
-        cell = self.area._nearest(self.free, self.area.cell(p))
+        cell = self.area._nearest(self.free, self.joints, self.area.cell(p))
         return None if cell is None else self._at(cell)
 
 

@@ -37,6 +37,41 @@ def test_walls_that_are_lines_stay_walls(sample):
         assert (A.plain(codes) == codes).all(), name
 
 
+@pytest.mark.parametrize("name", ["cave_borders_hall", "cave_borders_chair", "cave_borders_north", "cave_borders_nook", "river_borders"])
+def test_broad_walls_are_no_ground(sample, name):
+    """The cave behind the hut in 九龙坡, 20261229-154200, and the river: walls two or three blocks broad were taken for ground that is orange all
+    over, and the ground for blank. With every few steps it was the other way round, so he was lost and another map began."""
+    f = sample(name)
+    part = f[A.TOP : A.TOP + A.SIZE[0], A.LEFT : A.LEFT + A.SIZE[1]].astype(int)
+    orange = (np.abs(part - (177, 105, 38)) <= 12).all(2) & A._clear
+    codes = A.read(f)
+    assert orange.sum() > 2000 and (codes[orange] == A.WALL).mean() > 0.95 and (codes == A.FLOOR).sum() > 4000
+
+
+@pytest.mark.parametrize("name", ["narrow_orange_dark", "narrow_orange", "orange_square"])
+def test_narrow_orange_ground_is_still_ground(sample, name):
+    """The secret passage and a spot in 蓬莱, of which hardly anything is lit yet: no broader than such walls, but it lies between teal."""
+    codes = A.read(sample(name))
+    assert (codes[A._ring] == A.FLOOR).mean() > 0.4 and (codes == A.UNSEEN).sum() > 5000
+
+
+def test_maps_that_are_inside_out_become_part_of_the_right_one(sample, tmp_path):
+    """#9 and #10 as they were kept after 20261229-154200, with three exits between them, though he had never left the cave."""
+    a = A.Atlas(tmp_path)
+    for i, corner, trail in ((9, (-320, -454), [(0, 0), (-186, -107)]), (10, (-99, -90), [(0, 0), (5, -9)])):
+        codes = sample(f"turned_{i}")[..., 0] // 80
+        a.areas[i] = A.Area(i, trail=trail, codes=np.pad(codes, 200), origin=(200 - corner[0], 200 - corner[1]), grows=i == 10, wide=True)
+    nine, ten = a.areas[9], a.areas[10]
+    nine.exits, ten.exits, ten.marks = {(-166, -69): (10, (-5, 0)), (-186, -107): (10, (-5, -9)), (-132, -107): (10, (5, -9))}, {(5, -9): (9, (-132, -107))}, {"床": (-5, 0)}
+    a.area, a.pos, walls = ten, (-5, 0), (nine.codes == A.WALL).sum()
+    a.save()
+    file = tmp_path / "atlas.json"
+    file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"mended": 6}), encoding="utf-8")
+    b = A.Atlas(tmp_path)
+    assert set(b.areas) == {9} and b.area is b.areas[9] and not b.area.exits and (b.area.codes == A.WALL).sum() == walls
+    assert math.dist(b.pos, (-181, -93)) < 6 and b.area.marks == {"床": b.pos} and not b.area.wide
+
+
 def test_he_walks_and_explores_where_the_ground_is_orange(monkeypatch):
     import fake_pal3
 
@@ -157,8 +192,9 @@ def test_he_is_known_again_beyond_an_exit_where_hardly_a_wall_is_lit(sample):
     assert looks(a, BLACK, sample("ferry_thin")).area not in (two, a.areas[3])
 
 
-def test_the_bow_is_not_taken_for_the_stern_beyond_an_exit(sample):
+def test_the_bow_is_not_taken_for_the_stern_beyond_an_exit(sample, monkeypatch):
     """He went below at the stern of the ship and came out at the bow. An exit led from the stern to another map of it, and 0.85 of all agreed there."""
+    monkeypatch.setattr(A, "bordered", lambda codes: False)  # so the map was drawn then: inside out
     a = looks(A.Atlas(), sample("stern"))
     two = a.areas[2] = A.Area(2, trail=[(30, 12)])
     two.view((68, -1))[:] = sample("stern_map")[..., 0] // 80
@@ -232,6 +268,65 @@ def test_travelling_waits_until_it_is_seen_where_he_is():
     before = list(w.log)
     said = k._travel({"place": "#2"})
     assert not said.ok and said.text.startswith("没有走") and "不知道人现在在哪里" in said.text and w.log == before
+
+
+def _quick(to) -> tuple:
+    """Two places that do not look alike, the next one there at once, where the keys that led him out lead him back. `to`: where he comes in,
+    6 px before the way out if it is (320, 312)."""
+    hall = place([(250, 300, 380, 345), (250, 300, 275, 460), (355, 300, 380, 400), (300, 370, 330, 460)])
+    exits = {(0, (150, 150, 190, 156)): (1, to), (1, (300, 300, 340, 306)): (0, (170, 170))}
+    w = Pal3([place(HALLS), hall], (170, 285), exits=exits)
+    w.load = 0.0
+    return kit(w), w
+
+
+def test_he_does_not_walk_back_out_of_a_place_that_is_there_at_once():
+    """20261229-123701, t=2487.8: the small map was open all the time, and 0.45 s later he was on the way back."""
+    k, w = _quick((320, 312))
+    k.hold(["up"], 4.9)
+    while w.i == 0:
+        k.hold(["up"], 0.05)
+    k.win.sleep(1)
+    assert k.atlas.area.id == 2 and w.visits == [0, 1]
+    k.hold(["up"], 0.3)
+    k.win.sleep(1)
+    assert w.i == 0 and k.atlas.area.id == 1
+    w.visits = [0]
+    said = k._travel({"place": "#2"})
+    assert said.ok and w.visits == [0, 1] and k.atlas.area.id == 2, (said.text, w.visits)
+
+
+def test_nor_when_he_did_not_know_of_the_exit():
+    """20261228-194018, t=64.3, and 20261228-211726, t=800.1: so it was with explore."""
+    k, w = _quick((320, 312))
+    k._go((0, -133))
+    k.win.sleep(1)
+    assert w.visits == [0, 1] and k.atlas.area.id == 2 and not w.down, w.visits
+
+
+def test_it_says_so_if_he_came_back_all_the_same(monkeypatch):
+    k, w = _quick((320, 312))
+    k._go((0, -133))
+    k.win.sleep(1)
+    k.hold(["up"], 0.3)
+    k.win.sleep(1)
+    assert w.visits == [0, 1, 0] and k.atlas.area.id == 1
+
+    def taken_back() -> bool:
+        w.i, w.at = 0, [170.0, 170.0]
+        k.win.sleep(1)
+        return k.atlas.sure
+
+    monkeypatch.setattr(k, "_found", taken_back)
+    ok, said = k._leave(next(iter(k.atlas.area.exits)))
+    assert not ok and w.visits == [0, 1, 0, 1] and "可能出去又回来了" in said, said
+
+
+def test_beside_the_way_in_it_says_how_to_go_on_all_the_same():
+    k = kit(Pal3([place(HALLS)], (170, 285)))
+    k.atlas.area.exits = {p: (1, p) for p in k.atlas.area.open_ends(k.atlas.pos)}
+    said = k._explore({})
+    assert not said.ok and "填了 x、y 才去" in said.text
 
 
 # --- maps that an earlier program has kept -----------------------------------------------------------------------------------------

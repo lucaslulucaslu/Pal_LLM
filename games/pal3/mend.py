@@ -10,7 +10,8 @@
 - A dark place was sometimes taken for one that is lit, and all that was still dark in it kept as ground. That fitted no other map of the
   same place, so there were many of it.
 - A town was taken for dark where its map was a bit off.
-- After a scene in a dark place that was kept as lit another map of it was begun, with an exit to the same spot as the first."""
+- After a scene in a dark place that was kept as lit another map of it was begun, with an exit to the same spot as the first.
+- Broad walls were taken for ground that is orange all over, and the ground between them for blank: more maps of the same place, inside out."""
 
 from __future__ import annotations
 
@@ -38,17 +39,23 @@ WHOLE = 0.9  # of what is marked on a map of a dark place is known on the lit ma
 PIECE = 0.75  # of its walls, and of its solid ground, are the same there, give or take 1 px: 0.87 and more in those eight cases, 0.62 at most in wrong places
 FOUND = 0.45  # of its walls lie on the other map beside the same exit, give or take 2 px: 0.58 and more in 大渡口, where some were hard to read. 0.33 and 0.84 for stretches of a river that are not the same, but of those the other map knew only half
 SCRAP = 700  # px that hang together, but not with the rest: 416 at most in what was left of another place, 1216 and more in rooms seen across a gap
+TURNED = 0.5  # of the ground of a map lies on the walls of its neighbour, and of these walls on that ground: 0.68 and more on two maps that were inside out, 0.22 at most of the ground on 70 others
+SHIFT = 48  # px it may lie off from what the exit says: he had walked on while he was lost, 39 px at most
 BARE = 12  # px around a step with nothing drawn: it was in the other place. Wherever he has been there was something within 10
 
 
 def mend(atlas: Atlas, known: int = 0) -> None:
     """`known`: the MENDED of the program that kept the maps. From 4 on only a lit place may have been taken for dark, or a dark one for lit;
-    all the rest is right by then and would take most of a minute."""
+    all the rest is right by then and would take most of a minute. From 6 on that is right as well, but broad walls may have been taken for ground."""
+    if known >= 6:
+        _join_turned(atlas)
+        return
     if known >= 4:
         for area in atlas.areas.values():
             area.dark = area.dark and not _all_lit(area, True)
             _dim(area)
         _join_exits(atlas)
+        _join_turned(atlas)
         return
     for area in atlas.areas.values():
         area.codes = plain(area.codes)
@@ -264,6 +271,35 @@ def _join_exits(atlas: Atlas) -> None:
                     if m:
                         m.exits = _once(atlas, m)
                 break
+
+
+def _join_turned(atlas: Atlas) -> None:
+    """A map on which the walls of an older one are ground is of the same place. Only its solid ground was right, so no more is kept of it."""
+    for new in sorted((a for a in atlas.areas.values() if a.grows), key=lambda a: -a.id):
+        for p, (i, q) in new.exits.items():
+            area = atlas.areas.get(i)
+            if area and i < new.id and (by := _turned(area, new, (q[0] - p[0], q[1] - p[1]))):
+                new.codes[new.codes != SOLID] = UNSEEN
+                new.trail, new.links = [], []
+                _add(atlas, area, new, by)
+                area.grows = area.wide = False
+                break
+
+
+def _turned(area: Area, new: Area, by: Pos) -> Pos | None:
+    """How far `new` has to be moved so that its ground lies on the walls of `area`, None if it does not."""
+    for d in (-SHIFT, SHIFT):  # make room first
+        area._beside(new, (by[0] + d, by[1] + d))
+
+    def share(d: Pos, step: int) -> float:
+        known, seen = (m[::step, ::step] for m in area._beside(new, d))
+        ground, walls = (seen == FLOOR) & (known != UNSEEN), (known == WALL) & (seen != UNSEEN)
+        most = max(ground.sum(), walls.sum())
+        return float((ground & walls).sum() / most) if walls.sum() * step * step >= ENOUGH else 0.0
+
+    for around, leap, step in ((SHIFT, 4, 3), (4, 1, 1)):
+        by = max(((by[0] + x, by[1] + y) for x in range(-around, around + 1, leap) for y in range(-around, around + 1, leap)), key=lambda d: share(d, step))
+    return by if share(by, 1) >= TURNED else None
 
 
 def _sweep(area: Area) -> None:

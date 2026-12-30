@@ -69,7 +69,7 @@ def cmd_snap(a, s: Settings) -> None:
 
     info = games.load(s.game)
     kind = info.kit()
-    kit = kind(GameWindow(s.title(info.window), kind.native, info.input), info, s.state_dir)
+    kit = kind(GameWindow(s.title(info.window), kind.native, info.input, kind.direct), info, s.state_dir)
     out = s.runs_dir / "snaps" / f"{time.strftime('%Y%m%d-%H%M%S')}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     kit.picture().save(out)

@@ -72,6 +72,8 @@ class Tool:
 class Kit:
     size = (1280, 720)  # frames are the window's picture shrunk to fit into this
     crisp = False  # True: pixel graphics, recorded and shown without any loss
+    film = False  # True: the window's own picture, larger than the frames, is recorded beside them, for videos
+    direct = False  # True: the picture is copied straight from the window, four times as fast. Many games show nothing there
     facts: dict[str, str] = {}  # name → question about a single picture; see() has the answers
     states: dict[str, str] = {}  # word → what it means, for situation() and the player's shortcuts
     failed: tuple[str, ...] = ()  # words in a report that mean: the tool did not do what it was asked to (besides ok=False)

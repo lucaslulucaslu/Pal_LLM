@@ -43,7 +43,7 @@ class Player:
         use(self.game.language)
         kind = self.game.kit()
         self._instance = SingleInstance(s.seat)
-        self.window = GameWindow(s.title(self.game.window), kind.native, self.game.input)
+        self.window = GameWindow(s.title(self.game.window), kind.native, self.game.input, kind.direct)
         s.state_dir.mkdir(parents=True, exist_ok=True)
         self.kit = kind(self.window, self.game, s.state_dir)
         self.journal = Journal(s.state_dir / "journal.json", kind.sections)

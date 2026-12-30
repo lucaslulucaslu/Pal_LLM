@@ -1,7 +1,9 @@
 // 《仙剑奇侠传三》的转接件，放在游戏文件夹里代替系统的 dinput8.dll，装法见 README.md。它管三件事：
 // 1. 输入：游戏用 DirectInput 直接读键盘鼠标硬件，窗口不在最前面时就什么也听不见。这里把发给游戏窗口的普通键盘、鼠标消息翻译成
 //    DirectInput 的样子。你在游戏窗口里自己按键、点鼠标照样有效；窗口在后台时，路过它上面的真鼠标不算数。
-// 2. 时钟：玩家思考时整个游戏停住，这段时间不算给游戏，不然它一放开就全补上，怪物会瞬间走到面前。
+// 2. 时钟：玩家思考时整个游戏停住，这段时间不算给游戏，不然它一放开就全补上，怪物会瞬间走到面前。时钟从游戏打开时数起：
+//    电脑连开几天以后，游戏按开机时间算会算不准，雪见、紫萱的武器拖影就一直留在画面上。
+//    画面每秒最多 60 张：游戏是按 60 做的，主屏刷新率高时它会跟着跑，超过 120 龙葵的攻击会卡住。
 // 3. 文字：Windows 不是中文时，游戏的中文照样显示。
 // 它不读也不改游戏的数据。它把自己做了什么记在旁边的 input.log 里。
 #define DIRECTINPUT_VERSION 0x0800
@@ -72,9 +74,17 @@ static LRESULT CALLBACK seen(int code, WPARAM removed, LPARAM l) {
 // --- what the game asks Windows itself -------------------------------------------------------------------------
 // Replaced at their very beginning, so that everybody in the game's process gets our answer (DxWnd counts from there too).
 static int asked[5];
-static BOOL WINAPI my_GetCursorPos(LPPOINT p) { COUNT("GetCursorPos"); Lock _; p->x = px; p->y = py; return TRUE; }  // it takes itself for a full screen: counted from its own corner
-static BOOL WINAPI my_SetCursorPos(int x, int y) { COUNT("SetCursorPos"); if (!asked[1]++) say("asked: SetCursorPos %d %d", x, y); Lock _; px = x; py = y; return TRUE; }
+// With DxWnd it takes itself for a full screen: counted from its own corner. PAL3patch knows that it is a window: counted from the screen's.
+static POINT corner() { POINT p = {0, 0}; static bool patched = GetModuleHandleA("PAL3patch.dll") != NULL; if (patched && window) ClientToScreen(window, &p); return p; }
+static BOOL WINAPI my_GetCursorPos(LPPOINT p) { COUNT("GetCursorPos"); POINT c = corner(); Lock _; p->x = c.x + px; p->y = c.y + py; return TRUE; }
+static BOOL WINAPI my_SetCursorPos(int x, int y) { COUNT("SetCursorPos"); if (!asked[1]++) say("asked: SetCursorPos %d %d", x, y); POINT c = corner(); Lock _; px = x - c.x; py = y - c.y; return TRUE; }
 static BOOL WINAPI my_ClipCursor(const RECT*) { if (!asked[2]++) say("asked: ClipCursor"); return TRUE; }  // the cursor belongs to the user
+// The game stands still while another window is in front: it is not told. DxWnd keeps that from it, too.
+static WNDPROC its_own;
+static LRESULT CALLBACK always_in_front(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE || m == WM_ACTIVATEAPP && !w || m == WM_KILLFOCUS) return DefWindowProcA(h, m, w, l);
+    return CallWindowProcA(its_own, h, m, w, l);
+}
 static SHORT state(int vk) {
     Lock _;
     int b = vk == VK_LBUTTON ? 0 : vk == VK_RBUTTON ? 1 : vk == VK_MBUTTON ? 2 : -1;
@@ -95,10 +105,13 @@ static void replace(const char* name, void* with, const char* dll = "user32.dll"
 // While the player thinks the whole process is held still, but Windows' clock goes on, and the game would make up for all of that time
 // at once: monsters stand in front of him in an instant. Several threads ask for the time many times a second, so if nobody has asked
 // for a while, we were held still (or a disk was slow), and that time does not count.
+// And it begins at 10 seconds with the game. Windows counts from when the computer was switched on, and the game keeps that in numbers
+// which are too coarse after some days: the trail of 雪见's and 紫萱's weapons then stayed in the picture for minutes. The cause was
+// found by zhangboyang, see relativetimer in https://github.com/zhangboyang/PAL3patch.
 static LONGLONG ticks, last_tick, skipped; static CRITICAL_SECTION clock_cs;
 static LONG (NTAPI *real_clock)(LARGE_INTEGER*, LARGE_INTEGER*);
 static LONGLONG own_time() {
-    LARGE_INTEGER c, f; EnterCriticalSection(&clock_cs); real_clock(&c, &f);
+    LARGE_INTEGER c, f; EnterCriticalSection(&clock_cs); real_clock(&c, &f); if (!last_tick) skipped = c.QuadPart - 10 * ticks;
     LONGLONG gap = last_tick ? c.QuadPart - last_tick : 0; static int n; last_tick = c.QuadPart;  // first of all: say() asks for the time, too
     if (gap > ticks * 15 / 100) { skipped += gap - ticks * 16 / 1000; if (n++ < 400) say("held still for %lld ms", gap * 1000 / ticks); }
     LONGLONG t = c.QuadPart - skipped; LeaveCriticalSection(&clock_cs); return t;
@@ -106,6 +119,15 @@ static LONGLONG own_time() {
 static DWORD WINAPI my_timeGetTime() { return (DWORD)(own_time() * 1000 / ticks); }
 static BOOL WINAPI my_QueryPerformanceCounter(LARGE_INTEGER* c) { c->QuadPart = own_time(); return TRUE; }
 static DWORD WINAPI my_GetTickCount() { return (DWORD)(own_time() * 1000 / ticks); }
+// The game was made for 60 pictures a second, but draws as many as the main screen shows. Above 120 the attack of 龙葵 hangs. It looks
+// at the keyboard once for each picture: there it waits until the next one is due. This kind of timer is exact in the background, too.
+static void pace() {
+    static HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS); static LONGLONG next;
+    LARGE_INTEGER c, f; real_clock(&c, &f); LONGLONG one = ticks / 60, left = next - c.QuadPart;
+    if (left < -one || left > one) { next = c.QuadPart + one; return; }
+    if (left > 0) { LARGE_INTEGER d; d.QuadPart = -left * 10000000 / ticks; if (timer && SetWaitableTimer(timer, &d, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 50); else Sleep((DWORD)(left * 1000 / ticks)); }
+    next += one;
+}
 
 // --- Chinese text on a Windows of another language ------------------------------------------------------------
 // The game names no character set for its fonts, so its GBK text comes out as Western letters. Its fonts are made as Chinese ones.
@@ -147,6 +169,7 @@ struct Device : IDirectInputDevice8A {
     STDMETHOD(Unacquire)() { return DI_OK; }
     STDMETHOD(GetDeviceState)(DWORD size, LPVOID out) {
         COUNT(mouse ? "mouse state" : "key state"); if (!looked++) say("%s GetDeviceState %lu", mouse ? "mouse" : "keyboard", size);
+        if (!mouse) pace();
         Lock _; ZeroMemory(out, size);
         if (!mouse) { for (DWORD i = 0; i < size && i < 256; i++) ((BYTE*)out)[i] = keys[i] | tapped[i]; ZeroMemory(tapped, sizeof tapped); return DI_OK; }
         auto s = (DIMOUSESTATE*)out; s->lX = dx; s->lY = dy; s->lZ = dz; dx = dy = dz = 0;
@@ -165,7 +188,8 @@ struct Device : IDirectInputDevice8A {
     STDMETHOD(SetCooperativeLevel)(HWND h, DWORD f) {
         say("%s SetCooperativeLevel %p %lx", mouse ? "mouse" : "keyboard", h, f);
         if (h && !hook) { window = GetAncestor(h, GA_ROOT); hook = SetWindowsHookExA(WH_GETMESSAGE, seen, NULL, GetWindowThreadProcessId(window, NULL)); say("listening to %p: %p", window, hook);
-            replace("GetCursorPos", my_GetCursorPos); replace("SetCursorPos", my_SetCursorPos); replace("ClipCursor", my_ClipCursor); replace("GetAsyncKeyState", my_GetAsyncKeyState); replace("GetKeyState", my_GetKeyState); }
+            replace("GetCursorPos", my_GetCursorPos); replace("SetCursorPos", my_SetCursorPos); replace("ClipCursor", my_ClipCursor); replace("GetAsyncKeyState", my_GetAsyncKeyState); replace("GetKeyState", my_GetKeyState);
+            its_own = (WNDPROC)SetWindowLongPtrA(window, GWLP_WNDPROC, (LONG_PTR)always_in_front); PostMessageA(window, WM_ACTIVATE, WA_ACTIVE, 0); }
         return DI_OK;
     }
     STDMETHOD(GetObjectInfo)(LPDIDEVICEOBJECTINSTANCEA, DWORD, DWORD) { return DIERR_OBJECTNOTFOUND; }

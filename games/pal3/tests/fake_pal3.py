@@ -51,6 +51,8 @@ class Pal3:
         self.shut = False  # the small map
         self.jumps, self.flight = {}, None  # (place, box) → where the right button takes him from there; (from, to, since when)
         self.tired = 0  # so many jumps fail first
+        self.load = 0.8  # s of black before the next place is there
+        self.visits = [0]  # the places he has been to, one after the other
         self.people = []  # (x, y): nobody gets closer than 6 px
 
     # --- the picture ---------------------------------------------------------------------------------------------------------
@@ -129,7 +131,8 @@ class Pal3:
                 break
         for (i, (x, y, x2, y2)), (to, at) in self.exits.items():
             if i == self.i and x <= self.at[0] < x2 and y <= self.at[1] < y2:
-                self.i, self.at, self.dark = to, [float(v) for v in at], self.t + 0.8
+                self.i, self.at, self.dark = to, [float(v) for v in at], self.t + self.load
+                self.visits.append(to)
                 return
         for x, y, x2, y2 in self.doors:
             if x <= self.at[0] < x2 and y <= self.at[1] < y2:
