@@ -14,7 +14,10 @@
 - Broad walls were taken for ground that is orange all over, and the ground between them for blank: more maps of the same place, inside out.
 - Where he had been sent elsewhere with the small map on the screen an exit was noted down, though a scene had taken him there.
 - In a dark cave the light was taken to reach as far as on the river, and ground was kept all around that was only dark.
-- Where he had been sent from one part of a dark place to another, each part was kept on a map of its own."""
+- Where he had been sent from one part of a dark place to another, each part was kept on a map of its own.
+- A ledge that juts out over nothing was taken for a passage below it, and he for being down there.
+- Whenever a room far from him lit up all at once on such ledges, or little was lit around him, another map of them was begun. And where he left them the
+  first look at the next place was read as if he were still on them, so it had a map of its own."""
 
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ import numpy as np
 
 from pal_llm.pictures import widened
 
-from .atlas import EDGE, ENOUGH, FAR, FLOOR, HERO, MOST, SAME, SAME_EXIT, SIZE, SOLID, STEP, UNSEEN, WALL, WALLS, Area, Atlas, Pos, _agree, _far, _lines, _wide, beyond, cut_off, plain
+from .atlas import BEFORE, EDGE, ENOUGH, FAR, FLOOR, HERO, MOST, MUCH, SAME, SAME_EXIT, SIZE, SOLID, STEP, TWINS, UNSEEN, WALL, WALLS, YOUNG, Area, Atlas, Pos, _agree, _far, _lines, _wide, beyond, cut_off, plain
 
 TRIED = 60  # steps that are looked up on the other map, all along his way as far as that one reaches; right at the exit both may have been drawn over each other again
 AROUND, UNDER = 30, 4  # px around him that say which of two places a step was in, and in which there is ground to stand on
@@ -32,6 +35,9 @@ DARK = 0.75  # of the walls, on a map taken for dark: 0.81 and more on the north
 BOTH = 90  # px around the exit in which both places lie on top of each other: as far as he sees
 COARSE = 4  # px of the grid on which it is told whose steps are nearer
 VOTES = 25  # steps next to each other that decide together: a single one may not be told
+PASSAGE = 0.3  # of his steps on a map of a lower level have walls right beside them: 0.78 and more on three such maps of 古藤林, 0.08 on the one of 蜀山故道 that was none
+CRUMB = 5  # steps at most on a map that was begun because he was lost on his way for a moment
+PIECE_OF = 0.7  # of what is marked on a piece of such ledges agrees with the map it is a part of: 0.72 and more on four pieces of 蜀山故道. That was up to 39 px from where the exit says, see SHIFT; the best place of ten other maps on their neighbours lay 183 px and more from it
 PART = 0.9  # of his steps: if more of them are in the other place, that one is on the wrong map and not this
 THROUGH = 8, 25, 150  # px near and far, degrees: he has walked right across the place, as he cannot where it leads out
 PAST = 25, 60, 150  # the same where a scene took him there: he may come in 11 px from where it leads out, so farther off
@@ -60,6 +66,14 @@ def mend(atlas: Atlas, known: int = 0) -> None:
     if known < 9:
         for area in atlas.areas.values():
             _shorten(area)
+    if known < 11:
+        for area in [a for a in atlas.areas.values() if a.over in atlas.areas]:
+            _lift(atlas, area)
+        _read_again(atlas)
+        for i in sorted(atlas.areas):  # each may be a piece of what the one before it has become a part of
+            if i in atlas.areas:
+                _rejoin(atlas, atlas.areas[i])
+        _brush(atlas)
     for area in sorted(atlas.areas.values(), key=lambda a: -a.id):
         if area.id in atlas.areas and (part := atlas.part_of(area)):
             atlas.unite(*part)
@@ -263,6 +277,89 @@ def _shorten(area: Area) -> None:
     if rings[at] >= RING and rings[at] >= ABRUPT * rings[at - BAND]:
         area.lit = at - EDGE
         _darken(area)
+
+
+def _lift(atlas: Atlas, low: Area) -> None:
+    """Did he never walk below there? In a real passage most of his steps have walls beside them, see LINING. Then all he did there was above."""
+    if not low.trail or np.mean([low.lined(t) for t in low.trail]) >= PASSAGE:
+        return
+    upper, i = atlas.areas[low.over], low.id
+    upper.trail += [t for t in low.trail if t not in upper.trail]
+    upper.marks |= low.marks
+    upper.exits |= {t: to for t, to in low.exits.items() if to[0] != upper.id}
+    upper.links += low.links
+    del atlas.areas[i]
+    for area in atlas.areas.values():
+        area.exits = {t: (upper.id if j == i else j, q) for t, (j, q) in area.exits.items() if not (j == i and area is upper)}
+    if atlas.area is low:
+        atlas.area = upper
+    upper.under = Area(0, over=upper.id, codes=low.codes, origin=low.origin, dark=low.dark, lit=low.lit)  # what is drawn there is kept, as before he goes down
+
+
+def _beside(atlas: Atlas, i: int) -> set[int]:
+    """The maps to which an exit leads from this one, or the other way round."""
+    return {j for j, _ in atlas.areas[i].exits.values()} | {a.id for a in atlas.areas.values() if any(j == i for j, _ in a.exits.values())}
+
+
+def _read_again(atlas: Atlas) -> None:
+    """A single look at a place where the ground is orange all over that has all of it as walls. Read as it should be, it is found on the map of that place; so are
+    those begun right beside it, which had been found on both."""
+    for area in [a for a in atlas.areas.values() if len(a.trail) == 1 and not (a.olive or a.over or a.dark)]:
+        if area.id not in atlas.areas or (codes := plain(area.codes)) is area.codes:
+            continue
+        area.codes = codes
+        for i in (area.id, *sorted(_beside(atlas, area.id))):
+            new = atlas.areas.get(i)
+            if not new or new.name or new.olive or new.dark or new.walked >= YOUNG or not new.trail:
+                continue
+            p = new.trail[-1]
+            if hit := atlas._known(new.view(p).copy(), [a for j in _beside(atlas, i) if j != i and not ((a := atlas.areas[j]).olive or a.dark)]):
+                by = hit[1][0] - p[0], hit[1][1] - p[1]
+                if _agree(*hit[0]._beside(new, by))[1] >= MUCH and hit[0].alike(new, by) >= TWINS:
+                    atlas.unite(hit[0], new, by)
+
+
+def _rejoin(atlas: Atlas, new: Area) -> bool:
+    """Is this a piece of an older map of such ledges, to which an exit leads, or from which the same exit leads to a third place? It has to lie on it about where the exit says."""
+    if new.over or not (new.olive or new.dark and not new.passing and len(new.trail) <= CRUMB):
+        return False
+    for area in [a for a in atlas.areas.values() if a.olive and a.dark and not a.over and a is not new]:
+        off = [(p[0] - q[0], p[1] - q[1]) for p, (i, q) in area.exits.items() if i == new.id]
+        third = [(p[0] - r[0], p[1] - r[1]) for p, (i, q) in area.exits.items() for r, (j, t) in new.exits.items() if i == j and math.dist(q, t) <= SAME_EXIT]
+        if not new.olive:
+            if third:  # too little is on it to tell, but only one way leads there
+                _add(atlas, area, new, third[0])
+                return True
+            continue
+        if not off + third or area.id > new.id:
+            continue
+        kept, lit = new.codes, new.lit
+        for t in new.trail:  # make room first
+            new.view(t)
+        new.codes, new.lit = new.codes.copy(), min(lit, area.lit)
+        _darken(new)
+        hit = atlas._lies(new, np.where(new.codes <= FLOOR, UNSEEN, new.codes), new.origin, [(area, area)], BEFORE, PIECE_OF)
+        if hit and any(math.dist(hit[2], by) <= SHIFT for by in off + third):
+            new.dark = True
+            area._beside(new, hit[2])  # make room first
+            new.trail = [t for t in new.trail if not area.is_solid(_plus(t, hit[2]))]  # one of them was bent: by 10 px at the far end
+            _add(atlas, area, new, hit[2])
+            return True
+        new.codes, new.lit = kept, lit
+    return False
+
+
+def _brush(atlas: Atlas) -> None:
+    """Take away the maps of a few steps that were begun on the way along such ledges, and those that hung on nothing but them: all of that is on the large one."""
+    bare = lambda a: a.passing and a.dark and not (a.over or a.name or a.marks or a.doors or a.links) and a is not atlas.area  # noqa: E731
+    ledges = {a.id for a in atlas.areas.values() if a.olive and a.dark}
+    chain = {a.id for a in atlas.areas.values() if bare(a) and len(a.trail) <= CRUMB}
+    near = {i for i in chain if _beside(atlas, i) & ledges}
+    while more := {i for i in chain - near if _beside(atlas, i) & near}:
+        near |= more
+    hung = {i for j in near for i in _beside(atlas, j) & ledges if bare(atlas.areas[i]) and _beside(atlas, i) <= near}
+    for i in near | hung:
+        atlas._drop(atlas.areas[i])
 
 
 def _some(area: Area) -> list[Pos]:

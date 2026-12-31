@@ -631,6 +631,14 @@ def test_what_is_on_the_real_screen(sample, name, wanted):
     assert at is None if wanted[2] is None else abs((at - wanted[2] + 180) % 360 - 180) < 12
 
 
+@pytest.mark.parametrize("name", ["frame_in_leaves", "frame_stopped"])
+def test_the_small_map_is_seen_with_dark_leaves_beside_its_frame(sample, name):
+    """In the window twice as large the light line of its frame is more blue there. 古藤林, 20261230-162859, t=1152: the map was missed every other look, so his
+    steps had gaps and the program did not see that he had gone in below. In 20261230-135817, t=109, a flower had sent him elsewhere, and the player was told
+    that the map was gone, though that of the new place was there."""
+    assert A.is_open(sample(name))
+
+
 def test_the_sliding_bar_is_no_wall(sample):
     view = A.read(sample("bar"))
     assert (view[24:30, 20:140] == A.WALL).mean() < 0.1 and (view == A.WALL).sum() > 300 and np.unique(view).tolist() == [0, 1, 2, 3]

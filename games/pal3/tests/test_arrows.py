@@ -72,6 +72,24 @@ def test_where_a_choice_takes_him_over_no_arrow_is_followed():
     assert w.i == 0 and "left button" not in w.log
 
 
+def test_he_stays_where_he_came_out_if_only_the_way_back_is_known():
+    """20261230-202418, t=1728 to 1884: into 蜀山故道 from 安宁村 a new map was begun, and he was led out to the village again, three times."""
+    k, w = _short_of_it(True)
+    at, went = k.atlas, []
+    at.areas[3] = A.Area(3, "故道", trail=[(0, 0)])
+    at.areas[4] = A.Area(4, trail=[(0, 0)], exits={(0, 0): (1, (0, -90))})
+    at.areas[1].exits = {(0, -90): (3, (0, 0))}
+
+    def leave(step):
+        went.append((at.area.id, step))
+        at.area = at.areas[4 if at.area.id == 1 else 1]
+        return True, "走出去了。"
+
+    k._leave = leave
+    said = k._travel({"place": "故道"})
+    assert not said.ok and went == [(1, (0, -90))] and at.area.id == 4 and "#3「故道」" in said.text and "没有往回走" in said.text, (went, said.text)
+
+
 def test_he_does_not_go_round_and_round():
     """20261230-034740, t=792: he came out onto a part of the beach that had a map of its own, #30, from which only the way back was known."""
     k, w = _short_of_it(True)
@@ -86,4 +104,4 @@ def test_he_does_not_go_round_and_round():
 
     k._leave = leave
     said = k._travel({"place": "海滩"})
-    assert not said.ok and went == [(1, (0, -90)), (2, (9, 9))] and "来回打转" in said.text, (went, said.text)
+    assert not said.ok and went == [(1, (0, -90)), (2, (9, 9))] and ("来回打转" in said.text or "没有往回走" in said.text), (went, said.text)

@@ -49,6 +49,8 @@ LONGEST = 40.0  # s of walking in one action
 IN_VAIN = 75, 8  # px that such a way is long at least, and by how much nearer it gets him at most: then he does not go, and it is told where that place is
 FARTHEST = 75.0  # s of finding the way in one action
 MOVED = 45  # px, as SAME_END, if it is nearer to that than to where he was going
+BACKWARDS, ALONG = 45, 8  # px that `explore` goes back at most the way it has just come, to get to where it goes on; and px beside his steps that still are that way. Of 648 times he turned back 42 times: up to 40 px out of
+# a nook, and 51 to 116 px when he went off somewhere else. Only if the player has pointed at where to go: otherwise any end will do. On the ramps of 蜀山故道贰层, 20261231-001946, t=1984, the end that he was sent to had been reached, and the only other one in view was on the ramp above, by way of the fork
 IN_VIEW = 125  # px to the corner of what he sees
 EVERY, PAGES = 3.0, 6  # a picture from the way every so many s, and how many of them the player gets at most
 LEAN, BACK, JUMP, SETTLE = 0.7, 0.4, 1.4, 0.3  # s: without getting on, so he stands at the edge (with 0.3 he let go some steps before it and jumped on the spot); a step back; to wait for him to be there, he is down again after 1.0; to land
@@ -209,6 +211,7 @@ class Kit(kit.Kit):
     def __init__(self, win, info=None, state_dir: Path | None = None):
         self.atlas = Atlas(state_dir / "maps" if state_dir else None)
         self._path: list[tuple[Pos, str]] = []  # where he has just been in this area, look by look, and what moved him
+        self._walked: list[Pos] = []  # his places since `explore` began, or since he came to this area
         self._lost = 0  # looks without knowing where he is
         self._looked = 0.0  # when the last one was
         super().__init__(_Watched(win, self._look), info, state_dir)
@@ -255,7 +258,7 @@ class Kit(kit.Kit):
         house = self._lost >= AWAY and rooms >= ROOM and not loaded
         carried = self._path and not house and (self._lost >= AWAY or math.dist(self._path[-1][0], a.pos) > 25)
         if a.area is not area or carried or loaded:
-            self._path = []
+            self._path, self._walked = [], []
         self._lost = 0
         if a.area.blocked:
             a.area.blocked = {p: t for p, t in a.area.blocked.items() if math.dist(p, a.pos) > 2}  # so it is free after all
@@ -263,6 +266,8 @@ class Kit(kit.Kit):
             if self._path and self.win.how == "click" and self.win.stood >= CLIMBS:
                 self._climbed()
             self.win.stood = 0.0
+        if a.pos not in self._walked[-1:]:
+            self._walked.append(a.pos)
         step = a.pos, "door" if house else self.win.how if self._path else "walk"
         if self._path[-STOOD:] != [step] * STOOD:
             self._path = [*self._path[-PATH:], step]
@@ -299,7 +304,7 @@ class Kit(kit.Kit):
     def opening(self) -> str:
         a = self.atlas
         a.look(self.win.capture())
-        known = [f"{x.label}" + (f"（标记：{'、'.join(x.marks)}）" if x.marks else "") for x in a.areas.values()]
+        known = [f"{x.label}" + (f"（标记：{'、'.join(x.marks)}）" if x.marks else "") for x in a.areas.values() if x.trail]
         return "\n".join(filter(None, [self.describe(), "已有的大地图：" + "；".join(known) if known else ""]))
 
     def fresh(self) -> bool:
@@ -395,7 +400,7 @@ class Kit(kit.Kit):
             lines.append("还没看完的方向 " + "、".join(map(name, ends[:14])))
         if barred:
             lines.append("还没看完、去的路上被图上没有的东西挡住过的方向 " + "、".join(map(name, barred[:14])))
-        both = f"它和 {self.atlas.areas[area.other].label} 是同一个地方的{'下层和上层' if area.over else '上层和下层'}，叠在一起，这张只画这一层。" if area.other else ""
+        both = f"它和 {self.atlas.areas[area.other].label} 是同一个地方的{'下层和上层' if area.over else '上层和下层'}，叠在一起，这张只画这一层。" if area.other and self.atlas.areas[area.other].trail else ""
         return rulers(im), f"{area.label} 的大地图。{both}" + "；".join(lines) + "。"
 
     def _view(self, a: dict) -> Report:
@@ -827,6 +832,16 @@ class Kit(kit.Kit):
         got = [f for _, f in self._passed[1:]]
         return [got[round(i * (len(got) - 1) / (PAGES - 1))] for i in range(PAGES)] if len(got) > PAGES else got
 
+    def _back(self, p: Pos) -> float:
+        """How many px the way to p begins with that lead back along where he has just come."""
+        a, gone = self.atlas, 0.0
+        line, steps = [a.pos, *a.area.way(a.pos, p)[0]], np.array(self._walked)
+        for q, n in zip(line, line[1:]):
+            if np.hypot(*(steps - n).T).min() > ALONG:
+                break
+            gone += math.dist(q, n)
+        return gone
+
     def _explore(self, a: dict) -> Report:
         """Go where it goes on, and on from there, as long as there is only one way."""
         at, begin = self.atlas, self.win.now()
@@ -857,7 +872,7 @@ class Kit(kit.Kit):
         if goal in barred:
             area.blocked, barred = {}, []
         others = [p for p in area.open_ends(at.pos) if p != goal]
-        self._passed, ok, why = [], True, ""
+        self._passed, self._walked, ok, why = [], [at.pos], True, ""
         while not why:
             before = at.pos
             self._start = start
@@ -879,7 +894,9 @@ class Kit(kit.Kit):
             leads = [p for p in new if p == goal or not out(p)]  # nor out through an exit he knows on the way
             if new and not leads:
                 why = "这个方向只剩已知的出口旁边还能往前走"
-            new = leads
+            new = [p for p in leads if "x" not in a or p == goal or self._back(p) <= BACKWARDS]
+            if leads and not new:
+                why = f"这个方向走到头了，近旁别的没看完的方向要沿来路折回 {BACKWARDS} 格以上才能去，没有去"
             if why:
                 break
             if not new:
@@ -1078,10 +1095,14 @@ class Kit(kit.Kit):
             if (at.area.id, step) in taken:  # what is kept of an exit is wrong, or a part of a place has a map of its own as yet
                 return Report("".join(said) + f"没走到：又回到了 {at.area.label}，按记下的出口走只会来回打转，先停在这里。", ok=False)
             taken.append((at.area.id, step))
+            left, there = at.area, at.areas.get(at.area.exits.get(step, (0,))[0])
             ok, text = self._leave(step)
             said.append(text)
             if not ok:
                 return Report("".join(said), ok=False)
+            if at.area not in (area, left, there) and (back := self._out(at.area, area, goal)) and at.area.exits[back][0] == left.id:
+                # Into 蜀山故道, 20261230-202418, t=1728: a new map had been begun for it, and he was led back out to look for the one we know.
+                return Report("".join(said) + f"没走到：这个出口以前通到 {there.label if there else '别处'}，这回到的地方程序没有认出来，记成了 {at.area.label}，从这里只知道原路回 {left.label}。先停在这里，没有往回走。", ok=False)
         if goal is None:
             return Report("".join(said) + f"到了 {area.label}。")
         ok, text = self._go(goal)
@@ -1260,7 +1281,7 @@ class Kit(kit.Kit):
                 "explore",
                 "探路",
                 "朝还没看完的方向走：只有一条路就一直走下去，到了岔路、走到头、被图上没有的东西挡住、出现对话或战斗就停下来说明，并给你看路上的几张画面，好发现路边的东西。"
-                f"不填 x、y 就去最近的黄点；填上一张 view_map 上的一点，就去离它最近的黄点，要是那个黄点比你现在离那一点还远，就不走，告诉你它在哪里。已知出口旁边的黄点不去，除非你填的点就在出口旁边。路上被图上没有的东西挡住过的黄点，填了 x、y 指明才再去试，只剩这种时会说明还有几个。没走过的出口图上看不出来，走进去就换了地方，会停下来说明。一次最多走 {FARTHEST:g} 秒左右。",
+                f"不填 x、y 就去最近的黄点；填上一张 view_map 上的一点，就去离它最近的黄点，要是那个黄点比你现在离那一点还远，就不走，告诉你它在哪里；指明了方向时，那边走到头以后，要沿来路折回 {BACKWARDS} 格以上的别的黄点它不去，停下说明。已知出口旁边的黄点不去，除非你填的点就在出口旁边。路上被图上没有的东西挡住过的黄点，填了 x、y 指明才再去试，只剩这种时会说明还有几个。没走过的出口图上看不出来，走进去就换了地方，会停下来说明。一次最多走 {FARTHEST:g} 秒左右。",
                 {"x": NUM, "y": NUM},
                 self._explore,
                 [],
