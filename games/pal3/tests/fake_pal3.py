@@ -60,6 +60,7 @@ class Pal3:
         self.people = []  # (x, y): nobody gets closer than 6 px
         self.arrows = []  # (place, (x, y), degrees from north): yellow arrows on the ground. With any there he walks to where the left button clicks
         self.goes = None  # where to
+        self.slabs = {}  # place → where its ground is a way of slabs: teal on the small map, with a line for the way that is drawn a fifth as far to the north and south of him as it is
 
     # --- the picture ---------------------------------------------------------------------------------------------------------
     def capture(self) -> np.ndarray:
@@ -84,6 +85,12 @@ class Pal3:
         part = np.zeros((*SIZE, 3), np.uint8)
         for code, colour in INK.items():
             part[codes == code] = colour
+        if self.i in self.slabs:
+            slabs = np.pad(self.slabs[self.i], 200)[y + 200 - HERO[0] : y + 200 - HERO[0] + SIZE[0], x + 200 - HERO[1] : x + 200 - HERO[1] + SIZE[1]]
+            part[slabs] = INK[SOLID]
+            for c in np.flatnonzero(slabs.any(0)):
+                r = np.flatnonzero(slabs[:, c]).mean() - HERO[0]
+                part[round(HERO[0] + r / 5), c] = (80, 122, 88)
         f[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1]] = part
         f[HERO[0] + TOP - 4 : HERO[0] + TOP + 5, HERO[1] + LEFT - 4 : HERO[1] + LEFT + 5] = (255, 240, 80)
         f[385:560, 36:39], f[385:562, 215:219] = (119, 131, 199), (40, 40, 140)

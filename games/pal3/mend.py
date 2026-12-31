@@ -17,7 +17,9 @@
 - Where he had been sent from one part of a dark place to another, each part was kept on a map of its own.
 - A ledge that juts out over nothing was taken for a passage below it, and he for being down there.
 - Whenever a room far from him lit up all at once on such ledges, or little was lit around him, another map of them was begun. And where he left them the
-  first look at the next place was read as if he were still on them, so it had a map of its own."""
+  first look at the next place was read as if he were still on them, so it had a map of its own.
+- On a thin way across teal he was taken to go another way than he did, and all he saw from then on was drawn beside where it belongs, over the rest of the map.
+- A single look at such a way was kept as a map of its own, with an exit to it where he was not."""
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ import numpy as np
 
 from pal_llm.pictures import widened
 
-from .atlas import BEFORE, EDGE, ENOUGH, FAR, FLOOR, HERO, MOST, MUCH, SAME, SAME_EXIT, SIZE, SOLID, STEP, TWINS, UNSEEN, WALL, WALLS, YOUNG, Area, Atlas, Pos, _agree, _far, _lines, _wide, beyond, cut_off, plain
+from .atlas import BEFORE, EDGE, ENOUGH, FAR, FLOOR, HERO, MOST, MUCH, NEAR, SAME, SAME_EXIT, SIZE, SOLID, STEP, STRETCH, TWINS, UNSEEN, WALL, WALLS, YOUNG, Area, Atlas, Link, Pos, _agree, _clear, _far, _lines, _wide, across_teal, beyond, cut_off, plain, spread
 
 TRIED = 60  # steps that are looked up on the other map, all along his way as far as that one reaches; right at the exit both may have been drawn over each other again
 AROUND, UNDER = 30, 4  # px around him that say which of two places a step was in, and in which there is ground to stand on
@@ -54,6 +56,11 @@ GLIMPSED = 2  # steps at most on a map of a place of which he had but a glimpse,
 RING, ABRUPT = 100, 3  # px of solid ground that end against ground with no wall between, where most do so within BAND px of each other, counted from his steps, and how many times more than in the BAND before: there the light ended.
 # 275 to 334 px and 5.3 to 19 times in three caves of 九顶山, #15, #46 and #50, 35 to 37 px from his steps; 1.9 times at most on seven other maps with that light, of a river, towns and other caves
 BAND = 4
+CROSSING, GAP = 5, 4  # steps at least with hardly anything but teal around them, and so many in a row that have more end it: 171 on the slabs west of 蜀山, 20261231-041653
+REPEATED = 600, 0.92  # px of walls that he saw afterwards and that lie on the rest of the map elsewhere, and how well all of it agrees there: 1234 and 0.96 there, (35, 163) off. After such steps on two other maps 241 at most, and 0.82
+HERE = 3  # px from a step: noted down there
+WINDS, ON_LAND = 0.45, 0.03  # of such a way in a single look lies on his steps, 0.55 for #161 at (-257, 95) of #160, where the door is; and so much of its teal may lie on ground there: none did, but 0.31 and more where more of the way
+# lay on steps, on the many he has taken about the place
 BARE = 12  # px around a step with nothing drawn: it was in the other place. Wherever he has been there was something within 10
 
 
@@ -74,6 +81,12 @@ def mend(atlas: Atlas, known: int = 0) -> None:
             if i in atlas.areas:
                 _rejoin(atlas, atlas.areas[i])
         _brush(atlas)
+    if known < 12:
+        for area in [a for a in atlas.areas.values() if a.other not in atlas.areas or not atlas.areas[a.other].trail]:
+            _unfold(atlas, area)
+    if known < 13:
+        for new in list(atlas.areas.values()):
+            _put_back(atlas, new)
     for area in sorted(atlas.areas.values(), key=lambda a: -a.id):
         if area.id in atlas.areas and (part := atlas.part_of(area)):
             atlas.unite(*part)
@@ -294,6 +307,103 @@ def _lift(atlas: Atlas, low: Area) -> None:
     if atlas.area is low:
         atlas.area = upper
     upper.under = Area(0, over=upper.id, codes=low.codes, origin=low.origin, dark=low.dark, lit=low.lit)  # what is drawn there is kept, as before he goes down
+
+
+def _unfold(atlas: Atlas, area: Area) -> bool:
+    """Was he lost where hardly anything but teal was in view, see TEALED, and has all he saw afterwards been drawn beside where it belongs? Then that lies on the
+    rest of this map as well, and is put there."""
+    for t in area.trail:  # make room first
+        area.view(t)
+    teal, i = [across_teal(area.view(t)) for t in area.trail], 0
+    while i < len(teal):
+        j = i
+        while any(teal[j : j + GAP]):  # the first one after it
+            j += 1
+        before, lost, after = area.trail[:i], area.trail[i:j], area.trail[j:]
+        i = j + 1
+        if len(lost) < CROSSING or len(after) < VOTES or not before:
+            continue
+        part, rest = _parted(area, after)
+        if not rest.codes.any() or not (hit := atlas._lies(part, np.where(part.codes <= FLOOR, UNSEEN, part.codes), part.origin, [(rest, rest)], *REPEATED)):
+            continue
+        by = hit[2] if hit[0] is rest else (-hit[2][0], -hit[2][1])
+        near = lambda p, steps: any(math.dist(p, t) <= HERE for t in steps)  # noqa: E731
+        at = lambda p: p if near(p, before) or not near(p, lost + after) else _plus(p, by) if near(p, after) else None  # noqa: E731  # None: it was noted down while he was lost
+        area.codes[_in_view(area, lost) & ~_in_view(area, before + after)] = UNSEEN  # teal, and the way across it anywhere
+        part, rest = _parted(area, after)
+        known, new = rest._beside(part, by)
+        blank = known == UNSEEN
+        known[blank] = new[blank]
+        area.codes, area.origin, area.doubts, area.trail = rest.codes, rest.origin, np.zeros_like(rest.codes), before + [_plus(t, by) for t in after]
+        if top := atlas.areas.get(area.over):  # drawn beside its place as well, and he has never been up there: #162 above #160
+            atlas._drop(top)
+            area.over, area.roofs, area.olive = 0, False, top.olive
+        area.under = None  # that is drawn anew
+        area.marks = {n: at(p) or p for n, p in area.marks.items()}
+        doors, area.doors = [q for p in area.doors if (q := at(p))], []
+        area.doors = [p for n, p in enumerate(doors) if all(math.dist(p, q) > 6 for q in doors[:n])]
+        area.links = [Link(p, q, x.how, x.sure, tuple(at(v) or v for v in x.via), x.seen) for x in area.links if (p := at(x.start)) and (q := at(x.end))]
+        area.chosen = {q for p in area.chosen if (q := at(p))}
+        area.exits = {q: to for p, to in area.exits.items() if (q := at(p))}
+        for other in atlas.areas.values():
+            other.exits = {p: (i_, at(q) if i_ == area.id else q) for p, (i_, q) in other.exits.items() if i_ != area.id or at(q)}
+        if atlas.area is area:
+            atlas.pos = at(atlas.pos) or atlas.pos
+        area.dark = area.dark and not _all_lit(area)
+        return True
+    return False
+
+
+def _put_back(atlas: Atlas, new: Area) -> bool:
+    """A single look at a thin way across teal became a map of its own, when he was lost there, with an exit where he was taken to be. How that way winds is on the map he came
+    from as well, by his steps: there it belongs, and the exit is none."""
+    if len(new.trail) != 1 or new.over or new.under:
+        return False
+    p = new.trail[0]
+    line = (view := new.view(p).copy()) == FLOOR
+    if not across_teal(np.where(line, SOLID, view)) or line.sum() < STRETCH:
+        return False
+    way = spread(line, np.ones(SIZE))
+    r, c = np.nonzero(way)
+    y, x = np.nonzero((view == SOLID) & ~line & ~widened(way, 3))
+    for area, to in [(atlas.areas[i], q) for i, q in new.exits.values() if i in atlas.areas]:
+        for d in (-SHIFT, SHIFT):  # make room first
+            area._room((to[0] + d, to[1] + d))
+        steps = np.zeros(area.codes.shape, bool)
+        for a, b in zip(area.trail, area.trail[1:]):
+            if math.dist(a, b) <= NEAR + 4:
+                on = np.rint(np.linspace(a, b, NEAR + 5)).astype(int) + area.origin
+                steps[on[:, 1], on[:, 0]] = True
+        steps, land = widened(steps, 2), (area.codes == FLOOR) | (area.codes == WALL)
+
+        def share(q: Pos) -> float:
+            t, l = area._corner(q)
+            return float(steps[r + t, c + l].mean()) if land[y + t, x + l].mean() < ON_LAND else 0.0  # noqa: B023
+
+        at = max(((to[0] + i, to[1] + j) for i in range(-SHIFT, SHIFT + 1) for j in range(-SHIFT, SHIFT + 1)), key=share)
+        if share(at) >= WINDS:
+            new.codes[new.codes == FLOOR] = SOLID
+            new.view(p)[way] = FLOOR
+            atlas.unite(area, new, (at[0] - p[0], at[1] - p[1]))
+            return True
+    return False
+
+
+def _parted(area: Area, steps: list[Pos]) -> tuple[Area, Area]:
+    """What he had in view from these steps, and the rest of the map, each with the same positions."""
+    seen = _in_view(area, steps)
+    return tuple(Area(0, codes=np.where(on, area.codes, UNSEEN).astype(np.uint8), origin=area.origin) for on in (seen, ~seen))
+
+
+def _in_view(area: Area, steps: list[Pos]) -> np.ndarray:
+    """Where on the map that was."""
+    for t in steps:  # make room first
+        area.view(t)
+    seen = np.zeros(area.codes.shape, bool)
+    for t in steps:
+        r, c = area._corner(t)
+        seen[r : r + SIZE[0], c : c + SIZE[1]] |= _clear
+    return widened(seen, 2)  # between two steps he saw a bit more
 
 
 def _beside(atlas: Atlas, i: int) -> set[int]:

@@ -675,7 +675,7 @@ class Kit(kit.Kit):
             if across():
                 return True, "跳过去了。" if link.how == "jump" else "过了一道坎。"
             if not a.sure or a.area is not area:
-                return False, "停下来了：小地图不见了，可能进了门、开了战斗或者有剧情。"
+                return False, f"停下来了：{self._why_lost(w.capture())}。"
             push(way + 180, BACK)  # and once more
             if not self._on_foot(link.start)[0]:
                 break
@@ -688,6 +688,15 @@ class Kit(kit.Kit):
             area.refused.append(link)
             return False, "没走到：到了跨层的地方。以前只从对面过来过，从这边过不去，要另找上去的路。"
         return False, f"没走到：到了以前{HOW[link.how]}过去的地方，试了 {len(views)} 次没过去。换个人领头也许行：同一道坎，有的人跳不过。"
+
+    @staticmethod
+    def _why_lost(frame: np.ndarray) -> str:
+        """Why he is not known where he is. At 20261231-001946, t=1385, a head of stone had pushed him off a ledge with the small map there all the time, and the player was told that it was gone."""
+        if talks(frame):
+            return "出现了对话"
+        if is_open(frame):
+            return "小地图还开着，可是和刚才的位置接不上，人可能忽然到了别处，程序一时认不出在哪里"
+        return "小地图不见了，可能进了门、开了战斗或者有剧情"
 
     def _on_foot(self, goal: Pos, start: Pos | None = None, over: Link | None = None) -> tuple[bool, str]:
         """Walk to a place on this level by the arrow keys, looking all the time where we are. Returns (are we there?, what happened).
@@ -732,7 +741,7 @@ class Kit(kit.Kit):
                     self._passed.append((w.now(), f))
                 gone = 0 if a.sure else gone + 1
                 if gone >= GONE:
-                    return False, f"停下来了：{'出现了对话' if talks(f) else '小地图不见了，可能进了门、开了战斗或者有剧情'}。之前{far()}。"
+                    return False, f"停下来了：{self._why_lost(f)}。之前{far()}。"
                 if gone:
                     self._keys()  # he may have come to another place, see `_leave`
                     w.sleep(LOOK)
@@ -962,7 +971,7 @@ class Kit(kit.Kit):
             return False, f"停下来了：到了出口，出现了{'选项，没有去选' if asks(f) else '对话，没有去翻'}，人还没有换地方。{asked}"
         if a.sure and gone:
             return False, f"没走到别处：到了出口，有一会儿认不出人在哪里，后来看到人还在 {area.label}，可能出去又回来了。"
-        return False, f"没走到别处：到了出口，往四面走都没有换地方。{asked}" if a.sure else "停下来了：小地图不见了，换了画面，程序不知道现在在哪里。"
+        return False, f"没走到别处：到了出口，往四面走都没有换地方。{asked}" if a.sure else f"停下来了：{self._why_lost(f)}。" if is_open(f) else "停下来了：小地图不见了，换了画面，程序不知道现在在哪里。"
 
     def _follow(self, at: Pos, way: float) -> int:
         """Walk to the yellow arrow there on the screen and on the way it points, until another place is there. How many looks in a row, up to

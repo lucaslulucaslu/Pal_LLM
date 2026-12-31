@@ -553,3 +553,17 @@ def test_a_thin_line_that_he_has_walked_over_stays_open():
                 a.paint(view, (0, 0))
             a.trail = [(i, 0) for i in range(0, 40, 2)]
         assert a.way((0, 0), (38, 0), near=3)[1] == thin
+
+
+def test_a_way_of_stones_is_no_roof(sample, tmp_path):
+    """蜀山, 20261231-041653: he came from such a way onto a yard, as from below a roof, and a level above it was made up. The smaller scale goes for all of that place, and is kept with its map."""
+    a = A.Atlas(tmp_path)
+    for _ in range(A.THINLY + 1):
+        a.look(with_scene(sample("stones_1")), 0.1)
+    assert a.area.thin
+    for thin in (True, False):
+        a.area.thin, a._brown, a._between = thin, 0.0, False
+        assert a._comes_out(with_scene(sample("stones_1")), 0.1) != thin
+    a.area.thin = True
+    a.save()
+    assert A.Atlas(tmp_path).area.thin

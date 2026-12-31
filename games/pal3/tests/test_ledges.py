@@ -84,6 +84,32 @@ def test_after_loading_he_is_known_on_the_map_with_the_marks(sample, others):
     assert a.sure and a.area.id == 118 and math.dist(a.pos, (107, -40)) < 3 and len(a.areas) == 2 + len(others), (a.area.label, a.pos)
 
 
+def _pushed_off(sample) -> A.Atlas:
+    """The ledges and a cave far away, 520 x 520 px around where the look from the platform lies best on each."""
+    a, codes = A.Atlas(), sample("pushed_off_maps") // 80
+    for i, n, at in ((118, 0, (99, 106)), (129, 1, (99, 106)), (101, 2, (239, -272))):
+        a.areas[i] = A.Area(i, codes=np.pad(codes[..., n], 256), origin=(256 + 260 - at[0], 256 + 260 - at[1]), trail=[at], walked=A.YOUNG, dark=True)
+    a.areas[118].olive, a.areas[118].under, a.areas[129].over = True, a.areas[129], 118
+    return a
+
+
+def test_a_map_with_teal_and_hardly_any_walls_there_does_not_hide_the_right_one(sample):
+    """20261231-001946, t=1386: a yellow head had pushed him down on a platform, and #139 was begun. #129 agreed by 0.92, but teal of a cave lay alike by 0.90."""
+    a = _pushed_off(sample)
+    a.look(sample("pushed_off"))
+    assert a.sure and a.area.id == 118 and math.dist(a.pos, (99, 106)) < 3 and len(a.areas) == 3, (a.area.label, a.pos)
+
+
+def test_it_does_count_if_the_best_one_has_other_walls_there(sample):
+    a, view = _pushed_off(sample), A.read(sample("pushed_off"))
+    cave, there = (0.9, 101, (239, -272), 0.7, 0.55), lambda p: (0.92, 118, p, 0.6, 1.0)
+    a.areas[118].under = None
+    a.areas[118].codes, a.areas[118].origin = a.areas[129].codes, a.areas[129].origin
+    assert a._blank(view, cave, there((99, 106)))
+    assert not a._blank(view, cave, there((99, 118)))
+    assert not a._blank(view, there((99, 106)), there((99, 106)))
+
+
 def test_maps_of_one_place_are_told_by_their_walls(sample):
     a = _kept(sample, 118, 129, 136, 137, 139, 142)
     low = a.areas[129]
