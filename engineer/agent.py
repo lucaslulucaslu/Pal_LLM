@@ -111,6 +111,7 @@ class Engineer:
         lab.RUNS = shop.runs
         self.verdict: Verdict | None = None
         self.checked = ""  # the change the verdict is about
+        self.checking, self.passed = False, 0.0  # is the gate at work, and when did the change pass it
         self.answers: dict[int, dict] = {}
         self.noticed: list[dict] = []  # other faults it came across
         self.cost = 0.0
@@ -178,7 +179,13 @@ class Engineer:
         return lab.usage(a["run"])
 
     def _check(self, a: dict) -> dict:
-        self.verdict, self.checked = self.shop.check(self.judge, tuple(a.get("outdated") or ())), self.shop.diff()
+        again, self.checking = self._passed(), True
+        try:
+            self.verdict, self.checked = self.shop.check(self.judge, tuple(a.get("outdated") or ())), self.shop.diff()
+            if self.verdict.ok and not again:  # to check the same once more buys no time
+                self.passed = time.time()
+        finally:
+            self.checking = False
         self._write("check", ok=self.verdict.ok, text=self.verdict.text)
         self.say(f"关卡：{self.verdict.text[:600]}")
         note = "\n下面是这些画面，请亲眼核对：看法变了的是不是都变对了，和别人看法不一样的是谁错了。" if self.verdict.picture else ""
@@ -187,6 +194,15 @@ class Engineer:
     def _passed(self) -> bool:
         """Has the program, as it is now, passed the gate?"""
         return bool(self.verdict and self.verdict.ok and self.checked == self.shop.diff())
+
+    def _late(self, end: float) -> bool:
+        """Is its time up? Changes that had passed were lost, for nobody had said what became of the messages: twice they had passed just
+        before the end, and once the gate, begun in time, had taken longer than the minutes of grace. So the gate is waited for, and the
+        grace counts from when it was passed."""
+        now = time.time()
+        if now <= end or self.checking:
+            return False
+        return not self._passed() or now > max(end, self.passed) + 60 * GRACE
 
     def _finish(self, a: dict) -> str:
         ids = {x["id"] for x in self.list}
@@ -301,8 +317,7 @@ class Engineer:
                 self._write("cost", usd=m.total_cost_usd, usage=m.usage)
                 if m.is_error and not stop:
                     stop = str(m.result or m.subtype)
-            # Twice a change had just passed when the time was up, and was lost: nobody had said what became of the messages.
-            if not stop and (late := time.time() - end) > 0 and (late > 60 * GRACE or not self._passed()):
+            if not stop and self._late(end):
                 stop = f"{self.minutes:g} 分钟用完了"
                 await client.interrupt()
         if stop:
