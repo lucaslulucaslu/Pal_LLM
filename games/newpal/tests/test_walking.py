@@ -354,6 +354,24 @@ def test_only_where_he_has_walked_if_the_player_says_so(play):
     assert not rep.ok and "绿点没有连到" in rep.text and w.game.at == here, rep.text
 
 
+def test_a_small_tear_in_his_track_does_not_keep_him(play):
+    """Real: he was not seen on the way back from a chest in a cave, that bit of the track was not kept, and four times he was told that no
+    green points led back to the entrance."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    for way in ("down", "right", "up"):
+        k.hold([way], 1.4)
+    goal, w.been = w.game.at, []
+    y += 80
+    whole, (_, top) = set(k.atlas.area.trail), cell((0, y - zero[1] + 100))
+    k.atlas.area.trail = {c for c in whole if not top <= c[1] < top + 8}
+    rep = k._walk_on_map({**on_map(k, w, (x, y), zero), "walked_only": True})
+    assert rep.ok and math.dist(w.game.at, (x, y)) < 24 and "断开的地方" in rep.text, rep.text
+    assert max(b for _, b in w.been) > y + 170  # and not across what lies between
+    rep = k._walk_on_map({**on_map(k, w, (goal[0], goal[1] - 80), zero), "walked_only": True})
+    assert rep.ok and "断开的地方" not in rep.text, rep.text  # he has been there now
+
+
 def across_the_water(w: Window, k: Kit, wide: float = 0.9, deep: float = 1.4) -> tuple[int, int]:
     """He walks round a bay, so many s across and down, and stands on the other side of it. Where he began, which is returned, there is
     an exit and a mark."""
@@ -940,3 +958,18 @@ def test_two_maps_become_one_on_the_way_and_the_old_names_still_work(play):
     assert len(k.atlas.areas) == 2 and "是同一处，两张大地图已经并成一张" in k.describe() and "并成" not in k.describe()
     assert k._find("东边") is k._find("#3") is k._find("西边") is k.atlas.area and "并进来的有 #3、东边" in k._view({}).text
     assert k._travel({"place": "东边"}).ok
+
+
+def test_beside_the_goal_he_goes_round_once_and_not_again_and_again(play):
+    """Real: people stood before a stage, he was beside the place after 4 s and went round among them for 13 s more, 2094 px."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    k.hold(["right"], 2.0)
+    k.hold(["left"], 2.0)
+    goal = x + 320, y
+    for dx, dy, a, b in ((0, 0, 40, 26), (-85, -45, 24, 12), (-80, 60, 20, 14), (30, -90, 26, 12), (95, 10, 14, 30), (20, 85, 28, 12)):
+        w.game.walls[goal[1] + dy - b : goal[1] + dy + b, goal[0] + dx - a : goal[0] + dx + a] = True
+    w.been = [w.game.at]
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    far = sum(math.dist(a, b) for a, b in zip(w.been, w.been[1:]))
+    assert rep.ok and "绕了一圈" in rep.text and math.dist(w.game.at, goal) <= 60 and far < 1000 and not w.down, (rep.text, far, w.game.at)

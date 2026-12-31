@@ -130,6 +130,15 @@ def test_a_notice_that_stays_is_told():
     assert win.keys == 1 and "提示停在画面上" in rep.text and win.t < 8 and len(rep.pages) == 2
 
 
+def test_orange_tiles_are_no_notice(sample):
+    """Real: "a notice stays on the screen" 14 times in one run, with nothing there but a tiled roof, flowers or a carpet."""
+    win = Window([8], sample("talk_none_tiles"))
+    rep = Kit(win)._read_dialogue({})
+    assert rep.ok and "没有看到对话框" in rep.text and not rep.stop and len(rep.pages) == 1, rep.text
+    rep = Kit(Window([], sample("talk_none_carpet")))._read_dialogue({})
+    assert not rep.ok and "没有看到对话框" in rep.text and not rep.pages, rep.text
+
+
 def test_without_the_flower_no_key_is_pressed():
     win, _, rep = read([8, ("stuck", 6)])
     assert win.keys == 1 and "没有出现黄色小花" in rep.text and win.t < 8, rep.text
@@ -195,6 +204,9 @@ def test_only_so_many():
         ("talk_none_steps", False, False, None),
         ("talk_none_scrolls", False, False, None),  # the scrolls after a fight end where the box of a fight begins
         ("talk_none_scrolls_inn", False, False, None),
+        ("talk_none_tiles", False, False, False),  # tiles and flowers in orange
+        ("talk_none_carpet", False, False, False),
+        ("talk_got_money", False, False, True),  # three words in orange
     ],
 )
 def test_recorded_pictures(sample, name, box, flower, notice):
@@ -312,6 +324,70 @@ def test_a_scroll_in_a_talk_is_shown_once(sample):
         win = Window([], after)
         win.capture = lambda: (win.sleep(0.02), full if 0.2 < win.t < 1.2 else after)[1]  # noqa: B023
         assert len(tool(Kit(win), "read_dialogue")({"wait": 2}).pages) == pages, name
+
+
+@pytest.mark.parametrize(
+    ("name", "there", "flower"),
+    [
+        ("spoken_typing", True, False),  # 赵灵儿 recites a poem, in white
+        ("spoken_waits", True, True),
+        ("spoken_yellow_typing", True, False),
+        ("spoken_yellow_waits", True, True),
+        ("spoken_slow", True, False),  # 鬼将军, whose words go by themselves
+        ("spoken_name", False, None),  # only his name so far
+        ("spoken_none_scrolls", False, None),
+        ("scroll_got", False, None),
+        ("talk_got", False, None),
+        ("talk_got_money", False, None),
+        ("talk_none_tiles", False, None),
+        ("talk_none_day", False, None),
+    ],
+)
+def test_words_without_a_box_are_known(sample, name, there, flower):
+    spoken = talk.spoken(sample(name))
+    assert (spoken is not None) == there and (not there or spoken[1] == flower)
+    if there and "waits" in name:
+        assert talk.spoken(at_night(sample(name)))[1]
+
+
+def played(*pictures: tuple[float, np.ndarray], turned: np.ndarray) -> Window:
+    """These pictures, each until that second; `turned`: what is there once a key was pressed."""
+    win = Window([], turned)
+    win.capture = lambda: (win.sleep(0.02), turned if win.keys else next((f for end, f in pictures if win.t < end), turned))[1]
+    win.tap = lambda k, ms=60: setattr(win, "keys", win.keys + 1)
+    return win
+
+
+@pytest.mark.parametrize("typing, waits", [("spoken_typing", "spoken_waits"), ("spoken_yellow_typing", "spoken_yellow_waits")])
+def test_words_without_a_box_are_read_to_their_end(sample, typing, waits):
+    """Real: "a notice stays on the screen" after 4 s, in the middle of a poem."""
+    win = played((3.5, sample(typing)), (99, sample(waits)), turned=Painted().picture())
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert rep.ok and win.keys == 1 and "翻了 1 句" in rep.text and not rep.stop, rep.text
+    rows = talk.spoken(sample(waits))[0]
+    assert len(rep.pages) == 1 and (rep.pages[0] == sample(waits)[rows]).all()
+
+
+def test_words_without_a_box_that_go_by_themselves_are_kept(sample):
+    """Real: 鬼将军 speaks for 12 s, no flower comes, and the fight begins. A key would have chosen something in it."""
+    win = played((3.2, sample("spoken_name")), (6, sample("spoken_slow")), turned=sample("talk_none_day"))
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert not win.keys and "自己消失" in rep.text and "提示停在画面上" not in rep.text, rep.text
+    assert len(rep.pages) == 1 and len(rep.pages[0]) < H, "the name alone is no page of its own"
+
+
+def test_words_without_a_box_and_no_flower_are_not_waited_for_without_end(sample):
+    win = played((99, sample("spoken_slow")), turned=sample("talk_none_day"))
+    rep = Kit(win)._read_dialogue({})
+    assert not rep.ok and not win.keys and win.t < 6 and "没有出现黄色小花" in rep.text and len(rep.pages) == 1, rep.text
+
+
+def test_words_without_a_box_do_not_get_onto_the_map(sample, monkeypatch):
+    kit, given = Kit(Window([], sample("spoken_waits"))), []
+    monkeypatch.setattr(kit.atlas, "look", lambda f, clean, *more: given.append(clean))
+    for name in ("spoken_waits", "talk_none_day"):
+        kit._look(sample(name))
+    assert not given[0][12:117].any() and given[0][200:].all() and given[1] is None
 
 
 def test_words_in_yellow_are_read_too(sample):

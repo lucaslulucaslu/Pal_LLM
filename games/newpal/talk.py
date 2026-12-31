@@ -46,7 +46,14 @@ FLOWER = np.array([[c == "#" for c in row] for row in (
 )], bool)  # fmt: skip
 LIKE = 0.9  # share of its points: by day it was the same to the point every time, wherever it was and whatever lay behind; at night 0.969, as colours run together; what is not the flower 0.76 at most
 SPEAKER = 220  # no portrait reaches higher than this row
-NOTICE = 110  # points in the orange of a "得到…": 160 and more with one, 70 at most without
+# Points in the orange of a "得到…", (255, 129, 0) by day, with 4 of blue once `_by_day` has taken the night off: 71 and more with one. Tiles, flowers
+# and carpets are orange too, up to 2700 points, but with 16 of blue and more: 6 points at most were left of them in 1800 pictures of 29 runs.
+NOTICE = 40
+# Words without a box, see `spoken`: px that a letter is high and wide, from one line to the next, and at most from the name to the end of a line.
+# The flower was 347 and 348 px to the right of the name's left edge and 94 to 99 below its upper one, both times there was one, as in the box.
+LETTER, LINE, ACROSS = 18, 22, 380
+SAID = 40  # points of words in the first three letters of the first line: 55 and more with the first letter alone, 25 at most where nothing was said
+PAPER = 0.2  # share of cream around the name, at most: with a name 0.01 at most, on 100 scrolls, whose edge looks like words, 0.39 and more
 # A colour has 32 steps, and at night step v becomes v // 2 + v // 8 + 2, in blue + 3: the same room before and after shows it. So
 # black becomes DARKEST and white BRIGHTEST, and each two steps become one; LIGHTER has the middle of the two for every value.
 DARKEST, BRIGHTEST = np.array([16, 16, 24], np.uint8), np.array([164, 161, 172], np.uint8)
@@ -137,6 +144,43 @@ def written(part: np.ndarray) -> int:
 
 def noticed(f: np.ndarray) -> bool:
     """Is there a notice in orange, on a scroll or without one, such as that something was received? A name in the box is orange too."""
-    f = _by_day(f)
+    return int(_orange(_by_day(f)).sum()) > NOTICE
+
+
+def _orange(f: np.ndarray) -> np.ndarray:
     r, g, b = (f[..., i] for i in range(3))
-    return int(((r > 240) & (g > 110) & (g < 160) & (b < 40)).sum()) > NOTICE
+    return (r > 240) & (g > 120) & (g < 140) & (b < 8)
+
+
+def spoken(f: np.ndarray) -> tuple[slice, bool, np.ndarray] | None:
+    """What somebody says without a box, straight on the place: his name in orange, and below it the words, as when 赵灵儿 recites a poem.
+    Returns (rows it takes up, is the flower there, which points of these rows are words); None: there is nothing like that, or only the
+    name so far, which looks like a notice."""
+    f = _by_day(f)
+    orange = _orange(f)
+    if orange.sum() <= NOTICE:
+        return None
+    high = np.convolve(orange.sum(1), np.ones(LETTER, int), "valid")
+    top = int(high.argmax())
+    top += int(np.argmax(orange[top : top + LETTER].any(1)))
+    wide = np.convolve(orange[top : top + LETTER].sum(0), np.ones(LETTER, int), "valid")
+    left = int(np.argmax(wide >= 12))  # a point or two of the ground may be orange as well
+    left += int(np.argmax(orange[top : top + LETTER, left : left + LETTER].any(0)))
+    around = f[top : top + LETTER, left : left + 3 * LETTER]
+    if ((around[..., 0] >= 238) & (around[..., 1] >= 220) & (around[..., 2] >= 170) & (around[..., 2] <= 240)).mean() > PAPER:
+        return None
+    rows = slice(max(0, top - 4), top + 124)
+    p = f[rows].astype(np.int16)
+    r, g, b = (p[..., i] for i in range(3))
+    # (230, 226, 255) or (255, 250, 164), a little darker at the rims; those of a scroll have 7 and more between red and green
+    said = (np.minimum(r, g) > 200) & ((b - r >= 12) & (abs(r - g) <= 5) | (r > 230) & (g > 230) & (b > 150) & (b < 175))
+    said[:, : max(0, left - 6)] = said[:, left + ACROSS :] = False
+    said[: top - rows.start + LETTER] = False
+    first = said[top - rows.start + LETTER :][:LINE]  # from below the name to where the first line of words ends
+    if first[:3].sum() > 3 or first[:, : left + 3 * LINE].sum() < SAID:
+        return None
+    light = (r > 230) & (g > 180) & (b > 90) & (b < 220)
+    there = light[top - rows.start + 84 :, left + 330 : left + 390]
+    if min(there.shape[0] - FLOWER.shape[0], there.shape[1] - FLOWER.shape[1]) < 0:
+        return rows, False, said
+    return rows, bool((np.lib.stride_tricks.sliding_window_view(there, FLOWER.shape) == FLOWER).mean((2, 3)).max() >= LIKE), said

@@ -393,6 +393,289 @@ def test_he_is_followed_across_the_screen_though_he_has_never_looked_like_that()
             assert a.pos and off(g, a, zero) <= 16, (way, a.pos, before)
 
 
+def little(seed: int) -> list[np.ndarray]:
+    """As on the roofs at night, where they are drawn 49 px high."""
+    return [look[np.arange(49) * 70 // 49][:, np.arange(20) * 28 // 20] for look in figure(seed)]
+
+
+def with_her(game: Painted, atlas: Atlas, way: str, n: int, aside: tuple[int, int], look: list[np.ndarray]) -> None:
+    """The same as `go`, and somebody walks beside him."""
+    for i in range(n):
+        game.walk(way)
+        game.others = [((game.at[0] + aside[0], game.at[1] + aside[1]), look[i % 4])]
+        atlas.look(game.picture())
+
+
+def test_where_people_are_drawn_small_he_is_seen_too(tmp_path):
+    """Real: on the roofs at night, 49 px high, two stood in plain sight for 100 s, and "not seen, reckoned" was all that was said; the place
+    given was up to 170 px off, and another one each time they came back to the same spot."""
+    g, a = Painted(), Atlas(tmp_path)
+    zero, her = g.view, little(888)
+    g.him = little(555)
+    a.look(g.picture())
+    with_her(g, a, "right", 45, (-32, 0), her)
+    with_her(g, a, "left", 20, (32, 0), her)
+    assert a.area.scale < 1
+    a.save()
+    assert Atlas(tmp_path).areas[1].scale < 1
+    with_her(g, a, "up", 30, (32, 16), her)
+    assert g.view[1] == 0 and g.at[1] < 200  # the view stands still, up and down
+    a._maybe, a.looks = {}, type(a.looks)()  # nobody has looked like that yet
+    for way, aside in (("right", (-32, 0)), ("down", (0, -32)), ("left", (32, 0))):
+        for _ in range(5):
+            with_her(g, a, way, 1, aside, her)
+            assert a._unseen == 0 and off(g, a, zero) <= 8, (way, a.pos, g.at)
+
+
+def test_people_as_large_as_everywhere_are_not_taken_for_small_ones():
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 40)
+    assert a.area.small < 0 and a.area.scale == 1
+
+
+def test_of_two_beside_each_other_he_is_the_one_where_the_view_keeps_him():
+    """Real: at the upper edge of the roofs, 32 px apart: both were as large as he, so neither was taken for him."""
+    g, a = Painted(), Atlas()
+    zero, her = g.view, large(888)
+    a.look(g.picture())
+    for way, n in (("right", 60), ("left", 20), ("up", 25)):
+        go(g, a, way, n)
+    assert g.view[1] == 0 and a._holds(0, a.view)
+    g.him = large(555)
+    for _ in range(8):
+        with_her(g, a, "down", 1, (64, 0), her)
+        a._maybe, a.looks = {}, type(a.looks)()  # he has never looked like that
+        assert a._unseen == 0 and off(g, a, zero) <= 16, (a.pos, g.at)
+
+
+def test_of_two_who_stand_he_is_the_one_who_was_seen_there():
+    """Real: they stood side by side at the right edge of the roofs, his place was right, and still it was "reckoned"."""
+    g, a = Painted(), Atlas()
+    zero, her = g.view, large(888)
+    a.look(g.picture())
+    for way, n in (("left", 45), ("down", 50), ("right", 160)):  # the painting is known from edge to edge
+        go(g, a, way, n)
+    go(g, a, "up", 10)
+    assert g.view[0] == 1600 - W and a._unseen == 0
+    a.looks = type(a.looks)()
+    g.him = large(555)
+    g.others = [((g.at[0] - 64, g.at[1]), her[0])]
+    a.look(g.picture())  # he has turned round
+    for i in range(3):
+        g.others = [*g.others[:1], ((g.view[0] + 60 + 8 * i, g.view[1] + 100), her[0])]  # far off somebody walks
+        a.look(g.picture())
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+
+
+def test_who_walks_with_him_is_not_he_while_a_foe_runs_into_him():
+    """Real: a thief on the roof stood over him, both together 65 px high, and his companion, 40 px beside them, was said to be him."""
+    g, a = Painted(), Atlas()
+    zero, her, thief = g.view, little(888), little(999)
+    g.him = little(555)
+    a.look(g.picture())
+    for way, n, aside in (("left", 45, 32), ("down", 50, 32), ("right", 175, -32), ("up", 10, -32)):
+        with_her(g, a, way, n, (aside, 0), her)
+    assert a.area.scale < 1 and g.view[0] == 1600 - W and a._held == (False, True) and a._unseen == 0
+    a._maybe, a.looks = {}, type(a.looks)()  # nobody has looked like that yet
+    for i in range(4):
+        g.walk("up")
+        x, y = g.at
+        g.others = [((x - 48 + 2 * i, y), her[i]), ((x + 6, y + 16), thief[i])]
+        a.look(g.picture())
+        assert a._unseen == i + 1 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+    for i in range(4):  # the thief has gone by
+        with_her(g, a, "up", 1, (-40, 16), her)
+    assert a._unseen == 0 and off(g, a, zero) <= 8
+
+
+@pytest.mark.parametrize("slid", [False, True])
+def test_back_from_the_menu_he_is_where_he_was_if_the_view_is(slid):
+    """Real: at the right edge of the roofs, after saving: he was not made out, and the first look did not say where he is."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    for way, n in (("left", 45), ("down", 50), ("right", 175), ("up", 10)):
+        go(g, a, way, n)
+    before = a.pos
+    assert before and a.pos[0] - a.view[0] > FEET[0] + 100
+    a.look(np.zeros((H, W, 3), np.uint8))
+    assert not a.sure
+    if slid:  # the story has put him elsewhere
+        g.at = g.at[0], g.at[1] - 80
+    a.look(hidden(g))
+    assert a.sure and a.pos == (None if slid else before) and a._unseen == 1
+    f = hidden(g)
+    f[100:130, 60:90] = 255  # something far off has changed
+    a.look(f)  # and the looks after it do not reckon from where he was before
+    assert a.pos == (None if slid else before)
+    a.look(g.picture())
+    assert a._unseen == 0 and a.pos == (before[0], before[1] - 80 * slid)
+
+
+def test_from_the_side_he_is_not_taken_for_who_comes_to_a_halt_beside_him():
+    """Real: at the right edge of the roofs she turned to the left, 12 px wide, and her companion, 32 px to the right, was taken for her. Then
+    both stood, 3 to 11 px apart, that counted as one thing too large for a person, and nobody was seen for as long as they stood."""
+    g, a, now = Painted(), Atlas(), 10.0
+    zero, her = g.view, little(888)
+    g.him = little(555)
+    a.look(g.picture())
+    for way, n, aside in (("left", 45, 32), ("down", 50, 32), ("right", 175, -32), ("up", 10, -32)):
+        with_her(g, a, way, n, (aside, 0), her)
+    assert a.area.scale < 1 and g.view[0] == 1600 - W and a._held == (False, True) and a._unseen == 0
+    a._maybe, a.looks = {}, type(a.looks)()  # nobody has looked like that yet
+    a.look(g.picture(), None, now, 270)  # the key is down a moment before she goes
+    g.him = [look[:, np.arange(15) * 20 // 15] for look in little(777)]
+    for i in range(4):
+        now += 0.1
+        g.walk("left")
+        g.others = [((g.at[0] + 48 - 8 * i, g.at[1]), her[i])]
+        a.look(g.picture(), None, now, 270)
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+    g.him = little(666)  # she turns round, with 4 px between the two
+    for i in range(3):
+        g.others = [*g.others[:1], ((g.view[0] + 60 + 8 * i, g.view[1] + 100), her[0])]  # far off somebody walks
+        a.look(g.picture(), None, now + 1 + i)
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+    a.look(np.zeros((H, W, 3), np.uint8))  # the menu
+    a.look(g.picture(), None, now + 9)
+    assert a._unseen == 0 and off(g, a, zero) <= 8
+
+
+def test_who_does_not_go_with_the_view_does_not_hide_him():
+    """Real: at the upper edge of a place where they are drawn small he walked along and down, and she 40 px behind him. Both were as large as
+    he, so neither was taken for him, and he was said to be up to 112 px higher than he was."""
+    g, a = Painted(), Atlas()
+    zero, her = g.view, little(888)
+    g.him = little(555)
+    a.look(g.picture())
+    for way, n, aside in (("right", 45, -32), ("left", 40, 32), ("up", 40, 32)):
+        with_her(g, a, way, n, (aside, 0), her)
+    assert a.area.scale < 1 and g.view[1] == 0 and g.at[1] < 150 and a._unseen == 0
+    g.him = little(777)
+    with_her(g, a, "left", 1, (40, 8), her)
+    for _ in range(12):
+        a._maybe, a.looks = {}, type(a.looks)()  # nobody has looked like that yet
+        with_her(g, a, "left+down", 1, (40, 8), her)
+        assert g.view[1] == 0 and a._unseen == 0 and off(g, a, zero) <= 8, (a.pos, g.at)
+
+
+def in_the_sun(game: Painted) -> np.ndarray:
+    """What is to be seen where people throw a shadow, to the lower right: it takes 8 of 32 steps from each colour of the ground."""
+    f, (vx, vy) = hidden(game), game.view
+    ys, xs = np.mgrid[:H, :W]
+    everybody = [*game.others, (game.at, game.him[game.step % 4])]
+    for (x, y), _ in everybody:
+        s = ((xs - x + vx - 18) / 22) ** 2 + ((ys - y + vy - 2) / 5) ** 2 < 1
+        f[s] = (np.maximum(f[s] >> 3, 8) - 8) << 3
+    for (x, y), look in everybody:
+        game._draw(f, (x - vx, y - vy), look)
+    return f
+
+
+def test_a_shadow_and_who_stands_close_do_not_move_him():
+    """Real: how far his shadow reaches was learned while a companion stood close to him, and 26 px off. So he was not known at the upper edge of a
+    place, though in plain sight, and was said to go on up, 40 px, along a wall that let him go to the right only."""
+    g, a = Painted(), Atlas()
+    zero, her = g.view, figure(888)
+    a.look(in_the_sun(g))
+
+    def walk(way: str, aside: int) -> None:
+        g.walk(way)
+        g.others = [((g.at[0] + aside, g.at[1]), her[g.step % 4])]
+        a.look(in_the_sun(g))
+
+    for way, n in (("right", 45), ("left", 20), ("up", 40)):
+        for _ in range(n):
+            walk(way, 32)
+    assert g.view[1] == 0 and g.at[1] < 150 and a.area.scale == 1 and a._held[0]
+    g.him = figure(555)
+    for i in range(6):
+        a._maybe, a.looks = {}, type(a.looks)()  # nobody has looked like that yet
+        walk("down", 72)
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+
+
+def on_the_roofs() -> tuple[Painted, Atlas, tuple, list[np.ndarray]]:
+    """Two who are drawn small, at the right edge of a place that is known from edge to edge; nobody has looked like that yet."""
+    g, a = Painted(), Atlas()
+    zero, her = g.view, little(888)
+    g.him = little(555)
+    a.look(g.picture())
+    for way, n, aside in (("left", 45, 32), ("down", 50, 32), ("right", 175, -32), ("up", 30, -32)):
+        with_her(g, a, way, n, (aside, 0), her)
+    assert a.area.scale < 1 and g.view[0] == 1600 - W and a._held == (False, True) and a._unseen == 0
+    a._maybe, a.looks = {}, type(a.looks)()
+    g.him = little(777)
+    return g, a, zero, her
+
+
+def test_with_the_mouse_he_is_followed_as_far_as_with_the_keys():
+    """Real: 64 px between two looks 0.3 s apart, by the mouse, were too far for him. His place stayed 130 px off for 7 s, and both of them were
+    painted on the map where they stood."""
+    g, a, zero, her = on_the_roofs()
+    now = 10.0
+    a.look(g.picture(), None, now)
+    for i in range(3):
+        now += 0.3
+        for _ in range(7):
+            g.walk("left+down")
+        g.others = [((g.at[0] + 32, g.at[1] - 16), her[i])]
+        a.look(g.picture(), None, now)
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+
+
+def test_where_he_was_only_reckoned_to_be_he_need_not_have_got_to():
+    """Real: left and down along a wall he only went down; a moment later he was in plain sight 16 px to the right of where he was reckoned to be, and
+    not believed, as the keys do not send him there."""
+    g, a, zero, her = on_the_roofs()
+    a._told = 225, 10.0  # the keys were down in the picture before as well
+    for _ in range(3):
+        g.walk("down")
+    g.others = [((g.at[0] + 40, g.at[1] - 16), her[0])]
+    a.look(hidden(g), None, 10.1, 225)
+    assert a._unseen == 1 and off(g, a, zero) == 24, (a._unseen, a.pos, g.at, zero)
+    for i in range(3):
+        g.step += 1
+        a.look(g.picture(), None, 10.2 + 0.1 * i, 225)
+        assert a._unseen == 0 and off(g, a, zero) <= 8, (i, a.pos, g.at)
+
+
+def test_who_is_known_to_lead_goes_before_who_only_looks_more_like_him(monkeypatch):
+    """Real: 10 prints of a companion, 8 of his own, and for 7 s she was said to be him."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 20)
+    (x, y), at = a.pos, a.view
+    his, hers = list(range(11, 19)), list(range(10))
+    monkeypatch.setattr(a, "_people", lambda _: [(10, (x + 24, y), hers), (8, (x, y), his)])
+    monkeypatch.setattr(a, "_stands_out", lambda *_: True)
+    a._last, a._held, a._whose, a._now, a._when = (a._last[0], at), (False, False), dict.fromkeys(his, 1), 1.0, 0.8
+    assert a._him(a._last[0], at, (x + 8, y)) == (x, y)
+    a._whose = {}
+    assert a._him(a._last[0], at, (x + 8, y)) == (x + 24, y)
+
+
+def test_who_turns_round_where_he_stands_is_still_he(monkeypatch):
+    """Real, 20261230-223912 t = 939.9: he turned round, 30 of his prints were new and 7 known as a companion's. All became that one's, and he was
+    "not seen" for as long as he stood there, in plain sight."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 20)
+    p, at = a.pos, a.view
+    monkeypatch.setattr(a, "_stands_out", lambda *_: True)
+    now = list(range(38))
+    monkeypatch.setattr(a, "_people", lambda _: [(len(now), p, now)])
+    a._last, a._last_seen, a._unseen, a._held = (a._last[0], at), p, 0, (False, False)
+    a._whose = {0: 1, 1: 1} | dict.fromkeys(range(2, 8), -1)
+    assert a._him(a._last[0], at, p) == p
+    a._whose[8] = -1
+    for _ in range(3):
+        assert a._him(a._last[0], at, p) == p and a._whose.get(20, 0) == 0, "what is new is not the companion's"
+    now[:] = range(100, 138)  # somebody else has got there
+    a._whose |= dict.fromkeys(range(100, 110), -1)
+    assert a._him(a._last[0], at, p) is None and a._whose[120] == -1
+
+
 def test_out_of_hiding_the_view_tells_where_he_is():
     """Real: hidden at the edge he was kept where he had vanished, and as the view slid on, that far from him all the way."""
     g, a = Painted(), Atlas()

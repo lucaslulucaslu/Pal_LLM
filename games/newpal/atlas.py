@@ -142,6 +142,12 @@ class Area:
     back: set[Pos] = field(default_factory=set)  # exits nobody has gone through yet: he came in there, so it should lead back
     like: int = 0  # the same number for all places that have the very same painting; 0: there is no other
     also: list[str] = field(default_factory=list)  # names and numbers of other maps that turned out to be of this place, see `Atlas._join`
+    small: int = 0  # looks in which he was drawn small here, less those in which he was not
+
+    @property
+    def scale(self) -> float:
+        """How large people are drawn here."""
+        return SMALL if self.small >= SEEMS else 1.0
 
     @property
     def label(self) -> str:
@@ -167,6 +173,11 @@ class Area:
         """Which points of this part of a view, whose corner lies at `at`, are not as they are on the map? What was never seen does not count."""
         s = self._part(at, f.shape[1], f.shape[0])
         return (self.canvas[s] != f) & (self.sure[s] > 0)
+
+    def shaded(self, f: np.ndarray, at: Pos) -> np.ndarray:
+        """Which points of this part of a view are as on the map with a shadow over them? Where that is black there is no telling."""
+        g, m = colours(f) >> 3, colours(self.canvas[self._part(at, f.shape[1], f.shape[0])]) >> 3
+        return np.any([(g == np.maximum(m, by) - by).all(2) for by in SHADES], 0) & g.any(2)
 
     def paint(self, f: np.ndarray, at: Pos, use: np.ndarray) -> np.ndarray:
         """Put a view on the map, where `use` says so. A point that looks different has to do so several times: people walk by,
@@ -230,7 +241,18 @@ THIN = 0.06  # of that box: less is not he
 SLIM = 24  # px to either side of his middle that prints of his can lie: his own reach to 20. Who walks 48 px behind him begins at 33, inside that box
 FLOOR_BY, MIDDLE_BY = 8, 8  # px his feet and his middle may be off FEET
 TALL, BROAD, ASIDE = (58, 82), (20, 56), 20  # px: how large he is, and how far he may have gone since he was last known, for `_still_there`
-HEIGHT, WIDTH = (58, 125), (20, 85)  # px, the same with his shadow: 70 to 114 and 33 to 77 where the view slid with him, in six places
+# px, the same with who stands close to him: 70 to 114 and 33 to 77 where the view slid with him, in six places. From the side he is 18 wide; drawn
+# small 10 to 13, that is 14 and more times SMALL, in 160 of 1600 shapes as high as he, and 11 were less.
+HEIGHT, WIDTH = (58, 125), (14, 85)
+# In some places all people are drawn smaller. Real: on the roofs at night 45 to 56 px high, 440 to 540 points, elsewhere 64 to 82 px and 1000
+# or more. By the sizes above he was not learned there, nor found where the view stands still, though he stood in plain sight.
+SMALL = 0.7  # as large as elsewhere: all these sizes and THIN are multiplied by it. 58 becomes 41
+SHADES = 8, 10  # steps, of 32, that a shadow takes from each colour of the ground, down to none; in two places, by 8 at two points of three
+# px: how far his middle and lower end, without his shadow, are from where he is. The median was 2 to 6 aside and 0 to 5 below in 11 places, large or
+# small. With the shadow -4 to 12 and 0 to 14, and learned in each place, that of somebody else at times: a third of 1000 looks were 12 px off and more.
+FOOT = 5, 3
+SEEMS, AT_MOST = 3, 8  # looks more in which he was small than large, for a place to be one of these; looks that count at most
+CLOSE = 20  # px to either side of his middle: he reaches to 16 there, and who walks beside him mostly begins at 27
 KNOWN_BY = 6  # prints of his that have to agree on where he is …
 SURELY = 18  # … and if that is not near where he was a moment ago
 WHOSE = 4  # looks at most that count for whose a print is, his or a companion's: so another one can take the lead
@@ -284,6 +306,17 @@ def shapes(d: np.ndarray) -> list[tuple[int, int, int, int]]:
     return out
 
 
+def parted(d: np.ndarray, box: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+    """`shapes` takes for one what is up to 15 px apart. This is that thing cut where columns of it are empty."""
+    x0, y0, x1, y1 = box
+    full = np.flatnonzero(np.diff(np.r_[False, d[y0:y1, x0:x1].any(0), False]))  # where each part begins and ends
+    out = []
+    for a, b in zip(full[::2].tolist(), full[1::2].tolist()):
+        rows = np.nonzero(d[y0:y1, x0 + a : x0 + b].any(1))[0]
+        out.append((x0 + a, y0 + int(rows[0]), x0 + b, y0 + int(rows[-1]) + 1))
+    return out
+
+
 class Atlas:
     def __init__(self, folder: Path | None = None):
         self.folder = folder
@@ -297,6 +330,7 @@ class Atlas:
         self.late = 0.12  # s from a key to the first picture that shows him go; measured whenever he sets out
         self._maybe: dict[tuple[int, int, int], Pos] = {}  # prints that may be his: where he was then
         self._whose: dict[int, int] = {}  # print → more than 0: it is his; less: of somebody who walks after him, see `_tell_apart`
+        self._by: set[int] = set()  # the prints he was known by in the last picture, if it was by them
         self._unseen = 0  # looks since he was last seen
         self._last_seen: Pos | None = None
         self._guessed: list[Pos] = []  # where he must have been since, behind a tree
@@ -309,6 +343,7 @@ class Atlas:
         self._strange: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Pos | None]] = []  # pictures of a place not known yet
         self._left: tuple[Area, Pos | None, int | None] | None = None  # where he was, and which way he went, when the place was lost from sight
         self._entered: tuple[Area, Pos | None, int | None] | None = None  # the same for the place before, if he was not seen at all in the one now lost
+        self._views: dict[int, Pos] = {}  # area → where the view was when it was last lost from sight
         self.doubt = False  # there are more places with this painting, and nothing tells in which of them he is
         self.otherwise: tuple[Area, Area, Area] | None = None  # he went out of the first and came to the second, but the last time to the third
         self._votes: list[tuple[int, int, Pos]] = []  # on which maps the last picture is, best first
@@ -316,7 +351,6 @@ class Atlas:
         self.joined: tuple[Area, str] | None = None  # the map that has just taken another one in, and how that was called
         self._link: tuple[Area, Pos] | None = None  # the exit he came here by
         self._fought: Prints | None = None  # the ground of the last fight
-        self._foot: dict[int, Pos] = {}  # area → how far the middle and the lower end of him, with his shadow, are from where he is
         self._dirty: set[int] = set()
         self._all = prints(np.zeros((8, 8), np.uint32))  # those of the picture looked at last, with MANY
         self._held = False, False  # sideways, up and down: does the view keep him in the middle, see `_holds`
@@ -366,13 +400,13 @@ class Atlas:
             seen = feet  # even if a wall hides all of him but the head. In a story the view may go on alone, but then no key is down
         elif seen:
             seen = tuple(feet[i] if self._held[i] else seen[i] for i in (0, 1))
-        if seen and (follows or area.id not in self._foot) and len(him := self._near(f, at, seen, clean)) == 1:
-            self._foot[area.id] = (him[0][0] + him[0][2]) // 2 - seen[0], him[0][3] - seen[1]
         self.pos = seen or self._behind(at, before, came)
         slid = self._last is not None and self._last[1] != at
         if slid or area.differs(f, at).mean() <= COVERED:  # a box that lies over the place is not painted; nobody walks under one
             self._put(area, f, at, clean, k, x, y)
         if came:
+            if not self.pos:
+                before = None  # the view is elsewhere, and so is he: from where he was nothing can be reckoned
             self._steps, self._guessed, self._last_seen, self._unseen, self._sent = [before] if before else [], [], before, 0, False
         if self._left and (self.pos or self._left[0] is area):
             self._came(area)
@@ -424,6 +458,7 @@ class Atlas:
         may begin before he has been made out there: back from it, it still counts that he came in by that exit."""
         self._entered = None if self._steps else self._left
         self._left = self.area, self._steps[-1] if self._steps else None, self._way_out()
+        self._views[self.area.id] = self.view
         self.area, self._last = None, None
         self._forget(self._left[0])
 
@@ -486,11 +521,10 @@ class Atlas:
         if b is None:
             b = Area(self._next_id(), name, a.canvas.copy(), a.sure.copy(), a.origin, set(a.trail), dict(a.blocked), set(a.refused))
             a.like = b.like = a.like or a.id
+            b.small = a.small
             self.areas[b.id] = b
             rows = self.places.of(a.id)
             self.places.add(rows[:, 0], b.id, rows[:, 2], rows[:, 3])
-            if a.id in self._foot:
-                self._foot[b.id] = self._foot[a.id]
         moved = [c for c, (to, _) in a.exits.items() if any(to == d.id for d in doors)]
         for d in doors:
             d.exits = {c: (b.id, q) if to == a.id else (to, q) for c, (to, q) in d.exits.items()}
@@ -562,6 +596,7 @@ class Atlas:
         keep.blocked = {c: t for c, t in ({step(c): t for c, t in gone.blocked.items()} | keep.blocked).items() if c not in keep.trail}
         keep.refused |= {(step(c), h) for c, h in gone.refused}
         keep.marks = {n: go(m) for n, m in gone.marks.items()} | keep.marks
+        keep.small = keep.small or gone.small
         keep.also += [*gone.also, str(gone.id), *([gone.name] if gone.name else [])]
         self.areas.pop(gone.id)
         for c in [c for c, (to, _) in keep.exits.items() if to == gone.id]:
@@ -572,8 +607,6 @@ class Atlas:
                 keep.back |= {step(c)} if c in gone.back else set()
         for o in self.areas.values():
             o.exits = {c: (keep.id, go(m)) if to == gone.id else (to, m) for c, (to, m) in o.exits.items()}
-        if gone.id in self._foot:
-            self._foot.setdefault(keep.id, self._foot.pop(gone.id))
         if self.area is gone:  # all that is known of him was told on that map
             self.area, self.pos, self._last_seen = keep, go(self.pos), go(self._last_seen)
             self._steps, self._guessed = [*map(go, self._steps)], [*map(go, self._guessed)]
@@ -655,7 +688,11 @@ class Atlas:
             return False
         # Not as it is on the map; and not what was there before either, only slid on: on the map there may still be a picture of him.
         him = self.area.differs(f[y0:y1, x0:x1], (at[0] + x0, at[1] + y0)) & (f[y0:y1, x0:x1] != g[y0 + dy : y1 + dy, x0 + dx : x1 + dx])
-        if him.mean() < THIN:
+        self._measure(him)
+        scale = self.area.scale
+        if scale < 1:  # they walk closer together too
+            him[:, : -BODY[0] - CLOSE] = him[:, CLOSE - BODY[0] :] = False
+        if him.mean() < THIN * scale:
             return False
         rows, columns = np.nonzero(him.sum(1) >= 3)[0], np.nonzero(him)[1]
         if len(rows) == 0:
@@ -669,27 +706,44 @@ class Atlas:
         k, x, y = self._own(f[y0:y1, x0:x1], him, (x0, y0))
         if len(k) >= KNOWN_BY:
             self._his(k, x + BODY[0], y + BODY[1], (at[0] + FEET[0], at[1] + FEET[1]))
-        return TALL[0] <= rows[-1] - rows[0] and len(k) >= KNOWN_BY
+        return TALL[0] * scale <= rows[-1] - rows[0] and len(k) >= KNOWN_BY
+
+    def _measure(self, him: np.ndarray) -> None:
+        """The view has slid, and this is what stands around FEET. Is he drawn small in this place? Only where his feet can be seen."""
+        rows = np.nonzero(him[:, -BODY[0] - CLOSE : CLOSE - BODY[0]].sum(1) >= 3)[0]
+        if len(rows) and abs(rows[-1] + 1 + BODY[1]) <= FLOOR_BY and (tall := rows[-1] - rows[0]) >= TALL[0] * SMALL:
+            self.area.small = max(-AT_MOST, min(AT_MOST, self.area.small + (1 if tall < TALL[0] else -1)))
 
     def _him(self, f: np.ndarray, at: Pos, before: Pos | None) -> Pos | None:
         found = [one for one in self._people(at) if self._stands_out(f, at, one[1])]
-        self._tell_apart(at, found)
-        found = [(n, p) for n, p, keys in found if not self._strays(at, p) and not self._somebody_else(keys)]
+        stays = {p for _, p, keys in found if self._stays(at, p, keys)}
+        self._tell_apart(at, found, stays)
+        by = {p: set(keys) for _, p, keys in found}
+        self._by = set()
+        found = [(n, p, max(0, self._belongs(keys)) if p in stays else self._belongs(keys)) for n, p, keys in found if not self._strays(at, p) and (p in stays or not self._somebody_else(keys))]
         if not found:
             return None
-        n, best = found[0]
+        n, best, _ = found[0]
         # He does not jump. Those who walk after him stand 36 px from him and may be known better. Real: he stood at the edge of a stone,
         # and was taken for one of them in every other look, so that the program thought he went to and fro, and tried for 5 s.
         far = FAST * min(max(0.0, self._now - self._when), LATEST)
         worth = lambda one: one[0] / (1 + (max(0.0, math.dist(before, one[1]) - far) / STEP) ** 2)  # noqa: E731
         near = [one for one in found if before is not None and math.dist(before, one[1]) <= JUMP]
-        if near:
-            return max(near, key=worth)[1]
+        if near:  # Who is known to lead goes before who is not known. Real: she walked 80 px behind him with 10 prints, he had 8, and was not believed for 7 s
+            best = max([one for one in near if one[2] > 0] or near, key=worth)[1]
+            self._by = by[best]
+            return best
         if before is not None and n < SURELY:
             return None
-        if any(m > 0.6 * n and math.dist(best, p) > 2 * STEP for m, p in found[1:]):
+        if any(m > 0.6 * n and math.dist(best, p) > 2 * STEP for m, p, _ in found[1:]):
             return None  # in two places at once: a pattern, not he
+        self._by = by[best]
         return best
+
+    def _stays(self, at: Pos, p: Pos, keys: list[int]) -> bool:
+        """He was seen here in the picture before, and most of what is seen of him is as it was then: nobody else has got there. Real: he
+        turned round where he stood, 30 of his 38 prints were new, 7 a companion's, and so all of them were taken for that one's."""
+        return self._unseen == 0 and self._last is not None and self._last[1] == at and p == self._last_seen and len(self._by.intersection(keys)) >= max(KNOWN_BY, len(set(keys)) / 2)
 
     def _slid(self, at: Pos) -> Pos:
         """How far the view has gone since the picture before, if it is as far as he can walk."""
@@ -731,9 +785,9 @@ class Atlas:
                 out.append((n, r, keys.tolist()))
         return sorted(out, key=lambda one: -one[0])
 
-    def _tell_apart(self, at: Pos, found: list[tuple[int, Pos, list[int]]]) -> None:
+    def _tell_apart(self, at: Pos, found: list[tuple[int, Pos, list[int]]], stays: set[Pos] = frozenset()) -> None:
         """While the view slides it keeps the one who leads in the middle, and who is elsewhere walks after him. So it is known whose
-        their prints are, also when it stands still."""
+        their prints are, also when it stands still. `stays`: where he himself still stands, see `_stays`."""
         whose = self._whose
         if any(self._slid(at)) or all(self._held):
             lead = [one for one in found if self._in_the_middle(at, one[1])]
@@ -743,8 +797,8 @@ class Atlas:
                         by = 1 if one is lead[0] else -1
                         whose.update({k: max(-WHOSE, min(WHOSE, whose.get(k, 0) + by)) for k in one[2]})
             return
-        for _, _, keys in found:  # as they stand they look different: what is new on somebody known is his as well
-            if by := self._belongs(keys):
+        for _, p, keys in found:  # as they stand they look different: what is new on somebody known is his as well
+            if (by := self._belongs(keys)) and not (by < 0 and p in stays):
                 whose.update({k: by for k in keys if k not in whose})
 
     def _belongs(self, keys: list[int]) -> int:
@@ -795,7 +849,10 @@ class Atlas:
         part = f[y0:y1, x0:x1]
         him = self.area.differs(part, (at[0] + x0, at[1] + y0))
         rows, columns = np.nonzero(him.sum(1) >= 3)[0], np.nonzero(him.sum(0) >= 3)[0]
-        if len(rows) == 0 or len(columns) == 0 or not (TALL[0] <= rows[-1] - rows[0] <= TALL[1] and BROAD[0] <= columns[-1] - columns[0] <= BROAD[1]):
+        if len(rows) == 0 or len(columns) == 0:
+            return None
+        tall, broad = (rows[-1] - rows[0]) / self.area.scale, (columns[-1] - columns[0]) / self.area.scale
+        if not (TALL[0] <= tall <= TALL[1] and BROAD[0] <= broad <= BROAD[1]):
             return None
         p = middle(cell((at[0] + x0 + int(np.nonzero(him)[1].mean()), at[1] + y0 + int(rows[-1]) - 1)))
         if self._strays(at, p):
@@ -805,44 +862,75 @@ class Atlas:
             self._his(k, x + x0 + at[0] - p[0], y + y0 + at[1] - p[1], p)
         return p
 
-    def _near(self, f: np.ndarray, at: Pos, p: Pos, clean: np.ndarray, reach: float = JUMP) -> list[tuple[int, int, int, int]]:
-        """What is as large as he, near this place, and not on the map: (x0, y0, x1, y1), as positions."""
+    def _near(self, f: np.ndarray, at: Pos, p: Pos, clean: np.ndarray, reach: float = JUMP, heaps: bool = False) -> list[tuple[int, int, int, int]]:
+        """What is as large as he, near this place, and not on the map: (x0, y0, x1, y1), as positions. `heaps`: what is too large for
+        one and not for two instead."""
         far = round(reach)
         x0, y0 = max(0, p[0] - at[0] - far - WIDTH[1]), max(0, p[1] - at[1] - far - HEIGHT[1])
         x1, y1 = min(W, p[0] - at[0] + far + WIDTH[1]), min(H, p[1] - at[1] + far + 30)
         if x1 - x0 < 8 or y1 - y0 < 8:
             return []
         there = at[0] + x0, at[1] + y0
-        found = shapes(self.area.differs(f[y0:y1, x0:x1], there) & clean[y0:y1, x0:x1])
-        return [
-            (a + there[0], b + there[1], c + there[0], d + there[1])
-            for a, b, c, d in found
-            if HEIGHT[0] <= d - b <= HEIGHT[1] and WIDTH[0] <= c - a <= WIDTH[1]
-        ]
+        part, scale = f[y0:y1, x0:x1], self.area.scale
+        d = self.area.differs(part, there) & clean[y0:y1, x0:x1] & ~self.area.shaded(part, there)
+        found = shapes(d)
+        least, most = WIDTH if scale == 1 else (WIDTH[0], BROAD[1])  # drawn small he is 31 px wide at most, and two side by side are 41 or more
+        if scale < 1:  # Real: two stood 3 to 11 px apart, and it was chance whether they were one thing or two
+            found = [part for box in found for part in (parted(d, box) if box[2] - box[0] > most * scale else [box])]
+        if heaps:
+            fits = lambda w, h: (h > TALL[1] or w > BROAD[1]) and HEIGHT[0] <= h <= 2 * TALL[1] and w <= 2 * BROAD[1]  # noqa: E731
+        else:
+            fits = lambda w, h: HEIGHT[0] <= h <= HEIGHT[1] and least <= w <= most  # noqa: E731
+        return [(a + there[0], b + there[1], c + there[0], d + there[1]) for a, b, c, d in found if fits((c - a) / scale, (d - b) / scale)]
 
     def _followed(self, f: np.ndarray, at: Pos, before: Pos | None, clean: np.ndarray) -> Pos | None:
         """He walks across the screen as we have not seen him walk yet: the only thing of his size near where he was a moment ago. Real:
-        he was said to be 100 px from where he stood, and no way led on from there."""
-        if before is None or self._last is None:
+        he was said to be 100 px from where he stood, and no way led on from there. Of two such things he is the one that is where the view
+        keeps him, if it does so sideways or up and down. Real: at the upper edge of the roofs his companion stood 32 px beside him, and he
+        was not known for 8 s. He is not one who stood elsewhere already, nor one who is where the arrow keys do not send him. Real: she
+        turned to the left and was 12 px wide, her companion came to a halt 32 px to the right of her, and was taken for her.
+        The mouse sends him as far as the keys do, and then the view slides. Real: 64 px in 0.3 s, too far without a key: his place stayed 130 px off."""
+        if before is None or self._last is None and self._views.get(self.area.id) != at:
             return None
         walks = self._told[0] is not None and self._now - self._told[1] <= LATEST
-        reach = max(JUMP, FAST * min(self._now - self._when, LATEST)) if walks else JUMP
-        if len(found := self._near(f, at, before, clean, reach)) != 1:
+        reach = max(JUMP, FAST * min(self._now - self._when, LATEST)) if walks or any(self._slid(at)) else JUMP
+        found = [(box, middle(cell(((box[0] + box[2]) // 2 - FOOT[0], box[3] - FOOT[1])))) for box in self._near(f, at, before, clean, reach)]
+        if len(found) > 1:
+            found = [one for one in found if all(not self._held[i] or abs(one[1][i] - at[i] - FEET[i]) <= STEP for i in (0, 1))]
+
+        def stood(box: tuple[int, int, int, int]) -> bool:
+            """Was that there in the picture before as well? Back from the menu or a fight, with the view where it was, nobody has moved."""
+            if self._last is None:
+                return True
+            s = slice(max(0, box[1] - at[1]), box[3] - at[1]), slice(max(0, box[0] - at[0]), box[2] - at[0])
+            return self._last[1] == at and (self._last[0][s] == f[s]).mean() > 0.9
+
+        known = [one for one in found if self._last_seen and max(math.dist(q, before) for q in (one[1], self._last_seen)) <= STEP and stood(one[0])]
+        if len(found) > 1 and known:  # both stand, and he was seen in this place
+            found = known
+        found = [one for one in found if not self._strays(at, one[1]) and (math.dist(one[1], before) <= 2 * STEP or not stood(one[0]))]
+        if walks:
+            to = math.sin(math.radians(self._told[0])), -math.cos(math.radians(self._told[0]))
+            # Where he was only reckoned to be he may not have got to. Real: she slid along a wall, and was refused for being 11 px behind that.
+            short = lambda p: self._unseen and math.dist(p, before) <= 2 * STEP  # noqa: E731
+            found = [one for one in found if sum((one[1][i] - before[i]) * to[i] for i in (0, 1)) >= -STEP or short(one[1])]
+        if len(found) != 1:
             return None
-        (x0, y0, x1, y1), (aside, below) = found[0], self._foot.get(self.area.id, (0, 4))
-        p = middle(cell(((x0 + x1) // 2 - aside, y1 - below)))
-        if math.dist(p, before) > reach or self._strays(at, p):
-            return None
-        if math.dist(p, before) > 2 * STEP and self._last[1] == at:
-            s = slice(max(0, y0 - at[1]), y1 - at[1]), slice(max(0, x0 - at[0]), x1 - at[0])
-            if (self._last[0][s] == f[s]).mean() > 0.9:
-                return None  # that has stood there before
-        return p
+        box, p = found[0]
+        # Drawn small he has no shadow, so what is larger than one person is two, and if it lies where the view keeps him he may be one of
+        # them. Real: a thief on the roof ran into him, the two were 65 px high, and his companion was taken for him, 40 px off.
+        if self.area.scale < 1 and not known:
+            for heap in self._near(f, at, before, clean, reach, heaps=True):
+                if heap != box and all(not self._held[i] or heap[i] <= at[i] + FEET[i] <= heap[i + 2] for i in (0, 1)):
+                    return None
+        return None if math.dist(p, before) > reach else p
 
     def _behind(self, at: Pos, before: Pos | None, came: bool) -> Pos | None:
-        """Not to be seen, behind a tree or a house. The way the view slides it keeps him at FEET; the other way he is where he was."""
+        """Not to be seen, behind a tree or a house. The way the view slides it keeps him at FEET; the other way he is where he was. Back
+        from the menu or a fight he has not moved if the view has not. Real: at the right edge of the roofs two stood close together, and
+        the first look after the menu did not say where."""
         if before is None or came or self._last is None:
-            return before if before == (at[0] + FEET[0], at[1] + FEET[1]) else None
+            return before if before == (at[0] + FEET[0], at[1] + FEET[1]) or came and self._views.get(self.area.id) == at else None
         slid = at[0] - self._last[1][0], at[1] - self._last[1][1]
         if max(map(abs, slid)) > JUMP:
             return None
@@ -959,7 +1047,7 @@ class Atlas:
         known = {
             str(a.id): {
                 "name": a.name, "corner": self._corner(a), "trail": sorted(a.trail),
-                "blocked": sorted(a.blocked), "refused": [[*c, h] for c, h in a.refused], "marks": a.marks, "exits": [[*c, i, list(q)] for c, (i, q) in a.exits.items()], "heads": [[*c, h] for c, h in a.heads.items()], "back": sorted(a.back), "like": a.like, "also": a.also,
+                "blocked": sorted(a.blocked), "refused": [[*c, h] for c, h in a.refused], "marks": a.marks, "exits": [[*c, i, list(q)] for c, (i, q) in a.exits.items()], "heads": [[*c, h] for c, h in a.heads.items()], "back": sorted(a.back), "like": a.like, "also": a.also, "small": a.small,
             }
             for a in self.areas.values()
         }  # fmt: skip
@@ -990,7 +1078,7 @@ class Atlas:
             a.exits = {(u, v): (to, tuple(q)) for u, v, to, q in d["exits"]}
             a.heads = {(u, v): h for u, v, h in d.get("heads", ())}
             a.back = {(u, v) for u, v in d.get("back", ())}
-            a.like, a.also = d.get("like", 0), d.get("also", [])
+            a.like, a.also, a.small = d.get("like", 0), d.get("also", []), d.get("small", 0)
             self.areas[a.id] = a
             k, px, py = prints(a.canvas)
             seen = a.sure[np.minimum(py + 3, len(a.sure) - 1), np.minimum(px + 2, a.sure.shape[1] - 1)] > 0

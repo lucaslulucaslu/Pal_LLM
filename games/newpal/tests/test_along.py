@@ -53,6 +53,27 @@ def test_at_a_wall_across_he_stops_where_it_is(play):  # noqa: F811
     assert not rep.ok and "走了 0 点" in rep.text, rep.text
 
 
+def test_the_time_is_up_while_he_steps_aside(play):  # noqa: F811
+    """Real, 20261231-031707 t = 2274.6: 2 s to the right and up, 80 px to the side meanwhile, and "0 px, the time is up" was all."""
+    w, k = play
+    w.game.slippery = False
+    x, y = w.game.at
+    k.hold(["right"], 0.5)
+    w.game.walls[y - 300 : y + 300, x + 320 : x + 360] = True
+    rep = k._walk_along({"keys": ["right"], "seconds": 1})
+    assert rep.ok and rep.text.endswith("停下来是因为时间到了。"), rep.text  # on the way, nothing in it
+    k._walk_along({"keys": ["right"], "seconds": 15})
+    seen = set()
+    for seconds in (0.7, 1, 1.3, 1.6, 2):
+        at = w.game.at
+        rep = k._walk_along({"keys": ["right"], "seconds": seconds})
+        aside = w.game.at[1] - at[1]
+        assert not rep.ok and "走了 0 点" in rep.text and "时间到了，那时前面有东西挡着" in rep.text and not w.down, rep.text
+        assert (f"被挡住处的{'下' if aside > 0 else '上'}边 {abs(aside)} 点" in rep.text) if aside else "被挡住处" not in rep.text, (aside, rep.text)
+        seen.add(aside)
+    assert len(seen) > 1, seen
+
+
 def test_the_time_is_kept_and_what_is_told_is_how_far_he_went(play):  # noqa: F811
     w, k = play
     k.hold(["right"], 0.5)
