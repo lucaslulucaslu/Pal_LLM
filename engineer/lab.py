@@ -1,9 +1,12 @@
-"""For scripts in the workshop: `from lab import runs, events, action, frames, frame, state_before, sheet, keep`."""
+"""For scripts in the workshop: `from lab import runs, events, action, frames, frame, state_before, sheet, keep, temporary`."""
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
+import tempfile
 from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import groupby
@@ -127,6 +130,14 @@ def _what(args: dict) -> str:
 def state_before(run: str) -> Path:
     """What the program had remembered when the run began: the player's notes, saves, and whatever the kit keeps, such as maps."""
     return RUNS / run / "state_before"
+
+
+def temporary() -> Path:
+    """An empty folder for something to try things on, such as a copy of the maps. It goes when the script ends: copies that nobody
+    took away, 260 MB each, once filled the system drive with 22 GB in a day."""
+    folder = Path(tempfile.mkdtemp())
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
 
 
 def keep(picture: np.ndarray, name: str) -> Path:

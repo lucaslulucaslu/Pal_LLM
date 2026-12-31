@@ -115,6 +115,11 @@ class Workshop:
             self.temp.mkdir()
             (self.dir / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")  # or it looks for one in every folder above
 
+    def tidy(self) -> None:
+        """Copies of the maps that scripts have made to try things on, 260 MB each: one job left 4 GB of them."""
+        for d in self.temp.glob("tmp*"):
+            shutil.rmtree(d, ignore_errors=True)
+
     # --- running things ------------------------------------------------------
     def caged(self, *what: str, code: Path | None = None, timeout: float = 120) -> tuple[int, str]:
         code = code or self.code

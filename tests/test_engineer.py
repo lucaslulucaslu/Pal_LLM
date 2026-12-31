@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from engineer import job, lab
+from engineer import agent as agents
+from engineer import job, lab, records
 from engineer import judge as judges
 from engineer import season as seasons
 from engineer.agent import GRACE, Engineer, _begun, hand_over
@@ -425,6 +426,25 @@ def test_a_change_that_has_passed_is_not_lost_when_the_time_is_up(engineer, pass
     assert bool(stop) == client.interrupted == stopped
 
 
+def test_what_scripts_have_left_lying_about_goes_when_the_work_is_done(engineer, monkeypatch):
+    class Client:
+        def __init__(self, _): ...
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_): ...
+        async def query(self, _):
+            (engineer.shop.temp / "tmpabc" / "maps").mkdir(parents=True)
+            (engineer.shop.temp / "samples.json").write_text("[]", encoding="utf-8")
+
+    async def stopped(*_):
+        return "time"
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Client)
+    monkeypatch.setattr(engineer, "_follow", stopped)
+    assert not agents.anyio.run(engineer.work)
+    assert [p.name for p in engineer.shop.temp.iterdir()] == ["samples.json"]
+
+
 def test_file_tools_stay_in_the_workshop(engineer, tmp_path):
     shop = engineer.shop
     assert allowed(engineer, "Read", file_path=str(shop.base / EYES)) and allowed(engineer, "Read", file_path="code/pal_llm/eyes.py")
@@ -610,6 +630,69 @@ def test_a_season_starts_the_player_with_the_same_options(monkeypatch, tmp_path)
     cli.main(["--window", "Other Game", "season", "--hours", "1", "--minutes", "30", "--usage-stop", "0.5", "--effort", "high"])
     cli.main(lines[0])
     assert (seen[0].window_title, seen[0].max_minutes, seen[0].usage_stop, seen[0].effort) == ("Other Game", 30, 0.5, "high")
+
+
+def played(tmp_path, monkeypatch):
+    """A stretch that has just been played, and what Claude has kept of it in the user's home folder."""
+    monkeypatch.setattr(records, "folder", lambda run: tmp_path / "home" / run.name)  # the real name is too long for Windows here
+    runs = tmp_path / "runs" / "toy"
+
+    def play(*_, **__):
+        run = runs / "20260101-120000"
+        run.mkdir(parents=True)
+        (run / "steps.jsonl").write_text("{}\n", encoding="utf-8")
+        left = records.folder(run)
+        (left / "talk" / "tool-results").mkdir(parents=True)
+        (left / "talk.jsonl").write_text("said", encoding="utf-8")
+        (left / "talk" / "tool-results" / "1.png").write_bytes(b"seen")
+
+    monkeypatch.setattr(seasons.subprocess, "run", play)
+    return runs, records.folder(runs / "20260101-120000"), tmp_path / "workshop" / "records" / "toy" / "20260101-120000"
+
+
+def refuse(*_, **__):
+    raise OSError("not here")
+
+
+@pytest.mark.parametrize("same_drive", (True, False))
+def test_what_claude_keeps_of_a_stretch_does_not_stay_on_the_system_drive(tmp_path, monkeypatch, same_drive):
+    runs, left, to = played(tmp_path, monkeypatch)
+    if not same_drive:
+        monkeypatch.setattr(Path, "rename", refuse)
+    assert seasons.stretch(tmp_path, runs, [], []) == runs / "20260101-120000"
+    assert (to / "talk.jsonl").read_text(encoding="utf-8") == "said" and (to / "talk" / "tool-results" / "1.png").read_bytes() == b"seen"
+    assert not left.exists() and left.parent.exists()
+
+
+def test_a_record_that_does_not_arrive_whole_stays_where_it_was(tmp_path, monkeypatch, capsys):
+    runs, left, to = played(tmp_path, monkeypatch)
+    monkeypatch.setattr(Path, "rename", refuse)
+    real = shutil.copytree
+
+    def torn(src, dst, *how, **more):
+        real(src, dst, *how, **more)
+        if (Path(dst) / "talk.jsonl").exists():
+            (Path(dst) / "talk.jsonl").write_text("sa", encoding="utf-8")
+
+    monkeypatch.setattr(records.shutil, "copytree", torn)
+    assert seasons.stretch(tmp_path, runs, [], [])  # and the season goes on
+    assert (left / "talk.jsonl").read_text(encoding="utf-8") == "said" and str(left) in capsys.readouterr().out
+    monkeypatch.setattr(records.shutil, "copytree", real)
+    assert records.move(runs / "20260101-120000", to)  # a later attempt mends the copy
+    assert (to / "talk.jsonl").read_text(encoding="utf-8") == "said" and not left.exists()
+
+
+def test_a_stretch_without_a_record_of_claude(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home"))
+    left = records.folder(tmp_path / "玩 1_a")
+    assert left.parent == tmp_path / "home" / "projects" and left.name.endswith("---1-a") and left.name.replace("-", "").isalnum()
+    assert not records.move(tmp_path / "run", tmp_path / "to") and not (tmp_path / "to").exists()
+
+
+def test_a_temporary_folder_goes_with_the_script(shop):
+    rc, out = script(shop, "from lab import temporary\nd = temporary(); (d / 'maps').mkdir(); (d / 'maps' / '1.png').write_bytes(b'x'); print('FOLDER', d)")
+    folder = Path(next(line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("FOLDER")))
+    assert rc == 0 and folder.is_relative_to(shop.temp) and not folder.exists(), out
 
 
 def test_what_the_player_does_not_complain_about_is_looked_into(tmp_path, monkeypatch):

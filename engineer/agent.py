@@ -61,8 +61,8 @@ SYSTEM_PROMPT = """\
 # 工作间
 - code/ 是你改的副本，base/ 是原样，scratch/ 放你的脚本。只能读写这里，录像只读。
 - 录像里的时间 t 是秒，动作有编号 n。steps 看玩家做了什么、程序回了什么；pictures 看画面；find 在记录里搜字。
-- run_script 运行 scratch/ 里的脚本。脚本里可以 from lab import runs, events, action, frames, frame, state_before, sheet, keep，也可以 import pal_llm 和 games.{id}，用到的是你改过的副本。\
-脚本要在一分钟左右跑完。print 的内容会给你看；存到 scratch/ 的图片可以用 Read 打开。
+- run_script 运行 scratch/ 里的脚本。脚本里可以 from lab import runs, events, action, frames, frame, state_before, sheet, keep, temporary，也可以 import pal_llm 和 games.{id}，用到的是你改过的副本。\
+脚本要在一分钟左右跑完。要一个临时文件夹（比如复制地图来试），用 temporary()，脚本结束它就自己删掉。print 的内容会给你看；存到 scratch/ 的图片可以用 Read 打开。
 - usage 统计玩家在一次录像里把动作花在哪些工具上、哪些步骤一再重复。
 - run_tests 跑测试；只改了这个游戏时，别的游戏的测试不用跑，它会自己略过。check 是正式的关卡：原有的测试、新的测试、以前所有录像的对照都要过。过了关才会换给玩家用。
 - 全部弄完后用 finish 交代每一条的结果，一次交代完。
@@ -293,6 +293,7 @@ class Engineer:
                     break
                 prompt = "还没有用 finish 交代结果。接着做，做完再 finish。"
         self.log.close()
+        self.shop.tidy()
         return bool(self.answers) and bool(self.shop.changed())
 
     async def _follow(self, client: ClaudeSDKClient, end: float) -> str:

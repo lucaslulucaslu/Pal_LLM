@@ -75,7 +75,7 @@
 | 游戏 | 你自己的一份，能用窗口模式运行。本仓库不含任何游戏 |
 | 模型 | Claude：装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅；或者一个 API key。想让 GPT 或 Gemini 玩，要有 ChatGPT 或 Google AI 的订阅，见[安装](#安装) |
 | 工具 | [uv](https://docs.astral.sh/uv/)（会自动装好 Python 3.12 和依赖） |
-| 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB，真人影像的《重生2》约 4.3 GB |
+| 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB，真人影像的《重生2》约 4.3 GB；Claude 另外会把每段对话连同看过的截图存在用户文件夹里，两个游戏一起玩一天约 28 GB，`season` 每段结束后把它搬进 `workshop/records/` |
 
 ## 安装
 
@@ -376,7 +376,7 @@ flowchart LR
 | `games/rebirth2/` | 另有 `stage.py` 取画面、录像、替玩家停住游戏和接招，`listen.py` 录声音，`signs.py` 认选项、圆点和字幕，`frog.py` 抓东西的小游戏，`people.py` 人物档案，`play.py` 开始玩，`playing.md` 玩法，`adapter/` 让游戏在后台开着玩 |
 | `games/balatro/` | 另有 `table.py` 开局和窗口、`referee.py` 裁判、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `games/parents/` | 另有 `table.py` 窗口、存档和分身、`contest.py` 比赛、`playing.md` 比赛规则 |
-| `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py` |
+| `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py`、搬走会话记录 `records.py` |
 | `exam/` | 给工程师出的考题（见下） |
 | `docs/` | 这份说明里的两张截图；作者自己上传视频用的小脚本的隐私说明 |
 | `tests/` | 共用部分的自动测试，用假的游戏窗口，不需要装游戏 |

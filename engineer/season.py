@@ -19,7 +19,7 @@ from pal_llm import games
 from pal_llm.config import Settings
 from pal_llm.problems import Problems
 
-from . import lab
+from . import lab, records
 from .agent import hand_over, work
 from .job import Workshop, health
 from .judge import spoiled
@@ -47,7 +47,14 @@ def stretch(project: Path, runs: Path, first: list[str], options: list[str]) -> 
     old = set(runs.glob("*/steps.jsonl"))
     subprocess.run([sys.executable, str(project / "main.py"), *first, "run", *options], cwd=project, check=False)
     new = sorted(set(runs.glob("*/steps.jsonl")) - old)
-    return new[-1].parent if new else None
+    if not new:
+        return None
+    run = new[-1].parent
+    try:
+        records.move(run, project / "workshop" / "records" / runs.name / run.name)
+    except OSError as e:  # no reason to stop playing
+        say(f"这一段的会话记录没有搬成，还留在 {records.folder(run)}：{e}")
+    return run
 
 
 def tools_of(run: Path) -> set[str]:
