@@ -2,7 +2,7 @@
 
 让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
-*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice, and the 2023 RPG 逸剑风云决 (Wandering Sword) once, there starting with nothing but keys and mouse; 仙剑奇侠传三 (Chinese Paladin 3, 2003) and 新仙剑奇侠传, the 2001 remake of the first game, are being played now. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
+*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice, and the 2023 RPG 逸剑风云决 (Wandering Sword) once, there starting with nothing but keys and mouse; it has reached two of the endings of 重生2我独自逆袭, a game made of films with real actors, with tools we wrote for it; 仙剑奇侠传三 (Chinese Paladin 3, 2003) and 新仙剑奇侠传, the 2001 remake of the first game, are being played now. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
 
 ![Claude 在玩《仙剑奇侠传》：左边是游戏，右上是小地图，右下是对话，底部一排是笔记本](docs/playing.jpg)
 
@@ -27,6 +27,7 @@
 | 《仙剑奇侠传三》，试玩 | 只有按键和鼠标。玩起来以后，我们写了拼地图和按地图走路的工具，其余工具由工程师边玩边做 | 录了 17 小时，约一万二千个动作，打赢唐门的唐节、唐升，走到九顶山，然后收起来重新开始 |
 | 《仙剑奇侠传三》，正式录像 | 试玩里做好的工具包 `games/pal3/`；笔记本、地图和存档清空，从标题画面重来 | **正在玩**，2026 年 12 月 29 日开始，目标是通关。到 30 日晚上录了约 27 小时，约一万四千五百个动作，过了九顶山、霹雳堂总舵和古藤林，走到蜀山故道。这之前先录过 4 小时，雪见的武器拖影一直留在画面上，修好以后换成 1600x1200 的大画面又从头开始 |
 | 《新仙剑奇侠传》（2001 年重制版） | 只有按键和鼠标。开玩四十多分钟后，换上我们写的拼地图和按地图走路的工具，以后由工程师接着修，其余工具也由工程师边玩边做 | **正在玩**，2026 年 12 月 30 日开始，目标是通关，从头到尾录像 |
+| 《重生2我独自逆袭》（真人影像游戏） | 我们写的工具包 `games/rebirth2/`，看着录像边玩边补，没有用工程师 | **通关**，走到两个结局。第一次从头玩到第 25 天，录了约 12 小时，约四千五百个动作；再从结局前的存档选另一条路，玩到第 36 天，又录了约 4 小时，约一千三百个动作 |
 | 《小丑牌》（Balatro） | 几样通用的工具，三家的模型同场比赛 | **9 个模型里有 7 个通关过**，39 局赢了 24 局。GPT-6.2 Sol 从最低难度一路赢到最高，八局全胜，见[战绩](#让几个模型比赛小丑牌) |
 | 《中国式家长》 | 几样通用的工具，几个模型各养一个孩子 | 从出生养到高考，比总分。**第一轮比完了**：四个模型（Opus 5.6、GPT-6.3 Astra、GPT-6.2 Sol、GPT-6 Luna）都养到了高考，分数等视频公开后再写在这里，见[玩法](#让几个模型养孩子中国式家长) |
 
@@ -53,6 +54,8 @@
 
 **《新仙剑奇侠传》** 是《仙剑》2001 年的重制版，故事一样，画面、战斗和迷宫都重做过。我们先拿《仙剑》现成的工具包试了四张画面，对话、走路、山洞、战斗，一张也认不出，所以重新开始。它的每个地方都是一整张画，走到哪里都一点不差地重现，于是拼地图换了办法：不比两张画面像不像，直接认画上的细小图案，十几毫秒就知道看到的是哪张画的哪一块；人走的是 8 个点一格的格子，程序就在格子上算路。麻烦在迷宫里：有的洞室不是同一处，画面却一模一样，程序会当成一处，要玩家看出来，再告诉它。没有查攻略。
 
+**《重生2我独自逆袭》** 是第一个由真人片子组成的游戏。片子自己往下放，隔一阵冒出选项，有的带倒计时，不选就过去了；打架时圆点一个接一个，每个不到一秒。模型想一步要好几秒，来不及，所以程序盯着每一张画面：选项或小游戏一冒出来就停住游戏，让它慢慢想；圆点要不要接由它决定，决定接了，程序替它点。选什么、信谁、和谁走近，都是它自己拿主意，没有查攻略。感情上我们只定了一条规矩：对还在上学的人物，只照顾、不谈恋爱。它给认识的每个人都记了一份档案，写发生过什么、答应过什么、现在怎么看这个人，看法变了就改写。片子放出的每一张新画面都录下来，两条路一共约一百二十七万张，录像程序一张没丢。走到的是哪两个结局，等视频公开后再写在这里。
+
 <details>
 <summary><b>从零开始的两场考试，经过和数字</b></summary>
 
@@ -72,7 +75,7 @@
 | 游戏 | 你自己的一份，能用窗口模式运行。本仓库不含任何游戏 |
 | 模型 | Claude：装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅；或者一个 API key。想让 GPT 或 Gemini 玩，要有 ChatGPT 或 Google AI 的订阅，见[安装](#安装) |
 | 工具 | [uv](https://docs.astral.sh/uv/)（会自动装好 Python 3.12 和依赖） |
-| 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB |
+| 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB，真人影像的《重生2》约 4.3 GB |
 
 ## 安装
 
@@ -145,7 +148,7 @@ uv run pal-llm --game my_game season --hours 8                 # 开始玩，工
 
 通用的玩法提示（多试、常存档、读档重来）不适合某个游戏时，在它的文件夹里放一份 `playing.md`，就会换成这一份。
 
-**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在六个游戏上试过。
+**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好，除非像《重生2》那样，专门写程序替它反应。只在七个游戏上试过。
 
 ## 让几个模型比赛：《小丑牌》
 
@@ -316,6 +319,16 @@ flowchart LR
 | `read_dialogue` | 一句一句翻对话，每句都等字出齐、黄色小花出现才按空格，每句留一张画面 |
 | 按键、点击、等待、走路的动作 | 途中一闪而过的小提示框（如“得到还神丹”），把写满字的那一刻留给玩家看 |
 
+《重生2我独自逆袭》的工具包是我们写的：
+
+| 模型的工具 | 程序做的事 |
+|---|---|
+| `watch` | 让片子接着放，把字幕一句句收下来，连同画面拼成一张图；冒出选项或小游戏、片子停住不动、一直没有人说话，或者时间到了就停，说明是哪一样。写上 `hit_dots`，打斗里限时的圆点、箭头、连点和滑条就由程序替它接 |
+| `click` / `press_keys` | 和别的游戏一样，另外可以做完就接着看片子，省一步 |
+| `fast` | 在一个地方飞快连点，或连按一个键 |
+| `grab` | 上班小游戏里青蛙的舌头：模型说抓哪几样、躲哪几样，程序看准方向点；东西会动时自己算好提前量 |
+| `note_person` / `edit_person` / `recall_person` / `note_love` | 人物档案：和每个人之间发生过什么、答应过什么、现在怎么看，好感有多少；过时的改写或删掉，换了对话也在 |
+
 几条设计上的决定：
 
 - **只看像素**。程序能认出什么，全靠画面：比如《仙剑》的位移靠比较前后画面，对话框靠文字颜色和 ▼ 箭头，战斗数字靠字形。模型没有文件、终端和网络，只有上面这些工具。
@@ -341,6 +354,8 @@ flowchart LR
 
 **《新仙剑奇侠传》要用我们的脚本启动。** 按键和点击在后台都送得进去，只是鼠标一离开窗口，游戏里的光标就跑到真鼠标那边去。另外，它开满三小时就存不进档，也不说一声，过一会儿就崩掉：字体文件打开了从来不关，最后占满了。脚本给它一份改过的 `SDL2.dll`，两个毛病都治好，游戏文件夹不动。用法在 [`games/newpal/adapter/`](games/newpal/adapter/README.md)。
 
+**《重生2我独自逆袭》要一个转接件，还要用自己的命令开始玩。** 它点哪里看的是真鼠标的位置，窗口在后台就点不中；我们写的 `version.dll` 告诉它鼠标就在玩家点的地方。脚本给游戏做一份不另占地方的分身，存档和你自己的分开。普通的录像办法一秒取 20 张画面，片子会不连贯，选项冒出来也停不及时，所以它另有一套，每张新画面都看、都录，要有 NVIDIA 显卡：`uv run --with windows-capture python -m games.rebirth2.play`。用法在 [`games/rebirth2/adapter/`](games/rebirth2/adapter/README.md)。
+
 ## 文件
 
 | 路径 | 内容 |
@@ -358,6 +373,7 @@ flowchart LR
 | `games/xianjian/` | 另有 `game.py` 走路对话存读档、`battle.py` 战斗、`world.py` 地图、`vision.py` 识别屏幕 |
 | `games/pal3/` | 另有 `atlas.py` 拼大地图、认出人在哪里，`mend.py` 修补以前的程序拼坏的图，`adapter/` 让游戏在后台收到按键的转接件 |
 | `games/newpal/` | 另有 `atlas.py` 把画面拼成整张画、认出人在哪里，`talk.py` 认对话框，`fight.py` 认战斗画面，`adapter/` 让游戏在后台开着玩 |
+| `games/rebirth2/` | 另有 `stage.py` 取画面、录像、替玩家停住游戏和接招，`listen.py` 录声音，`signs.py` 认选项、圆点和字幕，`frog.py` 抓东西的小游戏，`people.py` 人物档案，`play.py` 开始玩，`playing.md` 玩法，`adapter/` 让游戏在后台开着玩 |
 | `games/balatro/` | 另有 `table.py` 开局和窗口、`referee.py` 裁判、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `games/parents/` | 另有 `table.py` 窗口、存档和分身、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py` |
