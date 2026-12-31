@@ -8,6 +8,7 @@ from fake_newpal import H, Painted, W
 
 from games.newpal import talk
 from games.newpal.kit import Kit
+from pal_llm.kit import Report
 from pal_llm.shortcuts import Shortcuts
 
 ORANGE, WHITE, YELLOW = (255, 130, 0), (255, 255, 255), (255, 226, 139)
@@ -185,6 +186,13 @@ def test_only_so_many():
         ("talk_fight_typing", True, False, None),
         ("talk_yellow_waits", True, True, None),  # most of the words in pale yellow
         ("talk_yellow_typing", True, False, None),
+        ("talk_red_waits", True, True, None),  # a fight on red ground, which leaves too little blue in the box
+        ("talk_red_typing", True, False, None),
+        ("talk_none_red", False, False, None),
+        ("talk_steps_waits", True, True, None),  # a fight on blue ground, nearly black where the box ends
+        ("talk_steps_typing", True, False, None),
+        ("talk_steps_three", True, True, None),  # three lines of words
+        ("talk_none_steps", False, False, None),
         ("talk_none_scrolls", False, False, None),  # the scrolls after a fight end where the box of a fight begins
         ("talk_none_scrolls_inn", False, False, None),
     ],
@@ -202,6 +210,108 @@ def test_what_is_said_in_a_fight_is_read_too(sample):
     win.tap = lambda k, ms=60: setattr(win, "keys", win.keys + 1)
     rep = Kit(win)._read_dialogue({"wait": 1})
     assert rep.ok and win.keys == 1 and "翻了 1 句" in rep.text and len(rep.pages) == 1, rep.text
+
+
+def test_what_is_said_on_red_ground_is_read_too(sample):
+    """Real: "no box to be seen" for 3 s, while the box was open, its flower too, in the fight with 赤鬼王."""
+    box, typing, ground = sample("talk_red_waits"), sample("talk_red_typing"), sample("talk_none_red")
+    win = Window([], ground)
+    win.capture = lambda: ground if win.keys else typing if win.t < 0.5 else box
+    win.tap = lambda k, ms=60: setattr(win, "keys", win.keys + 1)
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert rep.ok and win.keys == 1 and "翻了 1 句" in rep.text and len(rep.pages) == 1, rep.text
+
+
+def test_what_is_said_as_a_fight_begins_is_read_too(sample):
+    """Real: a sentence, 2.2 s, 1.5 s of black, and the next one faded in with the fight: "no box for 4 s" 0.1 s before it was there in
+    full. Then "no box to be seen" while it was."""
+    first, ground, fading, box, menu = (sample(n) for n in ("talk_waits", "talk_none_day", "talk_steps_fading", "talk_steps_waits", "talk_none_steps"))
+    win, turned = Window([], ground), []
+
+    def capture() -> np.ndarray:
+        win.sleep(0.01)
+        if len(turned) != 1:
+            return menu if turned else first
+        t = win.t - turned[0]
+        return ground if t < 2.2 else np.zeros_like(ground) if t < 3.7 else fading if t < 4.2 else box
+
+    win.capture, win.tap = capture, lambda k, ms=60: turned.append(win.t)
+    rep = Kit(win)._read_dialogue({})
+    assert rep.ok and len(turned) == 2 and "翻了 2 句" in rep.text and len(rep.pages) == 2, rep.text
+
+
+def test_a_picture_that_stays_black_is_not_waited_for_without_end():
+    win = Window([], np.zeros((H, W, 3), np.uint8))
+    rep = Kit(win)._read_dialogue({"wait": 2})
+    assert not rep.ok and not win.keys and 15 < win.t < 18, rep.text
+
+
+def test_a_small_scroll_is_known_and_does_not_get_onto_the_map(sample, tmp_path):
+    """Real: "箱中空无一物" lay over the rocks on the map of the lake of blood until he walked on."""
+    f = sample("scroll_blood")
+    rows, columns = talk.scroll(f)
+    assert rows.start <= 124 and rows.stop >= 178 and columns.start <= 238 and columns.stop >= 420
+    assert all(talk.scroll(sample(n)) is None for n in ("scroll_none_large", "talk_waits", "talk_none_day", "blood_flows", "town_three"))
+    game = Painted()
+    win = Window([], game.picture())
+    kit = Kit(win, None, tmp_path)
+    for _ in range(12):
+        game.walk("right")
+        win.ground = game.picture()
+        kit.win.capture()
+    area = kit.atlas.area
+    before = area.canvas.copy()
+    for i in range(8):  # something moves elsewhere, so that each picture is a new one
+        g = win.ground.copy()
+        g[rows, columns] = f[rows, columns]
+        g[10:20, 10 * i : 10 * i + 10] = 90
+        win.t += 0.05
+        win.ground, old = g, win.ground
+        kit.win.capture()
+        win.ground = old
+    part = area._part((kit.atlas.view[0] + columns.start, kit.atlas.view[1] + rows.start), columns.stop - columns.start, rows.stop - rows.start)
+    assert (area.canvas[part] == before[part]).all()
+
+
+def tool(kit: Kit, name: str):
+    return next(t for t in kit.tools() if t.name == name).do
+
+
+@pytest.mark.parametrize("name, args", [("press_keys", {"keys": ["space"]}), ("wait", {"seconds": 1.6}), ("hold_keys", {"keys": ["up"], "seconds": 1.6})])
+def test_a_scroll_that_is_gone_before_the_end_is_shown(sample, name, args):
+    """Real: "得到还神丹" stood for 1 s; the player was told "8% of the picture changed", and tried the chest again."""
+    empty, full, after = sample("scroll_got_empty"), sample("scroll_got"), sample("scroll_got_after")
+    win = Window([], after)
+    win.key_down = win.key_up = lambda k: None
+    win.capture = lambda: (win.sleep(0.02), after if not 0.2 < win.t < 1.1 else empty if win.t < 0.3 or win.t > 1.0 else full)[1]
+    kit = Kit(win)
+    rep = tool(kit, name)(args)
+    if name == "press_keys" and win.t < 1.1:
+        rep = Report(rep.text, [*rep.pages, *tool(kit, "wait")({"seconds": 1}).pages])  # told once, by this one or by the next
+    assert len(rep.pages) == 1 and talk.noticed(rep.pages[0]) and "小提示框" in rep.text, rep.text
+    rows, columns = talk.scroll(full)
+    assert (rep.pages[0] == full[rows, columns]).all() and kit.sheet(rep.pages)
+    assert not tool(kit, "wait")({"seconds": 1}).pages
+
+
+def test_what_is_still_being_written_is_told_again_in_full(sample):
+    typing, typed = sample("scroll_typing"), sample("scroll_typed")
+    parts = [f[talk.scroll(f)] for f in (typing, typed)]
+    assert 0 < talk.written(parts[0]) < talk.written(parts[1]) and not talk.written(sample("scroll_got_empty")[talk.scroll(sample("scroll_got_empty"))])
+    win = Window([], typing)
+    kit = Kit(win)
+    wait = tool(kit, "wait")
+    assert len(wait({"seconds": 0.5}).pages) == 1 and not wait({"seconds": 0.5}).pages
+    win.ground = typed
+    assert (wait({"seconds": 0.5}).pages[0] == parts[1]).all()
+
+
+def test_a_scroll_in_a_talk_is_shown_once(sample):
+    for name, pages in (("scroll_got", 1), ("scroll_blood", 1)):
+        full, after = sample(name), sample("scroll_got_after")
+        win = Window([], after)
+        win.capture = lambda: (win.sleep(0.02), full if 0.2 < win.t < 1.2 else after)[1]  # noqa: B023
+        assert len(tool(Kit(win), "read_dialogue")({"wait": 2}).pages) == pages, name
 
 
 def test_words_in_yellow_are_read_too(sample):

@@ -17,6 +17,16 @@ CLEAR = slice(205, 425)  # columns where no portrait stands, neither on the left
 HALF, BLUE = 0.485, np.array([25.0, 24.0, 33.0])  # at its upper and lower edge it makes HALF * what is behind + BLUE of it
 INSIDE = 0.9  # share of its middle that looks like halved ground, or words: 0.97 and more with a box
 FIGHT = 334, 464  # rows between which it lies in a fight, a little smaller than BOX; words and flower stand where they always do
+# In a fight a colour of step v, of 32, becomes v // 2 + v // 8 + v // 16 behind the box, in blue + 4: only every other step is left. Of a red
+# ground (255, 40, 16) that makes (156, 16, 41), too little blue and green for the limits in `boxed`, of a blue one (0, 40, 108), too little red;
+# and as that one is nearly black at the lower edge, `_edges` does not tell the box there (+5.5). But these steps begin and end with the box:
+# all points of the rows inside both edges have them, 0.6 at most of those outside. Of 2984 pictures of 25 runs without such a box 10 had
+# more than 0.8 inside; where it was 0.98 and more at one edge, it was 0.93 and more outside of it, too.
+_ALL = np.arange(32)
+_KEPT = _ALL // 2 + _ALL // 8 + _ALL // 16
+STEPS = np.stack([np.isin(_ALL, _KEPT + more) for more in (0, 0, 4)], 1)
+WITHIN, WITHOUT = 0.97, 0.77  # share of points with these steps, at least and at most, in the four rows inside and outside of each edge
+STEPPED = 0.8  # share of its middle that has them or is words: 0.898 with three lines of words, whose rims are neither; 0.92 and more with fewer
 EDGES = -8.0  # how much better the box explains both edges than no box does: with a box -22 and below, without one, where the middle looks like it, +7 and above
 FLOWER = np.array([[c == "#" for c in row] for row in (
     ".......#.............",
@@ -65,10 +75,17 @@ def boxed(f: np.ndarray) -> bool:
     words |= (r >= 110) & (r <= 190) & (g >= 65) & (b <= 60) & (r - g >= 35) & (r - b >= 80)
     ground = (p[..., 2] >= 48) & (p[..., :2].min(2) >= 16) & (p.max(2) <= 190)
     if (ground | words).mean() < INSIDE:
-        return False
+        return _stepped(f) and bool((STEPS[p >> 3, range(3)].all(2) | words).mean() >= STEPPED)
     # In a fight each edge has to be there by itself: -17 and below with a box. The scrolls after a fight that is won end where the
     # upper one would be, -84, but have nothing at the lower one, -0.9.
     return sum(_edges(f, BOX[0].start, BOX[0].stop)) < EDGES or max(_edges(f, *FIGHT)) < EDGES
+
+
+def _stepped(f: np.ndarray) -> bool:
+    """Do the colours that the box of a fight leaves begin at its upper edge and end at its lower one?"""
+    top, end = FIGHT
+    share = lambda a, b: STEPS[f[a:b, CLEAR] >> 3, range(3)].all(2).mean()  # noqa: E731
+    return bool(min(share(top + 1, top + 5), share(end - 5, end - 1)) >= WITHIN and max(share(top - 5, top - 1), share(end + 1, end + 5)) <= WITHOUT)
 
 
 def _edges(f: np.ndarray, top: int, end: int) -> list[float]:
@@ -94,6 +111,28 @@ def words(f: np.ndarray) -> np.ndarray:
     That yellow has 156 and more of blue, the flower 139."""
     p = _by_day(f)[345:438, CLEAR]
     return (p[..., :2].min(2) > 200) & (p[..., 2] > 150)
+
+
+def scroll(f: np.ndarray) -> tuple[slice, slice] | None:
+    """Rows and columns of a small scroll that lies over the place, such as "箱中空无一物", if one does. By its paper: a block of cream, 42 to 48
+    rows high and as wide as its words, 0.51 to 0.8 of it in that colour; those in fights and menus are 89 rows and more. While it
+    unrolls or fades it is not known. By day only."""
+    p = (f[:, ::2, 0] >= 246) & (f[:, ::2, 1] >= 226) & (f[:, ::2, 2] >= 170) & (f[:, ::2, 2] <= 235)
+    rows = np.nonzero(p.sum(1) >= 20)[0]
+    if not len(rows) or not 36 <= rows[-1] + 1 - rows[0] <= 54:
+        return None
+    columns = np.nonzero(p[rows[0] : rows[-1] + 1].sum(0) >= 8)[0]
+    if len(columns) < 20 or p[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1].mean() < 0.4:
+        return None
+    return slice(max(0, rows[0] - 10), rows[-1] + 11), slice(max(0, 2 * columns[0] - 22), 2 * columns[-1] + 24)  # with its edge and the rods
+
+
+def written(part: np.ndarray) -> int:
+    """How much is written on a small scroll, which `scroll` has cut out: points as dark as words, 0 if it is still empty. The pattern along its paper
+    makes 3.7 of them in each column, with words it is 6.5 and more."""
+    p = part[12:-12, 26:-26, 2]
+    n = int((p < 110).sum())
+    return n if p.shape[1] and n > 5 * p.shape[1] else 0
 
 
 def noticed(f: np.ndarray) -> bool:

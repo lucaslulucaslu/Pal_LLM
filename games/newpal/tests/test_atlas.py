@@ -8,9 +8,10 @@ import time
 import numpy as np
 import pytest
 from fake_newpal import H, Painted, W, figure, painting
+from test_dialogue import said
 
 from games.newpal import fight
-from games.newpal.atlas import FEET, UNSEEN, Atlas, Prints, cell, colours
+from games.newpal.atlas import FEET, UNSEEN, Atlas, Prints, cell, colours, packed
 
 
 def go(game: Painted, atlas: Atlas, way: str, n: int) -> None:
@@ -343,7 +344,7 @@ def test_who_walks_out_long_unseen_has_walked_out_if_the_keys_say_so(keys, kept)
 def test_out_after_a_single_look_the_keys_tell_which_way(keys, until, kept):
     """Real: back from the menu and out within half a second; he was seen once, so nobody knew which way he had gone, and
     travel_to not how to get there. `until`: how long the key has been up when he is gone."""
-    g, a, now = Painted(), Atlas(), 0.0
+    g, a = Painted(), Atlas()
     a.look(g.picture())
     go(g, a, "right", 40)
     a._steps, a._left = [], None  # nothing is known of how he came here
@@ -590,6 +591,27 @@ def test_who_is_ahead_of_him_where_the_view_goes_on_is_not_he():
         assert off(g, a, zero) <= 16, (i, a.pos)
 
 
+def test_while_he_stands_he_is_not_taken_for_who_stands_beside_him():
+    """Real: he stood at the edge of a stone and could not go on. 林月如, 36 px beside him, had led before and was known better in every
+    other picture: he was said to go to and fro, and the program tried for 5 s."""
+    g, a = Painted(), Atlas()
+    zero = g.view
+    a.look(g.picture())
+    him, her = g.him, figure(888)
+    g.him = her
+    go(g, a, "right", 20)  # she leads
+    g.him = him
+    for i in range(24):  # she walks after him
+        g.others = [((g.at[0] - 40, g.at[1]), her[i % 4])]
+        go(g, a, "right", 1)
+    half = [np.where(np.arange(70)[:, None, None] < 45, figure(5)[0], look).astype(np.uint8) for look in him]  # as he has not been seen much
+    g.others = [((g.at[0] - 16, g.at[1] + 32), her[1])]
+    for i in range(12):
+        g.him, g.step = half if i % 2 else him, i
+        a.look(g.picture())
+        assert off(g, a, zero) <= 8, (i, a.pos)
+
+
 @pytest.mark.parametrize("name", ["fight_three_waits", "fight_one_waits"])
 def test_a_fight_is_known_by_its_buttons(sample, name):
     assert fight.waits(sample(name))
@@ -620,6 +642,17 @@ def test_a_fight_kept_as_a_place_before_is_dropped_and_a_real_place_is_not(sampl
     assert a.area is town
 
 
+def test_blood_that_flows_is_no_box_and_a_box_over_it_is(sample):
+    """Real, 20261230-215143 t = 2249: "a box lies over the picture", 21 times in two runs, and there was none."""
+    a, still, later = Atlas(), sample("blood_flows"), sample("blood_flows_on")
+    lake = a._found(*_prints(still))
+    lake.sure[lake.sure > 0] = 3  # seen often, as on a map that was kept
+    a.look(later)
+    assert a.sure and a.area is lake and lake.differs(packed(later), a.view).mean() > 0.2 and not a.covered()
+    a.look(said(later, 9))
+    assert a.sure and a.area is lake and a.covered()
+
+
 def test_where_only_the_view_went_he_has_not_been():
     g, a = Painted(), Atlas()
     a.look(g.picture())
@@ -631,3 +664,104 @@ def test_where_only_the_view_went_he_has_not_been():
     g.at = stood  # … and comes back
     go(g, a, "right", 1)
     assert not {c for c in a.area.trail - trodden if c[1] > max(v for _, v in trodden) + 1}
+
+
+def from_two_sides(ground: np.ndarray) -> tuple[Painted, Atlas, tuple, tuple]:
+    """He has been in the left part of a large place, and has come into it from the right as well: the game, two maps, and where they begin."""
+    g, a = Painted(), Atlas()
+    g.ground, g.walls = ground, np.zeros(ground.shape[:2], bool)
+    g.at = 405, 402
+    first = g.view
+    a.look(g.picture())
+    go(g, a, "right", 60)
+    a.area.name, a.area.marks["树"] = "石滩", a.pos
+    black(a)
+    g.ground, g.at = painting(1400, 1000, 9), (701, 498)
+    a.look(g.picture())
+    go(g, a, "right", 20)
+    black(a)
+    g.ground, g.at = ground, (1901, 402)
+    second = g.view
+    a.look(g.picture())
+    go(g, a, "left", 30)
+    a.area.marks["桥"] = a.pos
+    assert len(a.areas) == 3 and a.area.id == 3
+    return g, a, first, second
+
+
+def black(atlas: Atlas) -> None:
+    atlas.look(np.zeros((H, W, 3), np.uint8))
+
+
+def test_two_maps_that_turn_out_to_be_of_one_place_become_one(tmp_path):
+    """Real: the east of a lake of blood had a map of its own, and he was now on one, now on the other, with eight exits between them."""
+    g, a, first, second = from_two_sides(painting(2400, 1200, 4))
+    a.folder = tmp_path
+    second_trail = {(x + (second[0] - first[0]) // 8, y + (second[1] - first[1]) // 8) for x, y in a.area.trail}
+    bridge = a.area.marks["桥"]
+    go(g, a, "left", 110)
+    one = a.areas[1]
+    assert set(a.areas) == {1, 2} and a.area is one and off(g, a, first) <= 8, (a.areas, a.pos)
+    assert a.joined == (one, "#3") and one.also == ["3"] and one.name == "石滩"
+    assert second_trail <= one.trail and one.marks["桥"] == (bridge[0] + second[0] - first[0], bridge[1] + second[1] - first[1])
+    assert {to for to, _ in one.exits.values()} == {2} and all(to == 1 for to, _ in a.areas[2].exits.values()) and len(a.areas[2].exits) >= 1
+    x0, y0, x1, y1 = one.seen_box()
+    p = one._part((x0, y0), x1 - x0, y1 - y0)
+    truth = packed(g.ground[y0 + first[1] : y1 + first[1], x0 + first[0] : x1 + first[0]])
+    assert x1 - x0 > 1500 and ((one.canvas[p] != truth) & (one.sure[p] > 0)).sum() < 5000
+    go(g, a, "right", 100)  # over all of it, and it stays the one
+    assert a.area is one and off(g, a, first) <= 8 and len(a.areas) == 2
+    a.save()
+    b = Atlas(tmp_path)
+    assert b.areas[1].also == ["3"] and b._next_id() == 4, "the player may have noted the number"
+
+
+def test_places_of_which_only_a_part_looks_the_same_stay_two():
+    """Real: two parts of the lake of blood have 38 squares in common and nothing else."""
+    left, other = painting(2400, 1200, 4), painting(2400, 1200, 5)
+    g, a, _, _ = from_two_sides(left)
+    three = a.area
+    x0, y0 = g.view
+    other[:, :1000] = left[:, :1000]
+    b = Atlas()
+    g.ground, g.at = other, (1901, 402)
+    b.look(g.picture())
+    go(g, b, "left", 30)
+    here = b.area
+    here.id = 1
+    # The same two maps as before, only that the one on the right is of the other painting
+    a.areas.pop(3)
+    a.places.drop(3)
+    a.areas[3] = here
+    here.id = 3
+    rows = b.places.of(1)
+    a.places.add(rows[:, 0], 3, rows[:, 2], rows[:, 3])
+    a.area, a._last, a._steps = None, None, []
+    a.look(g.picture())
+    assert a.area is here and three is not here
+    go(g, a, "left", 150)
+    assert set(a.areas) == {1, 2, 3} and a.joined is None
+
+
+def test_behind_a_high_wall_he_is_not_taken_for_a_companion_who_can_be_seen_better():
+    """Real: in the corridors of a temple the walls hid all of him but the head. His place jumped by 56 px to that of a companion and back,
+    the green points went through the wall, and he tried for 38 s to follow them. Away from the edges the view tells where he is."""
+    g, a = Painted(), Atlas()
+    zero = g.view
+    a.look(g.picture())
+    him, her = g.him, figure(888)
+    for look in (her, him):  # both have led, over all of this ground
+        g.him = look
+        for way, n in (("right", 60), ("down", 40), ("left", 60), ("up", 40)):
+            go(g, a, way, n)
+    go(g, a, "right+down", 30)
+    a.area.trail.clear()
+    for i, way in enumerate(["down"] * 6 + ["up"] * 12 + ["down"] * 6):
+        g.walk(way)
+        g.others = [((g.at[0] + 56, g.at[1] - 8), her[i % 4])]
+        (x, y), (vx, vy) = g.at, g.view
+        f = g.picture()
+        f[y - vy - 60 : y - vy + 12, x - vx - 28 : x - vx + 28] = g.ground[y - 60 : y + 12, x - 28 : x + 28]  # the wall
+        a.look(f, now=i * 0.04, way=180 if way == "down" else 0)
+        assert off(g, a, zero) <= 8, (i, a.pos)
+    assert all(abs(x - cell((g.at[0] - zero[0], 0))[0]) <= 1 for x, _ in a.area.trail), sorted(a.area.trail)

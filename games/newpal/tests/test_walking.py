@@ -10,8 +10,8 @@ import pytest
 from fake_newpal import H, Painted, W, painting
 from test_dialogue import said
 
-from games.newpal.atlas import cell
-from games.newpal.kit import Kit
+from games.newpal.atlas import STEP, Area, cell, middle
+from games.newpal.kit import HEADS, Kit, _Ground
 
 PACE = 0.035  # s for a step
 LATE = 0.12  # s from a key to the step it makes, as recorded in the real game
@@ -299,6 +299,132 @@ def test_a_story_that_holds_him_first_leaves_no_walls(play, monkeypatch, then):
     assert (set(area.blocked), set(area.refused)) == before[:2] and before[2] <= area.trail
 
 
+def test_a_black_screen_is_told_and_leaves_no_walls(play, monkeypatch):
+    """Real: a fight began, he was held for 0.3 s and the screen went black: "a box lies over the picture"."""
+    w, k = play
+    zero, x0 = w.game.view, w.game.at[0]
+    k.hold(["right"], 2.0)
+    k.hold(["left"], 2.0)
+    held, picture, walk = [], w.game.picture, w.game.walk
+    monkeypatch.setattr(w.game, "walk", lambda way: held.append(w.t) if w.game.at[0] > x0 + 200 else walk(way))
+    monkeypatch.setattr(w.game, "picture", lambda: np.zeros((H, W, 3), np.uint8) if held and w.t > held[0] + 0.3 else picture())
+    walls = set(k.atlas.area.blocked)
+    area = k.atlas.area
+    rep = k._walk_on_map(on_map(k, w, (x0 + 400, w.game.at[1]), zero))
+    assert not rep.ok and "停下来了：画面全黑" in rep.text and set(area.blocked) == walls and not w.down, rep.text
+
+
+def test_ground_that_moves_does_not_stop_him(play, monkeypatch):
+    """Real: on the rocks in a lake of blood he stopped at every rock's edge, for "a box": the blood flows."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    k.hold(["right"], 2.0)
+    k.hold(["left"], 2.0)
+    ys, xs = np.mgrid[:1200, :1600]
+    lake = ((xs // 60 + ys // 60) % 2 == 0) & (np.abs(ys - y) > 60)
+    ground = w.game.ground
+    w.game.walls[y - 60 : y + 30, x + 120 : x + 160] = True
+
+    def flows():
+        w.game.ground = np.where(lake[..., None], ground // 2 + np.uint8(int(w.t * 10) % 40), ground)
+        return picture()
+
+    picture = w.game.picture
+    monkeypatch.setattr(w.game, "picture", flows)
+    rep = k._walk_on_map(on_map(k, w, (x + 300, y), zero))
+    assert rep.ok and math.dist(w.game.at, (x + 300, y)) < 24, rep.text
+
+
+def test_only_where_he_has_walked_if_the_player_says_so(play):
+    """Real: across the water it was nearer, and he went for it, though the way over the rocks was known."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    for way in ("down", "right", "up"):
+        k.hold([way], 1.4)
+    goal, w.been = w.game.at, []
+    y += 80  # where he began he was not known yet
+    rep = k._walk_on_map({**on_map(k, w, (x, y), zero), "walked_only": True})
+    assert rep.ok and math.dist(w.game.at, (x, y)) < 24 and "相差" not in rep.text, rep.text
+    assert max(b for _, b in w.been) > y + 170  # round by the way he came
+    rep = k._walk_on_map({**on_map(k, w, (goal[0], goal[1] - 80), zero), "walked_only": True})
+    assert rep.ok and math.dist(w.game.at, goal) < 40 and "最近的绿点，相差" in rep.text, rep.text
+    k.atlas.area.trail = {c for c in k.atlas.area.trail if c[1] < cell((0, y - zero[1] + 100))[1] or c[1] > cell((0, y - zero[1] + 200))[1]}
+    here = w.game.at
+    rep = k._walk_on_map({**on_map(k, w, (x, y), zero), "walked_only": True})
+    assert not rep.ok and "绿点没有连到" in rep.text and w.game.at == here, rep.text
+
+
+def across_the_water(w: Window, k: Kit, wide: float = 0.9, deep: float = 1.4) -> tuple[int, int]:
+    """He walks round a bay, so many s across and down, and stands on the other side of it. Where he began, which is returned, there is
+    an exit and a mark."""
+    k.hold(["right"], 0.4)
+    k._mark({"name": "对岸"})
+    k.atlas.area.exits[cell(k.atlas.pos)] = 2, (0, 0)
+    k.atlas.areas[2] = type(k.atlas.area)(2, "外面")
+    begun = w.game.at
+    for way, seconds in (("down", deep), ("right", wide), ("up", deep)):
+        k.hold([way], seconds)
+    return begun
+
+
+@pytest.mark.parametrize("place", ["对岸", "外面"])
+@pytest.mark.parametrize("wide, deep", [(0.9, 1.4), (0.21, 2.4), (0.14, 2.4)])
+def test_travel_goes_by_the_way_he_came_and_not_across_the_water(play, place, wide, deep):
+    """Real: 6 points of blood were between a rock and the stones that lead to the exit, and travel_to went for them, twice. From the end
+    of that rock it was only one point, and he would go for that even where it costs 32 times as much. The walls of a temple are thinner still:
+    whoever may go two steps beside the points on both sides of one goes right through it."""
+    w, k = play
+    x0, y0 = across_the_water(w, k, wide, deep)
+    (x, y), w.been = w.game.at, []
+    w.game.walls[: y + 200, (x0 + x) // 2 - 4 : (x0 + x) // 2 + 4] = True
+    k._travel({"place": place})
+    there = next((i for i, p in enumerate(w.been) if math.dist(p, (x0, y0)) < 16), None)  # at the exit he then tries some ways out
+    assert there and there < 200, w.been[::20]  # steps: it is 110 and 150
+    assert not any(x0 + 12 < a < x - 12 and b < y + 200 for a, b in w.been[:there]), w.been[:there:20]
+
+
+def test_to_any_point_as_well_he_goes_round_a_thin_wall_by_his_old_track(play):
+    """Real: the way was 525 px long and he went 6026, up and down before a wall three steps thick, on both sides of which he had walked."""
+    w, k = play
+    zero = w.game.view
+    x0, y0 = across_the_water(w, k, 0.14, 2.4)
+    (x, y), w.been = w.game.at, []
+    w.game.walls[: y + 400, (x0 + x) // 2 - 4 : (x0 + x) // 2 + 4] = True
+    rep = k._walk_on_map(on_map(k, w, (x0, y0 + 80), zero))
+    assert rep.ok and math.dist(w.game.at, (x0, y0 + 80)) < 24 and "远路" not in rep.text, rep.text
+    assert len(w.been) < 200 and not any(x0 + 12 < a < x - 12 and b < y + 400 for a, b in w.been), w.been[::20]
+
+
+def test_a_thin_wall_is_not_tried_in_one_place_after_the_other(play, monkeypatch):
+    """Real: his old track was 200 steps longer than straight through a wall three steps thick, on both sides of which he had walked. He tried
+    that wall for 35 s: 6183 px instead of 1453."""
+    w, k = play
+    zero = w.game.view
+    monkeypatch.setattr("games.newpal.kit.ROUND_BY", 0)
+    k.hold(["left"], 3.0)
+    begun = w.game.at
+    k.hold(["right"], 4.5)
+    k.hold(["down"], 0.14)
+    k.hold(["left"], 4.5)
+    y = w.game.at[1]
+    w.game.walls[(begun[1] + y) // 2 - 12 : (begun[1] + y) // 2 + 12, : begun[0] + 1000] = True
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, begun, zero))
+    assert rep.ok and w.t - begin < 23, (rep.text, w.t - begin)
+
+
+def test_travel_goes_on_where_the_trail_is_broken_or_somebody_stands_on_it(play):
+    w, k = play
+    across_the_water(w, k)
+    area, (x, y) = k.atlas.area, w.game.at
+    rows = sorted({c[1] for c in area.trail})
+    area.trail = {c for c in area.trail if not rows[12] < c[1] < rows[20]}
+    w.game.walls[y + 300 : y + 345, x - 130 : x - 85] = True
+    begin = w.t
+    rep = k._travel({"place": "对岸"})
+    assert rep.ok and w.t - begin < 15 and not w.down, (rep.text, w.t - begin)
+
+
 def test_a_wall_he_got_round_before_the_talk_stays_on_the_map(play, monkeypatch):
     w, k = play
     zero, x0 = w.game.view, w.game.at[0]
@@ -408,6 +534,41 @@ def test_back_through_a_door_he_has_only_come_in_by(play):
     assert not k.atlas.areas[2].back and [to for to, _ in k.atlas.areas[2].exits.values()] == [1]
 
 
+@pytest.mark.parametrize("tool", ["travel_to", "walk_on_map"])
+def test_behind_a_wall_he_goes_round_over_the_other_map(play, tool):
+    """Real: a temple of three levels, each in parts that only the stairs of another one lead to. He went to and fro before the wall between
+    him and a place where he had been, and the other exits were "not known"."""
+    w, k = play
+    first, second = w.game.ground, painting(1400, 1000, 9)
+    w.game.walls[:, 592:624] = True  # on both sides of it he has walked, so close that his track seems to have a gap there
+    stairs = [((405, 602), (second, (501, 602))), ((501, 578), (first, (405, 578))), ((901, 474), (first, (1005, 402))), ((1005, 426), (second, (901, 498)))]
+    w.doors = [((x + aside, y), to) for (x, y), to in stairs for aside in (0, -16, 16)]
+    zero = w.game.view
+    k.hold(["left"], 0.5)
+    k._mark({"name": "西边"})
+    goal = w.game.at
+    k.hold(["right"], 1.7)
+    k.hold(["left"], 0.8)
+    k.hold(["left" if w.game.at[0] > 405 else "right"], abs(w.game.at[0] - 405) / 8 * PACE)
+    k.hold(["down"], 1.0)
+    assert w.game.ground is second
+    w.game.walls = np.zeros((1200, 1600), bool)
+    k.hold(["right"], (901 - w.game.at[0]) / 8 * PACE)
+    k.hold(["up"], 0.9)
+    assert w.game.ground is first and w.game.at[0] > 700
+    w.game.walls[:, 592:624] = True
+    k.hold(["left"], 2.2)
+    x, y = w.game.at
+    assert 624 <= x <= 640
+    w.been, begin = [], w.t
+    walls = w.game.walls
+    step = w.game.walk
+    w.game.walk = lambda way: (setattr(w.game, "walls", walls if w.game.ground is first else np.zeros((1200, 1600), bool)), step(way))[1]
+    rep = k._travel({"place": "西边"}) if tool == "travel_to" else k._walk_on_map({**on_map(k, w, goal, zero), "walked_only": True})
+    assert rep.ok and w.game.ground is first and math.dist(w.game.at, goal) < 24, (rep.text, w.game.at)
+    assert w.t - begin < 15 and sum(abs(a - x) < 24 and abs(b - y) < 60 for a, b in w.been[:200]) < 12, (w.t - begin, w.been[:60])
+
+
 def test_a_fight_behind_the_door_does_not_mean_he_did_not_arrive(play, monkeypatch):
     """Real: "到了 客栈大堂（#3）。没走到。", where a fight began as he came in."""
     w, k = play
@@ -509,6 +670,55 @@ def test_over_the_railing_does_not_work_so_he_takes_the_stairs(play):
     assert rep.ok and math.dist(w.game.at, goal) < 24 and w.t - begin < 12, (rep.text, w.t - begin)
 
 
+def test_from_a_wall_he_does_not_go_a_long_way_round_over_new_ground_unless_asked_again(play):
+    """Real: into the hall of a temple it was 539 px; after the first wall he went off through other rooms, 5932 px, and did not arrive."""
+    w, k = play
+    zero = w.game.view
+    goal = w.game.at
+    k.hold(["right"], 2.0)
+    k.hold(["up"], 0.7)
+    k.hold(["left"], 2.0)
+    x, y = w.game.at
+    w.game.walls[(y + goal[1]) // 2 - 16 : (y + goal[1]) // 2 + 16, : x + 400] = True
+    a = k.atlas.area
+    middle_x = cell((x - zero[0] + 230, 0))[0]
+    a.trail = {c for c in a.trail if abs(c[0] - middle_x) > 10}  # nobody knows whether there is a way
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert not rep.ok and "没走过，没有去绕" in rep.text and w.t - begin < 8 and w.game.at[1] < (y + goal[1]) // 2 and not w.down, (rep.text, w.t - begin)
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert rep.ok and math.dist(w.game.at, goal) < 24 and w.t - begin < 12, rep.text
+
+
+def test_he_keeps_away_from_an_exit_that_he_is_not_to_go_out_by(play):
+    """Real: on the way to a chest he stepped on some stairs, and was on another floor."""
+    w, k = play
+    zero, first, (x, y) = w.game.view, w.game.ground, w.game.at
+    k.hold(["right"], 0.5)
+    k.hold(["left"], 0.5)
+    door = x + 200, y + 100
+    w.doors = [(door, (painting(1400, 1000, 9), (301, 602)))]
+    k.atlas.area.exits[cell((door[0] - zero[0], door[1] - zero[1]))] = 2, (0, 0)
+    k.atlas.areas[2] = Area(2, "楼上")
+    w.been = []
+    rep = k._walk_on_map(on_map(k, w, (x + 400, y + 200), zero))
+    assert rep.ok and w.game.ground is first and min(math.dist(p, door) for p in w.been) > 50, rep.text
+
+
+def test_two_trails_on_both_sides_of_a_wall_are_not_one():
+    """Real: in a temple the points beside a chest and those in the passage behind the wall were 4 apart, and with walked_only he tried to get
+    through there for 8 s."""
+    a, k = _seen(120, 80), Kit.__new__(Kit)
+    a.trail = {(x, 30) for x in range(10, 19)} | {(x, 34) for x in range(10, 19)} | {(18, y) for y in range(30, 35)}
+    for walked, by_trail in ((2, False), (0, True)):
+        way = k._way(_Ground(a, walked=walked, by_trail=by_trail), middle((12, 30)), middle((12, 34)))
+        assert any(y == 32 and x >= 16 for x, y in way), way
+    a.trail -= {(18, y) for y in range(31, 34)}  # then it goes on where the gap is, all the same
+    assert k._way(_Ground(a, walked=2), middle((12, 30)), middle((12, 34)))
+    assert not k._way(_Ground(a, walked=1), middle((12, 30)), middle((12, 34)))
+
+
 def test_a_thing_he_cannot_stand_on_is_reached_when_he_is_beside_it(play):
     """Real: a white light among vases and a screen, 26 px from where he could stand: he tried for 8 s and "did not arrive"."""
     w, k = play
@@ -601,3 +811,132 @@ def test_a_place_that_is_worked_out_is_called_so(play, monkeypatch):
     monkeypatch.setattr(w.game, "picture", lambda: w.game.ground[w.game.view[1] : w.game.view[1] + H, w.game.view[0] : w.game.view[0] + W].copy())
     k.hold(["right"], 0.5)
     assert w.game.view != (x, y) and "没看到人，是推算的" in k.describe()
+
+
+def _seen(w: int, h: int) -> Area:
+    """A place of which all has been seen, and nothing walked."""
+    a = Area(1, "", np.full((h * STEP, w * STEP), 7, np.uint32), np.full((h * STEP, w * STEP), 9, np.uint8), (0, 0))
+    return a
+
+
+def test_he_takes_his_old_track_though_it_has_gaps_and_goes_round():
+    """Real: 236 steps across a fence, he went 785; his old track beside it, with some gaps where trees had hidden him, was 380 long."""
+    a, k = _seen(200, 120), Kit.__new__(Kit)
+    a.trail = {(10, y) for y in range(20, 100)} | {(x, 100) for x in range(10, 90)} | {(90, y) for y in range(20, 101)}
+    a.trail -= {(10, y) for y in range(50, 58)} | {(x, 100) for x in range(40, 50)}
+    way = k._way(_Ground(a), middle((10, 20)), middle((90, 20)))
+    assert (50, 100) in way and len(way) > 200
+    a.trail -= {(x, 100) for x in range(15, 90)}  # nothing to go by there: then straight on
+    assert len(k._way(_Ground(a), middle((10, 20)), middle((90, 20)))) < 100
+
+
+def test_where_nothing_is_painted_is_no_ground():
+    """Real: beside the path of a cave there was only black, and he felt his way along in there for 10 s."""
+    a, k = _seen(120, 80), Kit.__new__(Kit)
+    a.canvas[240:, 80:800] = 0  # the path goes round it
+    way = k._way(_Ground(a), middle((5, 60)), middle((105, 60)))
+    assert all(middle(c)[1] < 240 + STEP for c in way if 90 < middle(c)[0] < 790)  # along its edge at most
+    a.canvas[:, 80:800] = 0  # but if there is nothing else, he tries
+    assert k._way(_Ground(a), middle((5, 60)), middle((105, 60)))
+
+
+def test_the_quick_search_keeps_to_what_a_step_costs():
+    a, k = _seen(60, 60), Kit.__new__(Kit)
+    a.blocked = {(30, y): 0.0 for y in range(10, 50)} | {(31, 50): 0.0}
+    a.refused = {((29, 50), 90)}
+    g = _Ground(a, [((29, 30), 90)], {(29, 40)}, 2)
+    way = k._way(g, middle((20, 30)), middle((40, 30)))
+    steps = [g.step(p, HEADS[q[0] - p[0], q[1] - p[1]]) for p, q in zip(way, way[1:])]
+    assert None not in steps and not set(way) & set(a.blocked)
+    assert g.step((29, 30), 90) is None and g.step((-20, 5), 270) is None
+
+
+def in_at_the_edge(w: Window, k: Kit) -> np.ndarray:
+    """He has been in two places, and comes back into the second one at its left edge, where the view stands still: there nothing tells who he
+    is until he has walked a little. Returns that place."""
+    first, second = w.game.ground, painting(1400, 1000, 9)
+    k.hold(["right"], 1.0)
+    k._name({"name": "山下"})
+    w.doors = [((805, 402), (second, (45, 602)))]
+    k.hold(["right"], 1.8)
+    k.hold(["right"], 2.0)
+    k._name({"name": "坟场"})
+    k._mark({"name": "碑"})
+    w.doors = [((21, 602), (first, (765, 402)))]
+    k.hold(["left"], 4.0)
+    assert w.game.ground is first
+    k.hold(["left"], 0.5)
+    w.doors = [((805, 402), (second, (45, 602)))]
+    return second
+
+
+def not_known_until(w: Window, k: Kit, monkeypatch, steps: int) -> None:
+    """In the second place he is not made out before he has taken so many steps there."""
+    second, look, been = painting(1400, 1000, 9), k.atlas.look, set()
+
+    def looks(*a):
+        out = look(*a)
+        if w.game.ground.shape == second.shape:
+            been.add(w.game.at)
+            if len(been) <= steps:
+                k.atlas.pos = None
+        else:
+            been.clear()
+        return out
+
+    monkeypatch.setattr(k.atlas, "look", looks)
+
+
+def test_where_he_is_not_made_out_at_the_edge_he_takes_some_steps_first(play, monkeypatch):
+    """Real: "没有走：程序不知道人在哪里", at the edge of a graveyard he had just come into, and the player had to hold an arrow for 1 s."""
+    w, k = play
+    second = in_at_the_edge(w, k)
+    not_known_until(w, k, monkeypatch, 9)
+    rep = k._travel({"place": "坟场"})
+    assert rep.ok and w.game.ground is second and "先往右走了几步，好看出人在哪里" in rep.text and k.atlas.pos and not w.down, rep.text
+    k.atlas.pos = None
+    rep = k._travel({"place": "碑"})
+    assert rep.ok, rep.text
+
+
+def test_who_is_never_made_out_does_not_run_about(play, monkeypatch):
+    w, k = play
+    second = in_at_the_edge(w, k)
+    not_known_until(w, k, monkeypatch, 10_000)
+    w.game.ground, w.game.at = second, (701, 602)
+    k.win.capture()
+    begin, here = w.t, w.game.at
+    rep = k._travel({"place": "碑"})
+    assert not rep.ok and "还是没看出人在哪里。没有走" in rep.text and w.t - begin < 6 and math.dist(here, w.game.at) < 400 and not w.down, rep.text
+
+
+def test_he_does_not_look_for_himself_with_the_box_open(play, monkeypatch):
+    w, k = play
+    k.hold(["right"], 1.0)
+    k._mark({"name": "树"})
+    talks_from(w, monkeypatch, lambda: True)
+    k.atlas.pos, pressed = None, []
+    monkeypatch.setattr(w, "key_down", pressed.append)
+    rep = k._travel({"place": "树"})
+    assert not rep.ok and "对话框开着" in rep.text and not pressed, rep.text
+
+
+def test_two_maps_become_one_on_the_way_and_the_old_names_still_work(play):
+    """Real: travel_to went to and fro between two maps of one place and gave up."""
+    w, k = play
+    w.game.ground, w.game.walls = painting(2400, 1200, 4), np.zeros((1200, 2400), bool)
+    k = Kit(w, None, None)
+    k.win.capture()
+    k.hold(["right"], 2.2)
+    k._name({"name": "西边"})
+    between, ground = painting(1400, 1000, 9), w.game.ground
+    w.game.ground, w.game.at = between, (701, 498)
+    k.hold(["right"], 1.0)
+    w.game.ground, w.game.at = ground, (1901, 402)
+    k.hold(["left"], 1.2)
+    k._name({"name": "东边"})
+    assert len(k.atlas.areas) == 3
+    k.hold(["left"], 4.0)
+    assert len(k.atlas.areas) == 2 and "是同一处，两张大地图已经并成一张" in k.describe() and "并成" not in k.describe()
+    assert k._find("东边") is k._find("#3") is k._find("西边") is k.atlas.area and "并进来的有 #3、东边" in k._view({}).text
+    assert k._travel({"place": "东边"}).ok

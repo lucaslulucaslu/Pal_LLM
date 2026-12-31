@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import heapq
 import math
 from pathlib import Path
@@ -15,7 +16,7 @@ from pal_llm.kit import INT, NUM, STR, Report, Tool
 from pal_llm.pictures import font, rulers, strips
 
 from . import fight, talk
-from .atlas import STEP, Area, Atlas, H, Pos, W, cell, colours, middle
+from .atlas import DOOR, FEET, GRID, STEP, Area, Atlas, H, Pos, W, cell, colours, middle
 
 GREEN, RED, YELLOW, BLUE, WHITE = (96, 230, 110), (255, 70, 70), (255, 225, 0), (110, 200, 255), (255, 255, 255)
 ARROWS = {"up", "down", "left", "right"}
@@ -40,11 +41,38 @@ BESIDE, TRIES = 48, 3.0  # px, s: the same this near to the goal: it is a thing 
 REFUSED = 60  # steps he may be refused in one action before he gives up
 # What a point costs where nobody has walked yet, against one where he has, and close beside one where he has; and more for each wall
 # beside it, so that he keeps clear of what is likely to go on.
-UNKNOWN, CLOSE_BY, WALLED = 3.0, 1.15, 4.0
-AGAIN, GOES_ON = 3.0, 4.0  # feeling his way along a wall: to go back near a point; for each point nearer to where he ran into it
-# Each time he is refused, ground where nobody has walked costs twice as much, up to 32 times. From the gallery of the inn he tried for
+# At 3 he tried a way of 236 steps across a fence and into the bushes and went 785, with his old track beside it: 380, but for some gaps.
+UNKNOWN, CLOSE_BY, WALLED = 8.0, 1.15, 10.0
+BLACK = 4.0  # times as much where nothing is painted at all: beside the paths of a cave there is no ground, though some steps of it let him in
+AGAIN, GOES_ON = 8.0, 10.0  # feeling his way along a wall: to go back near a point; for each point nearer to where he ran into it
+# Each time he is refused, ground where nobody has walked costs twice as much, up to 16 times. From the gallery of the inn he tried for
 # 36 s to get straight down over the railing, with the stairs he had often taken beside him: these cost 2 times as much.
-DEARER = 5
+# `travel_to` keeps to where he has walked if that leads there: from a rock in the lake of blood that way cost 214, one over 6 points of blood
+# 145, so he went for the blood; with one point in between 32 times did not keep him off either, 221 against 230. On the maps so far it leads
+# all the way for 197 of 408 pairs of exits and marks, by 2600 px at most, some 10 s. For the others it begins with 16 times, so that he
+# leaves it only at the gaps: the longest is 5000 px.
+DEARER = 4
+# Where he only goes by his trail, points two beside it count this much. At 1.15 they led across a wall: his trails on both sides of it were 4
+# points apart. On 36 walks over recorded maps, played over again, with 16 he went 10% less, and got everywhere he had got to.
+BRIDGE = 16.0
+# So much more next to an exit he is not to go out by, and less and less up to so many points from it. He slides along walls and gets off his
+# way: of 96 such walks in caves and a temple 10 ended in another place, with 60 up to 4 points 7, with this 3.
+SHUN, AWAY = 200.0, 12
+# If something is in his way and the rest is so much longer than what he set out for, in all, he stops, unless he has walked there before:
+# LONGER times as long and MORE px. Without that he went 5932 px for 539, through other rooms. On 75 such walks one that failed took 11 s, not
+# 20; he got there 45 times, not 48.
+LONGER, MORE = 2, 300
+FEW = 12  # points where he has not walked: with fewer it is a gap in his trail, 5 on the way down some stairs. In the temple it was 49 to 118
+# px by which his old track may be longer than a way that has not been tried, for a walk to any point of the map: some 6 s. To try costs more, if
+# it is a wall. Those of a temple are three steps thick where he walks on both sides: 6000 px to and fro before one, for a way of 525. With
+# one step beside the track 246 of 368 pairs of exits and marks are connected, by ways that are 1 % longer than with two, half of them; the
+# others up to 2.7 times, all in that temple, where the shorter ones went through the walls.
+ROUND_BY = 2000
+# Refused so often on this walk he keeps to his old track, however long it is. Before, a wall three steps thick with his track on both sides was
+# tried in one place after the other: 1453 px became 6183. On 64 walks in that temple he got there 64 times, not 61, and none took over 20 s.
+ENOUGH = 4
+NEAR_BY = 300  # px: so short a way with a gap in it he tries before he goes round over other maps
+RIM = 8  # points around a map that count as well
 LARGE = 60_000  # points looked at for a way, at most
 BY_THE_DOOR = 150  # px from an exit: if the place is gone from sight there, he has gone out
 LOADS = 4.0  # s for the next place to come up behind an exit
@@ -54,12 +82,22 @@ LONGEST = 40.0  # s of walking in one action
 DOORS = 4  # exits that do not lead where they should, in one journey
 DARK = 6  # of 255: a picture between two places
 GONE = 8  # looks in a row without knowing the place: something else is on the screen
+# He has just come in at the edge of a place, and is not made out: 0.15 s of steps were too few there, 0.25 s enough. Then the arrows of the
+# player helped, 0.6 and 1 s.
+SHOWS, TURNED = 0.6, 4  # s that he walks one way to be made out; ways that are tried
+FADES = 0.5  # s a scroll is still taken to lie there after it was last known: it fades in 0.3
 AWAIT = 4.0  # s without a box before a talk is taken for finished: in the middle of one it was gone for up to 2.8
 LONGEST_WAIT = 15.0
 TYPED = 4.0  # s without another word before the flower is given up: it came 0.4 after the last one at most. A notice may stand as long
 TURNS = 1.0  # s for the flower to go after the key: it takes 0.05
 UNFOLDS = 0.3  # s for a notice to be there in full
 MOST = 24  # sentences in one action: some three sheets, a minute
+# Walls in the caves slant by 37 degrees and he walks at 45, so along every passage he runs into one and stands: 28 of 322 times that a
+# player held the arrows in one recording nothing moved, and 86 were taps of 0.3 s and less, most of them to step aside. In 17 recordings the
+# steps aside that helped were 11 to 57 px in 20 of 37 cases, 68 to 124 in 14; at a slant a step is 11 px.
+ASIDE = 2, 4, 8  # steps to either side, one after the other
+HELD_UP = 0.35  # s without getting on: it is something in his way. While he walks the picture moves every 0.03 to 0.14, in one slow run every 0.31
+FREED = 24  # px farther than where he was held up: then he has got past it
 KEYS = {0: ("up",), 45: ("up", "right"), 90: ("right",), 135: ("down", "right"), 180: ("down",), 225: ("down", "left"), 270: ("left",), 315: ("up", "left")}
 SIDES = ("上", "右上", "右", "右下", "下", "左下", "左", "左上")
 WAYS = {h: (round(math.sin(math.radians(h))), -round(math.cos(math.radians(h)))) for h in KEYS}  # on the grid
@@ -99,40 +137,83 @@ def _length(way: list[Pos]) -> float:
 class _Ground:
     """What it costs to walk on a map, as far as it is known now."""
 
-    def __init__(self, area: Area, hits: list[tuple[Pos, int]] = (), felt: set[Pos] = frozenset(), refused: int = 0):
+    def __init__(self, area: Area, hits: list[tuple[Pos, int]] = (), felt: set[Pos] = frozenset(), refused: int = 0, walked: int = 0, by_trail: bool = False, goal: Pos | None = None):
         """`hits`: where something has been in his way just now, and which way he went: a wall that goes on to both sides, most likely.
         `felt`: where he has felt his way along it since: he goes on the way he has begun, not to and fro. `refused`: how often he has
-        been refused on this walk."""
-        dearer = 2 ** min(refused, DEARER)
-        self.unknown = UNKNOWN * dearer
-        self.shut, self.refused, self.trail, self.sure, self.origin = area.blocked, area.refused, area.trail, area.sure, area.origin
-        self.beside: dict[Pos, float] = {}
+        been refused on this walk. `walked`: only where he has walked, or so many steps beside it; 0: everywhere.
+        `by_trail`: elsewhere only where that leads no further. `goal`: the point he goes to; from exits that are not there he keeps away."""
+        dearer, new = 2 ** min(refused, DEARER), UNKNOWN * 2 ** (DEARER if by_trail else min(refused, DEARER))
+        self.shut, self.refused = area.blocked, area.refused
+        (h, w), (ox, oy) = area.sure.shape, area.origin
+        # The points of the grid that lie on the map, and some around it: he may be a little beyond its edge
+        self.x0, self.y0 = (math.ceil((-o - g) / STEP) for o, g in zip((ox, oy), GRID))
+        px, py = middle((self.x0, self.y0))
+        sure = area.sure[py + oy :: STEP, px + ox :: STEP] > 0
+        painted = np.zeros(sure.shape, bool)
+        for dy in (-4, 0, 4):
+            for dx in (-4, 0, 4):
+                rows, columns = np.clip(np.arange(sure.shape[0]) * STEP + py + oy + dy, 0, h - 1), np.clip(np.arange(sure.shape[1]) * STEP + px + ox + dx, 0, w - 1)
+                painted |= area.canvas[np.ix_(rows, columns)] > 0
+        self.x0, self.y0, self.high, self.wide = self.x0 - RIM, self.y0 - RIM, sure.shape[0] + 2 * RIM, sure.shape[1] + 2 * RIM
+        cost = np.full((self.high, self.wide), np.inf)
+        if not walked:
+            cost[RIM:-RIM, RIM:-RIM] = np.where(sure, new * np.where(painted, 1.0, BLACK), np.inf)
         around = [(dx, dy) for dx in (-2, -1, 0, 1, 2) for dy in (-2, -1, 0, 1, 2)]
-        for x, y in self.shut:
+        close, next_to, beside, now = np.zeros(cost.shape, bool), np.zeros(cost.shape, bool), np.zeros(cost.shape), np.zeros(cost.shape)
+        trail, shut = self._inside(area.trail), self._inside(self.shut)
+        for dx, dy in around:
+            if max(abs(dx), abs(dy)) <= (walked or 2):
+                close[trail[1] + dy, trail[0] + dx] = True
+            if max(abs(dx), abs(dy)) < 2:
+                next_to[trail[1] + dy, trail[0] + dx] = True
+            np.add.at(beside, (shut[1] + dy, shut[0] + dx), WALLED)
+        seen = np.zeros(cost.shape, bool)
+        seen[RIM:-RIM, RIM:-RIM] = sure
+        cost[close & seen] = CLOSE_BY
+        if walked or by_trail:
+            cost[close & seen & ~next_to] = BRIDGE
+        self.close = close
+        cost += beside
+        cost[trail[1], trail[0]] = 1.0
+        for x, y in felt:
             for dx, dy in around:
-                self.beside[(x + dx, y + dy)] = self.beside.get((x + dx, y + dy), 0.0) + WALLED
-        self.now = {(x + dx, y + dy): AGAIN * dearer for x, y in felt for dx, dy in around}
-        for (x, y), h in hits:
-            (dx, dy), (sx, sy) = WAYS[h], WAYS[(h + 90) % 360]
+                self._dear(now, (x + dx, y + dy), AGAIN * dearer)
+        for (x, y), way in hits:
+            (dx, dy), (sx, sy) = WAYS[way], WAYS[(way + 90) % 360]
             for i in range(-5, 6):
-                c = x + dx + i * sx, y + dy + i * sy
-                self.now[c] = max(self.now.get(c, 0.0), GOES_ON * dearer * (6 - abs(i)))
-        self.close = set().union(*({(x + dx, y + dy) for x, y in self.trail} for dx, dy in around)) if self.trail else set()
+                self._dear(now, (x + dx + i * sx, y + dy + i * sy), GOES_ON * dearer * (6 - abs(i)))
+        cost += now
+        rows, columns = np.ogrid[: self.high, : self.wide]
+        for x, y in area.exits if goal and not walked else ():  # his trail goes past stairs, and only leads across walls otherwise
+            if math.dist((x, y), goal) * STEP > DOOR:
+                cost += SHUN * np.maximum(0.0, 1 - np.hypot(rows - (y - self.y0), columns - (x - self.x0)) / AWAY)
+        cost[shut[1], shut[0]] = np.inf
+        self.cost: list[list[float]] = cost.tolist()
+
+    def _inside(self, points) -> np.ndarray:
+        """Those of these points that are among ours, two steps from the edge at least: rows of x and of y, from ours that is first."""
+        p = np.array(list(points), np.int64).reshape(-1, 2) - (self.x0, self.y0)
+        return p[(p >= 2).all(1) & (p[:, 0] < self.wide - 2) & (p[:, 1] < self.high - 2)].T
+
+    def _dear(self, now: np.ndarray, c: Pos, by: float) -> None:
+        x, y = c[0] - self.x0, c[1] - self.y0
+        if 0 <= x < self.wide and 0 <= y < self.high:
+            now[y, x] = max(now[y, x], by)
+
+    def unwalked(self, way: list[Pos]) -> int:
+        """How many points of it are not close to where he has walked?"""
+        return sum(not self.close[y - self.y0, x - self.x0] for x, y in way)
 
     def step(self, c: Pos, h: int) -> float | None:
         """From this point one step this way; None: he cannot."""
         dx, dy = WAYS[h]
         n = c[0] + dx, c[1] + dy
-        if n in self.shut or (c, h) in self.refused or (dx and dy and (n[0], c[1]) in self.shut and (c[0], n[1]) in self.shut):
-            return None  # the last: between two points of a slanted wall
-        each = 1.0
-        if n not in self.trail:
-            (x, y), (ox, oy) = middle(n), self.origin
-            if not (0 <= y + oy < self.sure.shape[0] and 0 <= x + ox < self.sure.shape[1] and self.sure[y + oy, x + ox]):
-                return None
-            each = (CLOSE_BY if n in self.close else self.unknown) + self.beside.get(n, 0.0)
-        each += self.now.get(n, 0.0)
-        return each * 1.41 if dx and dy else each
+        x, y = n[0] - self.x0, n[1] - self.y0
+        if not (0 <= x < self.wide and 0 <= y < self.high) or (each := self.cost[y][x]) == math.inf or n in self.shut or (c, h) in self.refused:
+            return None
+        if dx and dy:  # not between two points of a slanted wall
+            return None if (n[0], c[1]) in self.shut and (c[0], n[1]) in self.shut else each * 1.41
+        return each
 
     def along(self, c: Pos, legs: list[tuple[int, int]], most: float) -> float | None:
         """All of these lines, one after the other; None: he cannot, or it costs more than that."""
@@ -168,6 +249,22 @@ class _Ground:
                     then = one[1][0] if len(one) > 1 else HEADS[way[j + 1][0] - way[j][0], way[j + 1][1] - way[j][1]] if j + 1 < len(way) else None
                     return *one[0], then
         return None
+
+
+def _pieces(area: Area) -> dict[Pos, int]:
+    """Point of his track on this map → number of the piece it belongs to. He gets from one to the other as `_Ground` lets him one step beside
+    the track, so what a wall parts are two of them, even if he has walked on both sides."""
+    left, out, n = set(area.trail), {}, 0
+    while left:
+        todo = [left.pop()]
+        while todo:
+            x, y = c = todo.pop()
+            out[c] = n
+            near = {(x + dx, y + dy) for dx in range(-3, 4) for dy in range(-3, 4)} & left
+            left -= near
+            todo += near
+        n += 1
+    return out
 
 
 class _Watched:
@@ -214,16 +311,21 @@ class _Watched:
 class Kit(kit.Kit):
     size = (W, H)  # the game draws no more than this; its window has exactly this size
     crisp = True
+    direct = True  # 3.5 ms for a picture. The slower way kept the film waiting while the maps look all the time: 16 pictures a second, not 20
     failed = ("没有走", "没走到", "没有记下")
 
     def __init__(self, win, info=None, state_dir: Path | None = None):
         self.atlas = Atlas(state_dir / "maps" if state_dir else None)
         self._saved = 0
+        self._parts: dict[int, tuple[int, dict[Pos, int]]] = {}  # map → how many points its track had, and the pieces of it
         self._shown: tuple[Area, Pos, float] | None = None  # the map the player has seen last: which, where its corner lies, how much smaller
         super().__init__(_Watched(win, self._look), info, state_dir)
 
     _talking = False  # was the box open in the last picture?
     _dark = False  # was it black?
+    _scroll: tuple[tuple[slice, slice], float] | None = None  # where a small scroll was last seen, and when
+    _up = False  # was it there in the last picture?
+    _notices: list[tuple[int, np.ndarray, bool]] = []  # small scrolls: how much is written on it, what it looks like, has the player got it
 
     def _look(self, f: np.ndarray) -> None:
         if f.shape == (H, W, 3):
@@ -231,10 +333,46 @@ class Kit(kit.Kit):
             if self._talking:  # box and portraits are no part of the place
                 clean = np.ones((H, W), bool)
                 clean[talk.SPEAKER :] = False
+            if (there := talk.scroll(f)) is not None:
+                self._note(f[there], self._up or self._scroll is not None and self.win.seen - self._scroll[1] <= FADES)
+                self._scroll = there, self.win.seen
+            self._up = there is not None
+            if self._scroll and self.win.seen - self._scroll[1] <= FADES:  # nor is a scroll
+                clean = np.ones((H, W), bool) if clean is None else clean
+                clean[self._scroll[0]] = False
             if fight.waits(f):
                 self.atlas.fight(f)
             else:
                 self.atlas.look(f, clean, self.win.seen, self.win.way)
+
+    def _note(self, part: np.ndarray, same: bool) -> None:
+        """Keep each small scroll as it looks with most on it: it unrolls empty, some are written word by word, and it goes empty again.
+        `same`: it was there a moment ago."""
+        n, last = talk.written(part), self._notices[-1] if self._notices and same else None
+        if last is None:
+            self._notices = [*self._notices, (n, part.copy(), False)]
+        elif n > last[0]:
+            self._notices = [*self._notices[:-1], (n, part.copy(), False)]
+
+    def _news(self) -> list[np.ndarray]:
+        """The small scrolls that the player has not got yet."""
+        out = [p for n, p, told in self._notices if n and not told]
+        self._notices = [(n, p, n > 0) for n, p, _ in self._notices[-1:]]  # it may still be there, with more to come
+        return out
+
+    def _with_news(self, do):
+        """A tool that also shows the small scrolls that came up meanwhile. Real: "得到还神丹" stood for 1 s, and was gone 0.7 s before the
+        action ended: "8% of the picture changed" was all that was told, and the player tried again."""
+
+        def done(a: dict) -> Report:
+            rep = do(a)
+            rep = Report(rep) if isinstance(rep, str) else rep
+            if news := [p for p in self._news() if not (rep.pages and talk.noticed(p) and do == self._read_dialogue)]:  # these it shows itself
+                rep.pages, rep.acted = [*rep.pages, *news], True
+                rep.text += f"途中出现过 {len(news)} 个小提示框，留了图。"
+            return rep
+
+        return done
 
     # --- seeing ---------------------------------------------------------------------------------------------------------------
     def sheet(self, pages: list[np.ndarray]) -> Image.Image:
@@ -251,6 +389,8 @@ class Kit(kit.Kit):
         which = f"和 {'、'.join(same)} 画面一样，" + ("分不清是哪一处。" if a.doubt else "是按走进来的出口认的。") if same else ""
         (old, now, then), a.otherwise = a.otherwise or (None, None, None), None
         news = f"从 {old.label} 的这个出口出来，这次到了 {now.label}，上次到的是 {then.label}。" if old and now is a.area else ""
+        (keep, gone), a.joined = a.joined or (None, ""), None
+        news += f"{gone} 和 {keep.label} 是同一处，两张大地图已经并成一张。" if keep else ""
         return f"大地图：{a.area.label}" + where + (f"，就在标记“{near[0]}”旁边" if near else "") + "。" + which + news
 
     def opening(self) -> str:
@@ -320,7 +460,8 @@ class Kit(kit.Kit):
         """Wait until a sentence is complete and put it on the pages, and before it the notices that come up meanwhile. "" if one
         is there, else why there is none."""
         w, notice, shown = self.win, None, 0.0  # notice: the picture of the one that is up, since when
-        written, typed, gone = None, 0.0, w.now()  # the words in the box, since when they are the same; since when nothing is there
+        written, typed = None, 0.0  # the words in the box, since when they are the same
+        gone = last = w.now()  # since when nothing is there, not counting a black picture; when something last was
         while True:
             f, now = w.capture(), w.now()
             open_ = talk.boxed(f)
@@ -332,13 +473,13 @@ class Kit(kit.Kit):
                 if now - shown > TYPED:
                     pages.append(notice)
                     return f"橙色的提示停在画面上，等了 {TYPED:g} 秒也没有消失"
-                gone, written = now, None
+                gone, last, written = now, now, None
             else:
                 if notice is not None:
                     pages.append(notice)
                     notice = None
                 if open_:
-                    gone = now
+                    gone = last = now
                     if talk.complete(f):
                         pages.append(f[talk.BOX])
                         return ""
@@ -350,6 +491,8 @@ class Kit(kit.Kit):
                         return f"对话框还开着，字不再增加后等了 {TYPED:g} 秒，没有出现黄色小花"
                 else:
                     written = None
+                    if self._dark and now - last < LONGEST_WAIT:  # a fight begins, or another place: a box opened 4.0 s after the last, 1.5 of them black
+                        gone = now
                     if now - gone >= wait:
                         return f"{wait:g} 秒没有看到对话框"
             w.sleep(LOOK)
@@ -414,6 +557,8 @@ class Kit(kit.Kit):
         if area is self.atlas.area and self.atlas.pos:
             spot(self.atlas.pos, YELLOW, 8)
             lines.append(f"你在 {name(self.atlas.pos)}")
+        if area.also:
+            lines.append(f"并进来的有 {'、'.join('#' + n if n.isdecimal() else n for n in area.also)}")
         lines += [f"和 {x.label} 画面一样" for x in self.atlas.twins(area) if x is not area]
         lines += [f"标记“{n}” {name(p)}" for n, p in area.marks.items()]
         lines += [f"出口 {name(middle(c))} → {self.atlas.areas[i].label}" + ("（从那边来的，回去还没试过）" if c in area.back else "") for c, (i, _) in area.exits.items()]
@@ -421,7 +566,8 @@ class Kit(kit.Kit):
 
     def _find(self, which: str) -> Area | None:
         which = which.strip().strip("#")
-        return next((x for x in self.atlas.areas.values() if which in (str(x.id), x.name, x.label.strip("#"))), None)
+        areas = self.atlas.areas.values()
+        return next((x for x in areas if which in (str(x.id), x.name, x.label.strip("#"))), None) or next((x for x in areas if which and which in x.also), None)
 
     def _view(self, a: dict) -> Report:
         which = str(a.get("area", "")).strip()
@@ -476,27 +622,36 @@ class Kit(kit.Kit):
         """From point to point of the grid: where he has been, wherever that leads there; else over ground that has been seen and has
         not refused him."""
         a, b = cell(start), cell(goal)
-        cost, back, heap, looked = {a: 0.0}, {}, [(math.dist(a, b), a)], 0
+        grid, x0, y0, wide, high, refused, shut = ground.cost, ground.x0, ground.y0, ground.wide, ground.high, ground.refused, ground.shut
+        ways = [(h, dx, dy, 1.41 if dx and dy else 1.0) for h, (dx, dy) in WAYS.items()]
+        cost, back, heap, looked, done = {a: 0.0}, {}, [(0.0, a)], 0, set()
         while heap and looked < LARGE:
             _, c = heapq.heappop(heap)
+            if c in done:
+                continue
+            done.add(c)
             looked += 1
             if c == b:
                 way = [b]
                 while way[-1] in back:
                     way.append(back[way[-1]])
                 return way[::-1]
-            for h, (dx, dy) in WAYS.items():
-                if (each := ground.step(c, h)) is None:
+            (x, y), before = c, cost[c]
+            for h, dx, dy, far in ways:  # as in `_Ground.step`; a call for each of a hundred thousand took most of the time
+                u, v = x + dx, y + dy
+                if not (0 <= u - x0 < wide and 0 <= v - y0 < high):
                     continue
-                n = c[0] + dx, c[1] + dy
-                g = cost[c] + each
-                if g < cost.get(n, math.inf):
+                g = before + grid[v - y0][u - x0] * far
+                n = u, v
+                if g < cost.get(n, math.inf) and (c, h) not in refused and not (dx and dy and (u, y) in shut and (x, v) in shut):
                     cost[n], back[n] = g, c
-                    heapq.heappush(heap, (g + math.dist(n, b), n))
+                    p, q = abs(u - b[0]), abs(v - b[1])
+                    heapq.heappush(heap, (g + (p + 0.41 * q if p > q else q + 0.41 * p), n))
         return None
 
-    def _go(self, goal: Pos, leave: bool = False) -> tuple[bool, str]:
-        """Walk to a place on this map by the arrow keys, looking all the time where he is. `leave`: it is an exit, so go on from there."""
+    def _go(self, goal: Pos, leave: bool = False, walked_only: bool = False, by_trail: bool = False) -> tuple[bool, str]:
+        """Walk to a place on this map by the arrow keys, looking all the time where he is. `leave`: it is an exit, so go on from there.
+        `walked_only`: not over ground where he has never been. `by_trail`: over that only where nothing else leads on; the same with `leave`."""
         a, w = self.atlas, self.win
         w.capture()
         if self._talking:
@@ -504,12 +659,31 @@ class Kit(kit.Kit):
         if not (a.sure and a.pos):
             return False, "没有走：程序不知道人在哪里。"
         area, start, begin = a.area, a.pos, w.now()
-        ground = _Ground(area)
-        way = self._way(ground, a.pos, goal)
+        by_trail = by_trail or leave
+
+        def look_up(p: Pos, *known) -> tuple[_Ground, list[Pos] | None]:
+            """The ground as far as it is known now, and the way over it: his old track, if that leads there and is not much longer, until
+            something has been in his way twice; and again after ENOUGH times. He may go one step beside it; two only if it has gaps, since from both sides of a wall that is
+            all the way through. Between random points of that temple, with walls that let nobody through, he arrived in 48 of 48 walks to
+            exits and 58 of 60 to other points; with two steps from the start in 29 and 30 of 48."""
+            track = _Ground(area, *known, walked=1, by_trail=by_trail, goal=cell(goal))
+            old = self._way(track, p, goal)
+            if old and (by_trail or walked_only):
+                return track, old
+            for walked in (2, 0) if by_trail else (2,) if walked_only else (0,):
+                ground = _Ground(area, *known, walked=walked, by_trail=by_trail, goal=cell(goal))
+                if way := self._way(ground, p, goal):
+                    break
+            tried = known[2] if known else 0
+            return (track, old) if old and (not way or tried >= ENOUGH or tried < 2 and _length(old) - _length(way) <= ROUND_BY) else (ground, way)
+
+        (stopped, there, before), self._stopped = self._stopped, (None, goal, 0)
+        before = before if stopped is area and math.dist(there, goal) <= BESIDE else 0  # the player has been told, and sends him again
+        ground, way = look_up(a.pos, [], set(), before)
         if not way:
-            return False, "没有走：图上找不到路。"
+            return False, "没有走：" + ("走过的绿点没有连到那里。" if walked_only else "图上找不到路。")
         at, odd = (a.pos, w.seen), 0  # where he was seen last, and when; pictures since in which he seems to be somewhere else
-        still, moved, gone, refused, tries, last = a.pos, w.now(), 0, 0, 0, a.pos  # tries: how often he has gone the last steps
+        still, moved, gone, refused, tries, last = a.pos, w.now(), 0, before, 0, a.pos  # tries: how often he has gone the last steps
         been, there, slide = set(), w.now(), [a.pos]  # been: the spots he has come to, since when no new one; slide: where he has been since he goes another way than the key says
         told = lambda: f"走了 {math.dist(start, last):.0f} 点远，离目标还有 {math.dist(last, goal):.0f} 点{long_way()}"  # noqa: E731
         planned, walked = _length(way), 0.0
@@ -525,6 +699,14 @@ class Kit(kit.Kit):
         def long_way() -> str:
             """Nobody sees him walk but those who read this."""
             return f"（绕了远路：本来约 {planned:.0f} 点，实际走了 {walked:.0f} 点）" if walked > 1.6 * planned + 150 else ""
+
+        def too_far() -> str:
+            """Why he does not go on the way that is left. "" if he does."""
+            far, new = _length(way), ground.unwalked(way)
+            if before or not refused or new < FEW or walked + far <= LONGER * planned + MORE:
+                return ""
+            self._stopped = area, goal, refused
+            return f"别的路还要走约 {far:.0f} 点，其中约 {new * STEP} 点没走过，没有去绕"
 
         def no_wall() -> None:
             """It was the game that held him: what has been taken for walls since he stands is taken back."""
@@ -562,13 +744,14 @@ class Kit(kit.Kit):
         def anew() -> bool:
             """Look the way up from where he stands."""
             nonlocal ground, way, moved
-            ground = _Ground(area, hits, {c for c in felt if math.dist(c, cell(at[0])) >= 4}, refused)
-            way = self._way(ground, at[0], goal)
+            ground, way = look_up(at[0], hits, {c for c in felt if math.dist(c, cell(at[0])) >= 4}, refused)
             moved = w.now()
             return bool(way)
 
         try:
             while w.now() - begin < LONGEST:
+                if a.areas.get(area.id) is not area and a.area is not None:
+                    return False, f"停下来了：{area.label} 和 {a.area.label} 是同一处，大地图刚并成一张。之前{told()}。"
                 if a.area is not None and a.area is not area:
                     return leave, f"{'到了' if leave else '没走到：途中换了地方，现在在'} {a.area.label}{long_way()}。"
                 if self._talking:  # before asking where he is: in 8 of 53 recorded talks that was not known
@@ -588,7 +771,7 @@ class Kit(kit.Kit):
                         if a.sure:
                             return False, f"停下来了：还在 {a.area.label}，但看不出人在画面的哪里。之前{told()}。"
                         no_wall()
-                        return False, f"停下来了：认不出现在的画面，可能进了战斗、有剧情，或者到了新地方。之前{told()}。"
+                        return False, f"停下来了：{self._lost()}。之前{told()}。"
                     w.sleep(LOOK)
                     continue
                 if odd >= ODD:
@@ -660,7 +843,7 @@ class Kit(kit.Kit):
                     refused += 1
                     area.refused.add((cell(by[0]), was))
                     if known + 1 >= len(area.refused) + len(area.blocked):  # hardly anything new: a gap that he cannot hit, two points a look
-                        self._close_gap(area, way)
+                        self._close_gap(area, way or [])
                     way, side, out = None, f"{SIDES[was // 45]}边有斜着的墙挡着，", None
                     continue
                 due = self._due(moved, w.seen)
@@ -674,11 +857,12 @@ class Kit(kit.Kit):
                     out, soon = None, here
                 if refused >= REFUSED:
                     return False, f"没走到：{side}试了 {refused} 次过不去。{told()}。"
-                if way is None and not anew():
+                if way is None and (why := too_far() if anew() else f"{'走过的绿点里' if walked_only else '图上'}没有别的路"):
                     if held and w.now() - held[3] < HOLDS:
+                        way = None
                         w.sleep(LOOK)  # is it the game that holds him? Then something comes up soon
                         continue
-                    return False, f"没走到：{side}图上没有别的路。{told()}。"
+                    return False, f"没走到：{side}{why}。{told()}。"
                 if hits and heading is not None and w.seen - since < a.late + 2 * PACE:
                     w.sleep(LOOK)  # by a wall one thing after the other: does he get on this way?
                     continue
@@ -715,6 +899,12 @@ class Kit(kit.Kit):
             return False, f"没走到：已经走了 {LONGEST:g} 秒，先停一下。{told()}。"
         finally:
             self._keys()
+
+    _stopped: tuple[Area | None, Pos, int] = None, (0, 0), 0  # where he did not go a long way round: the map, the goal, how often he had been refused
+
+    def _lost(self) -> str:
+        """Why the place is not known any more, as far as the picture tells."""
+        return "画面全黑了，可能正要开战，或者正在换地方" if self._dark else "认不出现在的画面，可能进了战斗、有剧情，或者到了新地方"
 
     def _hindered(self, c: Pos, t: float, here: Pos) -> set[int]:
         """He set out from c at this time and stands here now: which ways does he not get on from here, if that can be told?"""
@@ -774,6 +964,31 @@ class Kit(kit.Kit):
                 return True
         return False
 
+    def _make_out(self) -> str:
+        """The place is known, but not where he is in it, as at its edge when he has just come in: a few steps, until he is made out.
+        First on the way he came in, then where most of his trail lies from where the view keeps him. What was done, in words; "" if nothing."""
+        a, w = self.atlas, self.win
+        if a.pos:
+            return ""
+        w.capture()
+        if self._talking or not a.sure or a.pos:
+            return ""
+        area, first, (x, y) = a.area, a._left[2] if a._left else None, cell((a.view[0] + FEET[0], a.view[1] + FEET[1]))
+        trail = {h: sum((x + dx * i, y + dy * i) in area.trail for i in range(1, 13)) for h, (dx, dy) in WAYS.items()}
+        lost = lambda: a.sure and a.area is area and not a.pos and not self._talking  # noqa: E731
+        gone = []
+        for h in sorted((180, 0, 90, 270, 135, 225, 45, 315), key=lambda h: (h != first, -trail[h]))[:TURNED]:
+            if not lost():
+                break
+            gone.append(SIDES[h // 45])
+            self._keys(KEYS[h])
+            end = w.now() + SHOWS
+            while w.now() < end and lost():
+                w.sleep(LOOK)
+            self._keys()
+            w.sleep(a.late + 2 * PACE)
+        return f"先往{'、'.join(gone)}走了几步，{'还是没看出人在哪里' if lost() else '好看出人在哪里'}。"
+
     def _place(self, x: float, y: float) -> tuple[Area, Pos] | None:
         """What a point of the map shown last stands for."""
         if not self._shown:
@@ -786,13 +1001,143 @@ class Kit(kit.Kit):
         if not found:
             return Report("没有走：请先用 view_map 看大地图。", ok=False)
         area, p = found
+        shown = self._make_out() if area is self.atlas.area else ""
         if area is not self.atlas.area:
             return Report(f"没有走：上一次看的是 {area.label} 的大地图，人不在那里。", ok=False)
-        return self._told_walk(*self._go(p))
+        if not a.get("walked_only"):
+            ok, text = self._go(p)
+            return self._told_walk(ok, shown + text)
+        goal = middle(min(area.trail, key=lambda c: math.dist(middle(c), p), default=cell(p)))
+        if self.atlas.pos and self._round(area, goal, set()):
+            return self._journey(area, goal, "", shown + "绿点隔着墙，从别的大地图绕过去。")
+        ok, text = self._go(goal, walked_only=True)
+        off = math.dist(goal, p)
+        return self._told_walk(ok, shown + text + (f"这是离选的位置最近的绿点，相差 {off:.0f} 点。" if ok and off > NEAR else ""))
 
     def _told_walk(self, ok: bool, text: str) -> Report:
         self.settle()
         return Report(text, ok=ok)
+
+    def _gone(self, a: tuple[Pos, Pos | None], heading: int) -> float:
+        """How many px he has got on this way since then (view, place). The view tells it also where a wall hides him; only where it
+        stands still, at the edge of a map, it takes him."""
+        (x, y), (u, v) = a[0], self.atlas.view
+        if (x, y) == (u, v) and a[1] and self.atlas.pos:
+            (x, y), (u, v) = a[1], self.atlas.pos
+        dx, dy = WAYS[heading]
+        return ((u - x) * dx + (v - y) * dy) / math.hypot(dx, dy)
+
+    def _walk_along(self, a: dict) -> Report:
+        """Hold the arrows; where something holds him up, a little to one side or the other, and on the same way."""
+        at, w = self.atlas, self.win
+        h = next((h for h, ks in KEYS.items() if set(ks) == {k for one in a["keys"] for k in one.split("+")}), None)
+        if h is None:
+            return Report("没有走：keys 要填一个方向键，或者相邻的两个。", ok=False)
+        w.capture()
+        if self._talking or not at.sure:
+            return Report("没有走：" + ("对话框开着。" if self._talking else "认不出现在的画面，看不出有没有被挡住。"), ok=False)
+        here = lambda: (at.view, at.pos)  # noqa: E731
+        area, begin, seconds = at.area, w.now(), max(0.1, min(kit.MAX_HOLD, a["seconds"]))
+        up, down = sorted(((h + 90) % 360, (h - 90) % 360), key=lambda s: WAYS[s][1])  # up the screen first: that helped 23 of 26 times, the other way 10 of 18
+        far, leg, best, since, gone = 0.0, here(), 0.0, begin, 0  # far: before this leg; best: on it, since when no more
+        sets_out = True  # the arrows have just been pressed: it takes a moment until he goes
+        left: list[tuple[int, int]] | None = None  # what is still to be tried here; None: nothing in his way
+        off, shut, asides, end = 0.0, set(), [], ""  # off: px towards `up` from where he was held up
+
+        def aside(px: float) -> None:
+            """So far towards `up`, or the other way if it is less than 0."""
+            nonlocal off
+            side, n = up if px > 0 else down, abs(px) / (STEP * math.hypot(*WAYS[h]))
+            self._keys(KEYS[side])
+            w.sleep(max(n, 1.3) * PACE)
+            self._keys()
+            w.sleep(at.late + 2 * PACE)
+            moved = self._gone(leg, up)
+            if abs(moved - off) < abs(px) / 2:
+                shut.add(side)
+            off = moved
+
+        try:
+            self._keys(KEYS[h])
+            while not end:
+                w.sleep(LOOK)
+                gone = 0 if at.sure else gone + 1
+                if self._talking:
+                    end = "对话框打开了"
+                elif at.sure and at.area is not area:
+                    end = f"换了地方，现在在 {at.area.label}" if at.areas.get(area.id) is area else f"{area.label} 和 {at.area.label} 是同一处，大地图刚并成一张"
+                elif gone >= GONE:
+                    end = self._lost()
+                if end:
+                    break
+                if gone:
+                    continue
+                now = self._gone(leg, h)
+                if now > best:
+                    best, since, sets_out = now, w.now(), False
+                if left is not None and best >= FREED:
+                    asides.append(f"往{SIDES[(up if off > 0 else down) // 45]} {abs(off):.0f} 点")
+                    left = None
+                if w.now() - begin >= seconds:
+                    return self._told_along(h, far + best, asides, "时间到了")
+                if w.now() - since <= (SLOW if sets_out else HELD_UP):
+                    continue
+                self._keys()
+                if left is None:  # here something is in his way
+                    far, leg, best, off = far + best, here(), 0.0, 0.0
+                    shut, left = set(), [(s, n) for n in ASIDE for s in (up, down)]
+                while left and left[0][0] in shut:
+                    left.pop(0)
+                if not left:
+                    if abs(off) > STEP:
+                        aside(-off)
+                    return self._told_along(h, far + best, asides, f"前面有东西挡着，往{SIDES[up // 45]}、{SIDES[down // 45]}让开也过不去")
+                side, n = left.pop(0)
+                aside(n * STEP * math.hypot(*WAYS[h]) * (1 if side == up else -1) - off)
+                best, since, sets_out = max(0.0, self._gone(leg, h)), w.now(), True
+                if not self._talking:
+                    self._keys(KEYS[h])
+        finally:
+            self._keys()
+        return self._told_along(h, far + best, asides, end, stop=end)
+
+    def _told_along(self, h: int, far: float, asides: list[str], end: str, stop: str = "") -> Report:
+        self._keys()
+        self.settle()
+        text = f"朝{SIDES[h // 45]}走了 {far:.0f} 点。" + (f"途中 {len(asides)} 次被挡住，让开后接着走：{'、'.join(asides)}。" if asides else "")
+        return Report(f"{text}停下来是因为{end}。", ok=bool(stop) or far >= STEP, stop=stop)
+
+    def _piece(self, area: Area, p: Pos) -> int | None:
+        """Which piece of his track on this map this place lies on. None: it is not beside any."""
+        if self._parts.get(area.id, (-1,))[0] != len(area.trail):
+            self._parts[area.id] = len(area.trail), _pieces(area)
+        x, y = cell(p)
+        near = [c for dx in range(-3, 4) for dy in range(-3, 4) if (c := (x + dx, y + dy)) in area.trail]
+        return self._parts[area.id][1][min(near, key=lambda c: math.dist(c, (x, y)))] if near else None
+
+    def _round(self, goal: Area, spot: Pos | None, tried: set[tuple[int, Pos]]) -> tuple[Pos, int, int] | None:
+        """As `_next`, but to this place in the area, and only by his old tracks: also out of a map and back into it, where a wall is between.
+        None: he need not, or cannot. Real: in a temple of three levels each has parts that only the stairs of another one lead to. He went
+        3700 px, most of the way to such a place, and then to and fro before the wall."""
+        at = self.atlas
+        start, end = (at.area.id, self._piece(at.area, at.pos)), spot and self._piece(goal, spot)
+        if start[1] is None or spot and end is None or start == (goal.id, end):
+            return None
+        if at.area is goal and spot and (way := self._way(_Ground(goal, walked=2), at.pos, spot)) and _length(way) < NEAR_BY:
+            return None  # more likely a gap in his track than a wall
+        line, first = [start], {start: None}
+        for one in line:
+            i, piece = one
+            area = at.areas[i]
+            if i == goal.id and (not spot or piece == end):
+                return first[one]
+            exits = [(c, to, q) for c, (to, q) in area.exits.items() if to in at.areas and (i, c) not in tried and self._piece(area, middle(c)) == piece]
+            for c, to, q in sorted(exits, key=lambda e: (e[0] in area.back, math.dist(middle(e[0]), at.pos) if one == start else 0)):  # noqa: B023
+                there = to, self._piece(at.areas[to], q)
+                if there[1] is not None and there not in first:
+                    line.append(there)
+                    first[there] = (c, to, 1) if one == start else (*first[one][:2], first[one][2] + 1)
+        return None
 
     def _next(self, goal: int, tried: set[tuple[int, Pos]]) -> tuple[Pos, int, int] | None:
         """The exit to take next on the way to this area, where it leads, and how many exits there are on that way. One he has gone through before one where he only came
@@ -813,7 +1158,9 @@ class Kit(kit.Kit):
     def _travel(self, a: dict) -> Report:
         at, name = self.atlas, a["place"].strip()
         self.win.capture()
-        if not (at.sure and at.pos):
+        if self._talking:
+            return Report("没有走：对话框开着。", ok=False)
+        if not at.sure:
             return Report("没有走：程序不知道人在哪里。", ok=False)
         goal: Pos | None = None
         area = self._find(name)
@@ -823,25 +1170,41 @@ class Kit(kit.Kit):
             goal = area.marks[name] if area else None
         if area is None:
             return Report(f"没有走：没有叫“{name}”的标记或地方。", ok=False)
-        said, tried = "", set()
+        said = self._make_out()
+        if not (at.sure and at.pos):
+            return self._told_walk(False, said + ("停下来了：对话框打开了。" if self._talking else "没有走：程序不知道人在哪里。"))
+        return self._journey(area, goal, name, said)
+
+    def _journey(self, area: Area, goal: Pos | None, name: str, said: str) -> Report:
+        """To this area, or to a place in it, which `name` stands for: from map to map."""
+        at, tried, taken = self.atlas, set(), set()
         shut: tuple[str, int] | None = None  # the place he has not got to from here, and how many exits the way through it had
-        while at.area is not area:
-            here, hop = at.area, self._next(area.id, tried)
+        while at.area is not area or goal and at.pos and self._round(area, goal, tried):
+            if at.areas.get(area.id) is not area:  # it has just turned out to be of the same place as another map
+                area = self._find(str(area.id)) or at.area
+                if goal and name not in area.marks:
+                    return self._told_walk(False, said + "停下来了：两张大地图刚并成一张，请再用 view_map 看一次。")
+                goal = area.marks[name] if goal else None
+                continue
+            here, hop = at.area, self._round(area, goal, tried) or self._next(area.id, tried)
             if hop is None:
                 return self._told_walk(False, f"{said}没走到：别的出口也不知道了。" if said else f"没有走：还不知道从 {here.label} 怎么去 {area.label}。")
             c, to, exits = hop
+            if (here.id, c) in taken:  # round in a circle: the maps are not as they were thought to be
+                tried.add((here.id, c))
+                continue
+            taken.add((here.id, c))
             if shut and exits > shut[1]:  # the player would find him in places he never asked for: from one beside it he went two back
                 return self._told_walk(False, f"{said}停在 {here.label}：去 {shut[0]} 的出口没走通，别的路要多绕几个地方，没有去绕。")
+            label = at.areas[to].label
             ok, text = self._go(middle(c), leave=True)
             there = at.area is area
             said += text
-            if at.sure and at.area is not here and not at.pos and not self._talking:  # a step or two on, then he is known
-                self._keys(KEYS[here.heads.get(c, 0)])
-                self.win.sleep(5 * LOOK)
-                self._keys()
+            if at.area is not here:
+                said += self._make_out()
             self.settle()
             if not (at.sure and at.pos and at.area) or self._talking or len(tried) >= DOORS:
-                if there or at.sure and at.area is area:  # a story may begin at the door
+                if (there or at.sure and at.area is area) and not (goal and at.sure and at.pos and self._round(area, goal, tried)):  # a story may begin at the door
                     if goal and not (at.sure and at.pos):
                         return self._told_walk(False, said + "停下来了：到了那里，还没走到标记。")
                     break
@@ -849,7 +1212,7 @@ class Kit(kit.Kit):
                 return self._told_walk(False, said + ("" if "停下来了" in said or "没" in said else why))
             if at.area is here:  # not through this one
                 tried.add((here.id, c))
-                shut = at.areas[to].label, exits
+                shut = label, exits
                 if "没有出去" in text and any(i == to and q != c for q, (i, _) in here.exits.items()):
                     here.shut(c)
                     at._touch(here)
@@ -858,7 +1221,7 @@ class Kit(kit.Kit):
                 if at.area.id != to:
                     tried.add((here.id, c))
         if goal:
-            ok, text = self._go(goal)
+            ok, text = self._go(goal, by_trail=True)
             return self._told_walk(ok, said + text)
         return self._told_walk(True, said or f"已经在 {area.label}。")
 
@@ -896,18 +1259,24 @@ class Kit(kit.Kit):
 
     def tools(self) -> list[Tool]:
         spot = {"x": NUM, "y": NUM}
-        return [
+        tools = [
             *super().tools(),
-            Tool("read_dialogue", "读对话", f"把开着的对话一句句读完：每句等字出齐、黄色小花出现，留下画面，再按一次空格。各句和中途出现的橙色提示（如“得到……”）按顺序给你看。对话框消失 wait 秒没有再出现（不填是 {AWAIT:g}，最多 {LONGEST_WAIT:g}）就停。"
+            Tool("read_dialogue", "读对话", f"把开着的对话一句句读完：每句等字出齐、黄色小花出现，留下画面，再按一次空格。各句和中途出现的橙色提示（如“得到……”）按顺序给你看。对话框消失 wait 秒没有再出现（不填是 {AWAIT:g}，最多 {LONGEST_WAIT:g}）就停；中间画面全黑时重新算起，最多为此多等 {LONGEST_WAIT:g} 秒。"
                  f"字不再增加后 {TYPED:g} 秒还没有小花、提示 {TYPED:g} 秒不消失、按了空格翻不过去，或翻满 most 句（不填是 {MOST}，也是上限），也会停下来说明是哪一种。没有小花就不按键。它不会去搭话：开始时没有对话框，等 wait 秒，等不到就不按键。",
                  {"wait": NUM, "most": INT}, self._read_dialogue, [], move=True),
             Tool("view_map", "看地图", "看走过的地方拼成的大地图，和画面上看到的一样，只是缩小了。绿点是走过的地方，红点是走不过去的地方，黄点是现在的位置，蓝点是出口。不填 area 就看现在这里的，也可以写别处的名字或编号。",
                  {"area": STR}, self._view, [], picture=lambda: self._large),
-            Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。优先沿走过的地方走，没走过的地方直接朝那边走，被挡住会绕，挡得越多越只走走过的地方，绕不过去，或者来回走了一阵都没走到新的地方，就停下来，说明哪一边过不去。对话框打开、看不出人在哪里、认不出画面（如进了战斗）或换了地方也会停，并说明是哪一种；被对话框或认不出的画面打断时，人停住那一阵记下的红点会撤掉。对话框开着时不走。", spot, self._walk_on_map, move=True),
-            Tool("travel_to", "前往", "前往一个标记，或者一个已经起了名字的地方，沿走过的路和出口走，可以隔着好几个地方。一个出口走不通时，只换不用多绕地方的出口；没有就停在那里，说明是去哪里的出口没走通。中途停下的情形和 walk_on_map 一样。", {"place": STR}, self._travel, move=True),
+            Tool("walk_on_map", "按地图走", "走到上一张 view_map 大地图上的某个位置。优先沿走过的地方走，没走过的地方直接朝那边走，被挡住会绕，挡得越多越只走走过的地方。被挡住后，剩下的路加上已经走的比原来远两倍多、又要经过没走过的地方，就停下来，说明还要走多远、有多少没走过；紧接着再去同一处就不这样停，会一直试。绕不过去，或者来回走了一阵都没走到新的地方，就停下来，说明哪一边过不去。会离别的出口远一点，除非要去的就在出口旁边。开始时看不出人在哪里，就先朝几个方向各走几步认人，并说明。对话框打开、看不出人在哪里、认不出画面（如进了战斗）或换了地方也会停，并说明是哪一种；被对话框或认不出的画面打断时，人停住那一阵记下的红点会撤掉。对话框开着时不走。"
+                 "walked_only 填 true 就只沿绿点走，不试没走过的地方：走到离所选位置最近的绿点，报告相差多少；绿点连不过去就不走。",
+                 {**spot, "walked_only": {"type": "boolean"}}, self._walk_on_map, ["x", "y"], move=True),
+            Tool("walk_along", "沿路走", f"按住方向键朝一个方向走，最多 seconds 秒（上限 {kit.MAX_HOLD:g}），keys 和 hold_keys 一样填。和 hold_keys 不同的是：被墙或别的东西挡住时，它往两旁让开一点（先试画面上靠上的一边，约 {ASIDE[0] * 11}、{ASIDE[1] * 11}、{ASIDE[2] * 11} 点），再接着朝原方向走。"
+                 "两旁都试过还过不去就停，回到被挡住的地方附近。它只认这一个方向，不会自己拐弯；让开时可能走进旁边的岔口。对话框打开、换了地方、认不出画面（如进了战斗）也会停。报告走了多远、在哪一边让开过几次、为什么停。",
+                 {"keys": {"type": "array", "items": {**STR, "enum": ["up", "down", "left", "right"]}}, "seconds": NUM}, self._walk_along, move=True),
+            Tool("travel_to", "前往", "前往一个标记，或者一个已经起了名字的地方，沿走过的路和出口走，可以隔着好几个地方。有绿点连过去就沿绿点走，绕远也不抄没走过的近路；绿点断开或被挡住的地方，才试没走过的。一个出口走不通时，只换不用多绕地方的出口；没有就停在那里，说明是去哪里的出口没走通。看不出人在哪里时（如刚进来站在边上），先走几步认人。中途停下的情形和 walk_on_map 一样。", {"place": STR}, self._travel, move=True),
             Tool("mark_place", "做标记", "给大地图上的一个位置起名记住：人所在的地方，或当前画面里的 (x, y)。", {"name": STR, **spot}, self._mark, ["name"], picture=False),
             Tool("name_area", "给地方命名", "给现在这张大地图起名。", {"name": STR}, self._name, picture=False),
             Tool("other_place", "另一处", "告诉程序：人现在所在的地方不是它报的那一处，只是画面一样。place 写这一处的名字：已经有一处画面一样的叫这个名字（或编号），就改认作它；没有就另开一张大地图，绿点和红点照抄，标记不抄。刚才走进来的那个出口改成通到这一处。"
                  "exits 写原来那张图上还有哪些出口其实属于这一处，填它们通到的地方的名字或编号，会移过来，对面回来的出口也跟着改；不填就不移。",
                  {"place": STR, "exits": {"type": "array", "items": STR}}, self._other, ["place"], picture=False),
         ]  # fmt: skip
+        return [dataclasses.replace(t, do=self._with_news(t.do)) if t.move else t for t in tools]
