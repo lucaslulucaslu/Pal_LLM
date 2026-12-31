@@ -1,8 +1,12 @@
 """The engineer's workshop: what its scripts may do, and what a change has to pass. On a tiny program of its own."""
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +15,7 @@ import pytest
 from engineer import job, lab
 from engineer import judge as judges
 from engineer import season as seasons
-from engineer.agent import Engineer, _begun, hand_over
+from engineer.agent import GRACE, Engineer, _begun, hand_over
 from engineer.cage import _inside
 from engineer.job import Verdict, Workshop, health
 from pal_llm import games
@@ -187,6 +191,75 @@ def test_a_test_that_fails_anyway_does_not_hold_up_a_change(shop):
     assert not v.ok and "原有的测试有 1 项不再通过：games/toy/tests/test_eyes.py::test_black" in v.text, v.text
 
 
+def of_another_game(shop):
+    for root in (shop.base, shop.code):
+        p = root / "games/other/tests/test_other.py"
+        p.parent.mkdir(parents=True)
+        p.write_text("def test_other():\n    assert False\n")
+    return "games/other/tests/test_other.py::test_other"
+
+
+def test_a_change_in_one_game_leaves_out_the_tests_of_the_others(shop):
+    """A check took a quarter of an hour and more, most of it with the tests of games the change could not touch."""
+    other = of_another_game(shop)
+    change(shop, 95)
+    v = shop.check()
+    assert v.ok and "别的游戏的 1 项测试没有跑" in v.text and other not in v.text and "原有的 2 项测试都通过" in v.text, v.text
+    (shop.code / "tests/test_more.py").write_text("def test_more():\n    pass\n")  # for everybody
+    v = shop.check()
+    assert v.ok and "没有跑" not in v.text and f"不算在你头上：{other}" in v.text, v.text
+
+
+def test_large_runs_of_tests_take_turns(shop, tmp_path, monkeypatch):
+    """Two engineers, each with a game of its own, slowed each other down."""
+    shops, now, seen = (shop, Workshop(shop.project, shop.runs, "toy", tmp_path / "second")), [], []
+
+    def pytest(who):
+        def run(*what, code, timeout):
+            now.append(who)
+            seen.append(set(now))
+            time.sleep(0.2)
+            now.remove(who)
+            return 0, ""
+
+        return run
+
+    for who, s in enumerate(shops):
+        monkeypatch.setattr(s, "pytest", pytest(who))
+
+    def both(n):
+        seen.clear()
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda s: s.test([f"tests/test_a.py::test_{i}" for i in range(n)], s.code), shops))
+        return {0, 1} in seen
+
+    monkeypatch.setattr(job, "MANY", 8)
+    assert both(8) and not both(9) and len(seen) == 8
+
+
+def test_nobody_waits_for_a_program_that_is_gone(tmp_path):
+    lock = tmp_path / "workshop" / "tests.lock"
+    code = f"import sys, time\nsys.path.insert(0, {str(Path(job.__file__).parents[1])!r})\nfrom pathlib import Path\nfrom engineer.job import turn\nwith turn(Path({str(lock)!r}), 0):\n    print('mine', flush=True)\n    time.sleep(60)"
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    try:
+        assert p.stdout.readline().strip() == b"mine"
+        with job.turn(lock, 0.1) as free:
+            assert not free  # and goes on all the same
+    finally:
+        p.kill()
+        p.wait()
+    with job.turn(lock, 5) as free:
+        assert free
+
+
+def test_a_run_started_by_hand_takes_its_turn_too(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(job, "WAIT", 0.1)
+    command = [sys.executable, "-c", "print('ran'); raise SystemExit(3)"]
+    assert job.main(command, tmp_path) == 3 and capfd.readouterr() == (f"ran{os.linesep}", "")
+    with job.turn(tmp_path / job.LOCK, 0):
+        assert job.main(command, tmp_path) == 3 and "not waiting" in capfd.readouterr().err
+
+
 def test_names_of_tests_may_hold_anything(shop):
     names = "tests/test_names.py"
     text = "import pytest\n\n\n@pytest.mark.parametrize('x', ('中文', 'a/b', 'c\\\\d', 'e f'))\ndef test_it(x):\n    assert x in ('中文', 'a/b')\n"
@@ -320,6 +393,36 @@ def allowed(engineer, tool, **a) -> bool:
 
     out = anyio.run(engineer._stay_inside, {"tool_name": tool, "tool_input": a, "cwd": str(engineer.shop.dir)}, None, None)
     return out == {}
+
+
+def test_the_engineer_runs_the_tests_of_other_games_only_when_asked_for_them(engineer):
+    of_another_game(engineer.shop)
+    said = engineer._tests({})
+    assert said.startswith("2 项里 0 项没过。") and "别的游戏的 1 项没有跑" in said, said
+    assert engineer._tests({"only": "test_other"}).startswith("1 项里 1 项没过。")
+
+
+@pytest.mark.parametrize("passed, late, stopped", ((True, 1, False), (True, GRACE * 60 + 1, True), (False, 1, True), ("then changed", 1, True), (False, -9, False)))
+def test_a_change_that_has_passed_is_not_lost_when_the_time_is_up(engineer, passed, late, stopped):
+    import anyio
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    class Client:
+        interrupted = False
+
+        async def receive_response(self):
+            yield AssistantMessage(content=[TextBlock("过关了，来交代结果。")], model="x")
+
+        async def interrupt(self):
+            self.interrupted = True
+
+    change(engineer.shop, 95)
+    engineer.verdict, engineer.checked = Verdict(bool(passed), []), engineer.shop.diff()
+    if passed == "then changed":
+        change(engineer.shop, 96)
+    client = Client()
+    stop = anyio.run(engineer._follow, client, time.time() - late)
+    assert bool(stop) == client.interrupted == stopped
 
 
 def test_file_tools_stay_in_the_workshop(engineer, tmp_path):

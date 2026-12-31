@@ -5,6 +5,10 @@
     workshop/<game>/<time>/scratch   scripts for looking into things
     workshop/<game>/<time>/before    the files that were replaced, for the way back
 
+Large runs of tests take turns, whoever starts them. For one that is started by hand:
+
+    python -m engineer.job <command>      runs the command when nobody else is running many tests
+
 What it recognises in a picture is compared with what it recognised before. Anything new, and any large change, is put to
 somebody who sees only the pictures (judge.py)."""
 
@@ -21,6 +25,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +48,8 @@ CHANGED_SHARE = 0.03  # a repair that makes the program see more than this share
 NEW_AT_ONCE = 4  # new questions about a picture in one change
 SLOWER = 2.0
 ROUND, ALONE = 400, 120  # s for many tests at once, and for one that may never end; at low priority they run on the slow cores of the PC, three times slower
+MANY, WAIT = 100, 900  # so many tests wait until no other game's engineer is running as many, but no longer than this (s)
+LOCK = "workshop/tests.lock"
 QUIET = 0x4000 | 0x08000000 if os.name == "nt" else 0  # below normal priority, no console window: a game may be running
 
 
@@ -55,6 +62,38 @@ class Verdict:
     @property
     def text(self) -> str:
         return ("通过。" if self.ok else "没有通过。") + "\n" + "\n".join(self.lines)
+
+
+def _lock(f, on: bool = True) -> bool:
+    try:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def turn(file: Path, wait: float):
+    """One at a time, whichever program asks: two games were played side by side, their engineers ran all tests at once, and both
+    waited a quarter of an hour. The lock goes with the program that holds it, even if that is killed. Yields whether it was free in time."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a+b") as f:
+        end = time.time() + wait
+        while not (mine := _lock(f)) and time.time() < end:
+            time.sleep(0.5)
+        try:
+            yield mine
+        finally:
+            if mine:
+                _lock(f, False)
 
 
 class Workshop:
@@ -108,6 +147,14 @@ class Workshop:
         where = [(file.replace("\\", "/").partition(f"{root.name}/")[2], name) for file, _, name in found]  # a name may hold slashes of its own
         return [f"{file}::{name}" for file, name in where]
 
+    def concerned(self, ids: list[str]) -> list[str]:
+        """Those of these tests that the change can have an effect on. No game uses the program of another, so a change in the folder
+        of this one leaves out the tests of the others; a change in anything they share does not."""
+        mine = f"games/{self.game}/"
+        if any(not f.startswith(mine) for f in self.changed()):
+            return ids
+        return [i for i in ids if i.startswith(mine) or not re.match(r"games/[^/]+/", i)]
+
     def test(self, ids: list[str], tests: Path, code: Path | None = None, parts: int = 4) -> tuple[list[str], str]:
         """Run tests from one copy of the program on another. Returns (names of those that failed, output).
 
@@ -142,8 +189,9 @@ class Workshop:
             return failed, text
 
         groups = [ids[i::parts] for i in range(min(parts, len(ids)))]
-        with ThreadPoolExecutor(max(1, len(groups))) as pool:
-            done = list(pool.map(some, groups))
+        with turn(self.project / LOCK, WAIT) if len(ids) > MANY else nullcontext():
+            with ThreadPoolExecutor(max(1, len(groups))) as pool:
+                done = list(pool.map(some, groups))
         failed = {i for bad, _ in done for i in bad}
         return [i for i in ids if i in failed], "\n".join(text for _, text in done if text)
 
@@ -259,7 +307,10 @@ class Workshop:
             if mine + "manual.md" in files:
                 return Verdict(True, [*lines, "只改了说明，没有要测的。"])
             return Verdict(False, ["只改了测试，程序本身没有改。"])
-        old, now = self.test_ids(self.base), self.test_ids(self.code)
+        every = self.test_ids(self.base)
+        old, now = self.concerned(every), self.concerned(self.test_ids(self.code))
+        if others := len(every) - len(old):
+            lines.append(f"只改了这个游戏，别的游戏的 {others} 项测试没有跑。")
         if outdated:
             if not games.load(self.game).grow or len(outdated) > 3 or any(not i.startswith(mine) or i not in old for i in outdated):
                 return Verdict(False, [*lines, f"outdated 里最多写三项，要是 {mine}tests 里原有的测试，而且这个游戏的工具还在扩建。"])
@@ -333,3 +384,14 @@ def health(run: Path, failed: tuple[str, ...], tools: set[str] | None = None) ->
     broken = sum(e["type"] == "call" and e["tool"] == "tell_engineer" and e["args"].get("kind") == "broken" for e in events)
     per = 100 / max(1, len(done))
     return {"actions": len(done), "failed": round(bad * per, 2), "broken": round(broken * per, 2)}
+
+
+def main(command: list[str], project: Path = HERE.parent) -> int:
+    with turn(project / LOCK, WAIT) as free:
+        if not free:
+            print(f"Somebody else has been running tests for {WAIT / 60:g} minutes: not waiting any longer.", file=sys.stderr, flush=True)
+        return subprocess.run(command).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

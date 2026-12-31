@@ -36,6 +36,7 @@ from .judge import model_judge
 STR, NUM, INT = {"type": "string"}, {"type": "number"}, {"type": "integer"}
 PAST = 15  # how many earlier jobs it gets to know about
 TRIES = 3  # then a message is given up
+GRACE = 5  # minutes to finish in, for a change that has passed when the time is up
 FILE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write"]
 
 SYSTEM_PROMPT = """\
@@ -63,7 +64,7 @@ SYSTEM_PROMPT = """\
 - run_script 运行 scratch/ 里的脚本。脚本里可以 from lab import runs, events, action, frames, frame, state_before, sheet, keep，也可以 import pal_llm 和 games.{id}，用到的是你改过的副本。\
 脚本要在一分钟左右跑完。print 的内容会给你看；存到 scratch/ 的图片可以用 Read 打开。
 - usage 统计玩家在一次录像里把动作花在哪些工具上、哪些步骤一再重复。
-- run_tests 跑测试。check 是正式的关卡：原有的测试、新的测试、以前所有录像的对照都要过。过了关才会换给玩家用。
+- run_tests 跑测试；只改了这个游戏时，别的游戏的测试不用跑，它会自己略过。check 是正式的关卡：原有的测试、新的测试、以前所有录像的对照都要过。过了关才会换给玩家用。
 - 全部弄完后用 finish 交代每一条的结果，一次交代完。
 
 # 工具包
@@ -165,11 +166,13 @@ class Engineer:
         return _short(out or "（没有输出）") + (f"\n退出码 {rc}" if rc else "")
 
     def _tests(self, a: dict) -> str:
-        ids = [i for i in self.shop.test_ids(self.shop.code) if a.get("only", "") in i]
+        every = [i for i in self.shop.test_ids(self.shop.code) if a.get("only", "") in i]
+        ids = self.shop.concerned(every) or every  # unless it asks for those of another game by name
         if not ids:
             return "没有这样的测试，或者测试文件读不进来。\n" + self.shop.pytest("--collect-only", str(self.shop.code / "tests"), str(self.shop.code / "games" / self.shop.game))[1][-1500:]
         failed, out = self.shop.test(ids, self.shop.code)
-        return f"{len(ids)} 项里 {len(failed)} 项没过。" + _short("\n" + out if failed else "")
+        left = f"别的游戏的 {len(every) - len(ids)} 项没有跑，这次的改动碰不到它们。" if len(every) > len(ids) else ""
+        return f"{len(ids)} 项里 {len(failed)} 项没过。{left}" + _short("\n" + out if failed else "")
 
     def _usage(self, a: dict) -> str:
         return lab.usage(a["run"])
@@ -181,12 +184,16 @@ class Engineer:
         note = "\n下面是这些画面，请亲眼核对：看法变了的是不是都变对了，和别人看法不一样的是谁错了。" if self.verdict.picture else ""
         return _content(_short(self.verdict.text) + note, self.verdict.picture)
 
+    def _passed(self) -> bool:
+        """Has the program, as it is now, passed the gate?"""
+        return bool(self.verdict and self.verdict.ok and self.checked == self.shop.diff())
+
     def _finish(self, a: dict) -> str:
         ids = {x["id"] for x in self.list}
         given = {x["id"]: x for x in a["answers"] if x["id"] in ids}
         if missing := ids - set(given):
             return f"还没有交代第 {'、'.join(map(str, sorted(missing)))} 条。"
-        if self.shop.changed() and (not self.verdict or not self.verdict.ok or self.checked != self.shop.diff()):
+        if self.shop.changed() and not self._passed():
             return "程序改过了，但最后这个样子还没有通过 check。先 check；实在过不了，就把改动还原再 finish。"
         if any(x["done"] for x in given.values()) and not self.shop.changed():
             return "说处理好了，可是程序没有改动。"
@@ -294,7 +301,8 @@ class Engineer:
                 self._write("cost", usd=m.total_cost_usd, usage=m.usage)
                 if m.is_error and not stop:
                     stop = str(m.result or m.subtype)
-            if not stop and time.time() > end:
+            # Twice a change had just passed when the time was up, and was lost: nobody had said what became of the messages.
+            if not stop and (late := time.time() - end) > 0 and (late > 60 * GRACE or not self._passed()):
                 stop = f"{self.minutes:g} 分钟用完了"
                 await client.interrupt()
         if stop:
