@@ -2,7 +2,7 @@
 
 让 AI **只看屏幕**玩电脑游戏，从标题画面玩到通关，并把整个过程录下来。不读内存、不读游戏文件、不查攻略。玩家可以是 Claude、GPT 或 Gemini，各用各家的订阅。
 
-*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice, and the 2023 RPG 逸剑风云决 (Wandering Sword) once, there starting with nothing but keys and mouse; 仙剑奇侠传三 (Chinese Paladin 3, 2003) is being played now. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
+*An agent that plays computer games from screen pixels alone: no memory reading, no game files, no walkthrough. It has played the 1995 Chinese RPG 仙剑奇侠传 (The Legend of Sword and Fairy) from the title screen to the ending, twice, and the 2023 RPG 逸剑风云决 (Wandering Sword) once, there starting with nothing but keys and mouse; 仙剑奇侠传三 (Chinese Paladin 3, 2003) and 新仙剑奇侠传, the 2001 remake of the first game, are being played now. Claude, GPT and Gemini can all play, each on its own subscription, and compete: in Balatro on the same set of seeds, in Chinese Parents (中国式家长) by raising the same newborn child up to the college entrance exam. In a game it does not know it starts with nothing but keys and mouse, while a second agent, the "engineer", builds and repairs its tools from the recordings. Windows 11 only; the documentation is in Chinese.*
 
 ![Claude 在玩《仙剑奇侠传》：左边是游戏，右上是小地图，右下是对话，底部一排是笔记本](docs/playing.jpg)
 
@@ -16,7 +16,7 @@
 
 ## 玩成了什么
 
-截至 2026 年 12 月 29 日：
+截至 2026 年 12 月 30 日：
 
 | 游戏 | 开始时有什么 | 结果 |
 |---|---|---|
@@ -25,7 +25,8 @@
 | 《仙剑奇侠传》，从零再来 | 只有按键和鼠标 | 三个小时玩到苏州的比武招亲，考试到此为止 |
 | 《逸剑风云决》 | 只有按键和鼠标 | **通关**，简单难度。录了约 39 小时，约两万六千五百个动作，玩家按 API 价折合约 $1,120 |
 | 《仙剑奇侠传三》，试玩 | 只有按键和鼠标。玩起来以后，我们写了拼地图和按地图走路的工具，其余工具由工程师边玩边做 | 录了 17 小时，约一万二千个动作，打赢唐门的唐节、唐升，走到九顶山，然后收起来重新开始 |
-| 《仙剑奇侠传三》，正式录像 | 试玩里做好的工具包 `games/pal3/`；笔记本、地图和存档清空，从标题画面重来 | **正在玩**，2026 年 12 月 29 日开始，目标是通关。先录过 4 小时，雪见的武器拖影一直留在画面上，修好以后换成 1600x1200 的大画面又从头开始 |
+| 《仙剑奇侠传三》，正式录像 | 试玩里做好的工具包 `games/pal3/`；笔记本、地图和存档清空，从标题画面重来 | **正在玩**，2026 年 12 月 29 日开始，目标是通关。到 30 日晚上录了约 27 小时，约一万四千五百个动作，过了九顶山、霹雳堂总舵和古藤林，走到蜀山故道。这之前先录过 4 小时，雪见的武器拖影一直留在画面上，修好以后换成 1600x1200 的大画面又从头开始 |
+| 《新仙剑奇侠传》（2001 年重制版） | 只有按键和鼠标。开玩四十多分钟后，换上我们写的拼地图和按地图走路的工具，以后由工程师接着修，其余工具也由工程师边玩边做 | **正在玩**，2026 年 12 月 30 日开始，目标是通关，从头到尾录像 |
 | 《小丑牌》（Balatro） | 几样通用的工具，三家的模型同场比赛 | **9 个模型里有 7 个通关过**，39 局赢了 24 局。GPT-6.2 Sol 从最低难度一路赢到最高，八局全胜，见[战绩](#让几个模型比赛小丑牌) |
 | 《中国式家长》 | 几样通用的工具，几个模型各养一个孩子 | 从出生养到高考，比总分。**第一轮比完了**：四个模型（Opus 5.6、GPT-6.3 Astra、GPT-6.2 Sol、GPT-6 Luna）都养到了高考，分数等视频公开后再写在这里，见[玩法](#让几个模型养孩子中国式家长) |
 
@@ -48,7 +49,9 @@
 
 **《逸剑风云决》** 是第一个从零做起玩到通关的：开始时没有工具，笔记本也是空的。前四个小时是考试（经过见下面），考完接着玩，2026 年 12 月 29 日打败最后的对手桓王，看完各人的结局，出了“终”字和通关结算。难度是它自己选的，选了简单。中途我们叫停过三天，把额度让给别的游戏，之后从存档接上。考完以后工程师又添了四件工具：`walk`、`step_to_button`、`swap_move`、`rest_click`（见[框架](#框架)）；最后十四个小时没有再添，只把已有的几件改得更省时间、少出错。攻略同样没有查过；游戏是 2023 年出的，模型训练时也可能读到过它的剧情。
 
-**《仙剑奇侠传三》** 是第一个三维画面的长篇，主要考地图。《仙剑》的办法是比较前后两张画面，看它平移了多少，镜头会转、有远近的三维画面用不上。好在游戏左下角自带一张小地图，永远上北下南，程序就趁人走动时把它一眼一眼拼起来，拼成整个地方的大地图。麻烦在于每种地方画得不一样：城里一开始就画全，迷宫只照亮身边一小块，山洞没有墙线，海面上什么也没有，开阔的林地边走边画。试玩里图拼错过好几次，都是照着录像修好的。没有查攻略；光是永安当的仓库，玩家就花了三个半小时，试了 39 次才过，我们没有提示它。
+**《仙剑奇侠传三》** 是第一个三维画面的长篇，主要考地图。《仙剑》的办法是比较前后两张画面，看它平移了多少，镜头会转、有远近的三维画面用不上。好在游戏左下角自带一张小地图，永远上北下南，程序就趁人走动时把它一眼一眼拼起来，拼成整个地方的大地图。麻烦在于每种地方画得不一样：城里一开始就画全，迷宫只照亮身边一小块，山洞没有墙线，海面上什么也没有，开阔的林地边走边画。试玩里图拼错过好几次，都是照着录像修好的。正式录像里又碰到更难的：古藤林上下两层叠在一起，人一会儿走在树冠上，一会儿钻在底下的洞里，小地图却把两层画在同一个地方。现在程序给上下两层各画一张大地图，看头顶盖没盖着东西、两边有没有墙，判断人在哪一层。没有查攻略；光是永安当的仓库，玩家就花了三个半小时，试了 39 次才过，古藤林的吊桥也是四个多小时才弄明白怎么放下来，我们都没有提示它。
+
+**《新仙剑奇侠传》** 是《仙剑》2001 年的重制版，故事一样，画面、战斗和迷宫都重做过。我们先拿《仙剑》现成的工具包试了四张画面，对话、走路、山洞、战斗，一张也认不出，所以重新开始。它的每个地方都是一整张画，走到哪里都一点不差地重现，于是拼地图换了办法：不比两张画面像不像，直接认画上的细小图案，十几毫秒就知道看到的是哪张画的哪一块；人走的是 8 个点一格的格子，程序就在格子上算路。麻烦在迷宫里：有的洞室不是同一处，画面却一模一样，程序会当成一处，要玩家看出来，再告诉它。没有查攻略。
 
 <details>
 <summary><b>从零开始的两场考试，经过和数字</b></summary>
@@ -142,7 +145,7 @@ uv run pal-llm --game my_game season --hours 8                 # 开始玩，工
 
 通用的玩法提示（多试、常存档、读档重来）不适合某个游戏时，在它的文件夹里放一份 `playing.md`，就会换成这一份。
 
-**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在五个游戏上试过。
+**适合**回合制、可以随时停下来想的游戏。思考时整个游戏都停住，但一个动作之内程序不会随机应变，拼反应的游戏玩不好。只在六个游戏上试过。
 
 ## 让几个模型比赛：《小丑牌》
 
@@ -294,11 +297,20 @@ flowchart LR
 
 | 模型的工具 | 程序做的事 |
 |---|---|
-| `view_map` / `mark_place` / `name_area` | 把游戏自带的小地图拼成整个地方的大地图：墙、能走的地面、走过的路、还没看完的方向、房门和出口；标记地点，给地方命名 |
-| `walk_on_map` / `travel_to` | 走到大地图上的一点，或者去过的另一个地方：自己绕开墙、走以前走过的出口。跳过一次的坎以后会自己跳；要爬或者要穿过屋子的，走到跟前停下来说明 |
+| `view_map` / `mark_place` / `name_area` | 把游戏自带的小地图拼成整个地方的大地图：墙、能走的地面、走过的路、还没看完的方向、房门和出口；上下两层叠在一起的地方各画一张；标记地点，给地方命名 |
+| `walk_on_map` / `travel_to` | 走到大地图上的一点，或者去过的另一个地方：自己绕开墙，走以前走过的出口和上下两层之间的口子，看见地上的黄箭头就照它指的方向走。跳过一次的坎、把人送走过一次的机关，以后会自己过；要爬或者要穿过屋子的，走到跟前停下来说明 |
 | `explore` | 朝还没看完的方向走，只有一条路就一直走，到了岔路、走到头或者出了事才停，路上留几张画面 |
-| `read_dialogue` | 一页一页翻对话，每页都等字出完、▼ 出现才翻；出了选项就停 |
+| `read_dialogue` | 一页一页翻对话，每页都等字出完、▼ 出现才翻；出了选项就停；剧情演演停停时，可以让它多等几秒接着翻 |
 | `walk_to` | 点一下地面，等人停下来再把画面给模型看 |
+
+《新仙剑奇侠传》的工具包，`view_map`、`walk_on_map`、`travel_to` 这几件地图工具是我们写的，工程师后来又修了好几处（漏记的出口、换了人带头就认不出、认图变慢）；`other_place` 和 `read_dialogue` 是工程师边玩边做的：
+
+| 模型的工具 | 程序做的事 |
+|---|---|
+| `view_map` / `mark_place` / `name_area` | 把走过的地方拼成整张画，标出人在哪里、走过的路、撞过墙的地方和出口；标记地点，给地方命名 |
+| `walk_on_map` / `travel_to` | 走到大地图上的一点，或者去过的另一个地方：先走走过的路，没走过的地方边走边试，撞了墙、顺着斜墙滑开，都记下来绕过去；人被树挡住时按画面移动了多少接着推算；从哪里进来的，先当作从那里能回去；一个出口不通就换一个，但只换不用多绕地方的；按键见效的快慢每次不一样，从 0 到 0.2 秒，转弯按平均数提前，到终点前先站住，最后几步按时间走；实际走的比该走的多得多，就报“绕了远路”；遇上战斗、对话就停 |
+| `other_place` | 玩家认出两处地方只是画面一样时，用它分成两张大地图，出口也分开；以后按走进来的出口认是哪一处 |
+| `read_dialogue` | 一句一句翻对话，每句都等字出齐、黄色小花出现才按空格，每句留一张画面 |
 
 几条设计上的决定：
 
@@ -323,6 +335,8 @@ flowchart LR
 
 **《仙剑奇侠传三》要多一个转接件。** 它直接读键盘鼠标的硬件，窗口不在最前面就什么也听不见；停住再放开，它还会照 Windows 的时钟把停住的时间一下子补上，怪物会瞬间走到面前。我们写了一个小的 `dinput8.dll`，放在游戏文件夹的一份副本里：把发给窗口的按键和点击转给游戏，停住时让游戏的时钟也停下，还修了电脑连开几天后武器拖影不消失的老毛病。它不读也不改游戏的数据。再配上 zhangboyang 做的分辨率补丁 [PAL3patch](https://github.com/zhangboyang/PAL3patch)，窗口是原来的两倍大：录像用大画面，玩家看到的缩回 800x600，和原来一样。源码、编译脚本和装法在 [`games/pal3/adapter/`](games/pal3/adapter/README.md)。
 
+**《新仙剑奇侠传》要用我们的脚本启动。** 按键和点击在后台都送得进去，只是鼠标一离开窗口，游戏里的光标就跑到真鼠标那边去。另外，它开满三小时就存不进档，也不说一声，过一会儿就崩掉：字体文件打开了从来不关，最后占满了。脚本给它一份改过的 `SDL2.dll`，两个毛病都治好，游戏文件夹不动。用法在 [`games/newpal/adapter/`](games/newpal/adapter/README.md)。
+
 ## 文件
 
 | 路径 | 内容 |
@@ -339,6 +353,7 @@ flowchart LR
 | `games/<游戏>/` | `game.toml`（名字、目标、窗口）、`kit.py`（工具包）、`manual.md`（给玩家的说明书）、`tests/` |
 | `games/xianjian/` | 另有 `game.py` 走路对话存读档、`battle.py` 战斗、`world.py` 地图、`vision.py` 识别屏幕 |
 | `games/pal3/` | 另有 `atlas.py` 拼大地图、认出人在哪里，`mend.py` 修补以前的程序拼坏的图，`adapter/` 让游戏在后台收到按键的转接件 |
+| `games/newpal/` | 另有 `atlas.py` 把画面拼成整张画、认出人在哪里，`talk.py` 认对话框，`fight.py` 认战斗画面，`adapter/` 让游戏在后台开着玩 |
 | `games/balatro/` | 另有 `table.py` 开局和窗口、`referee.py` 裁判、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `games/parents/` | 另有 `table.py` 窗口、存档和分身、`contest.py` 比赛、`playing.md` 比赛规则 |
 | `engineer/` | 工程师：对话 `agent.py`、工作间和关卡 `job.py`、裁判 `judge.py`、受限环境 `cage.py`、看录像 `lab.py` · `replay.py`、边玩边修 `season.py` |

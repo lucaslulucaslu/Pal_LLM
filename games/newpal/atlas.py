@@ -1,0 +1,827 @@
+"""The maps the player would sketch on paper, put together from what has slid past on the screen.
+
+Every place in 《新仙剑奇侠传》 is one large painting, and the screen shows a part of it, 640 x 480, point for point as it was
+painted. The view follows the hero by whole points until it comes to the edge of the painting; from there on it stands still and
+he walks across the screen. So two things have to be found in every picture:
+
+- Where on the painting is the view? No measure of likeness is needed: what was painted comes back exactly. A few points in 256
+  are chosen by what is around them (`prints`), always the same ones wherever they are on the screen, and looked up among those of
+  all known places. Hundreds of them have to agree on one place for the view.
+  Some caves are shown with the very same painting though. Then only the exit he came in by tells which of them it is, and only the
+  player can find out that there are two (`apart`).
+- Where on the screen is he? While the view slides he is the one thing that does not slide with it. What he looks like then,
+  step by step, is learned in the same way, and found again when the view stands still.
+
+Positions (x, y) are points of the painting, counted from the upper left corner of the first view of it. He is where his feet are."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+Pos = tuple[int, int]
+W, H = 640, 480
+STEP = 8  # px he walks at a time: up, down, sideways and at a slant. The view slides by the same, so he only ever stands on the points of a grid
+
+# --- prints ------------------------------------------------------------------------------------------------------------------
+_AT = ((0, 0), (3, 1), (1, 4), (5, 3), (2, 6))  # (x, y) of the points that make one print
+_BY = (0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D, 0x27D4EB2F, 0x165667B1)
+FEW, MANY = 0xFF, 0x0F  # one point in 256 on the paintings, one in 16 on so small a thing as he is
+
+
+def packed(f: np.ndarray) -> np.ndarray:
+    """A picture with one number for each point instead of three: they are compared by the hundred thousand."""
+    v = np.zeros((*f.shape[:2], 4), np.uint8)
+    v[..., :3] = f
+    return v.view(np.uint32)[..., 0]
+
+
+def colours(v: np.ndarray) -> np.ndarray:
+    return np.ascontiguousarray(v).view(np.uint8).reshape(*v.shape, 4)[..., :3]
+
+
+def prints(v: np.ndarray, every: int = FEW) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(print, x, y) of the points chosen in this picture. Which ones are chosen depends only on what is around them. Those chosen
+    with FEW are among those with MANY."""
+    h, w = v.shape
+    if h < 7 or w < 6:
+        none = np.zeros(0, np.int64)
+        return none.astype(np.uint32), none, none
+    parts = [v[y : h - 6 + y, x : w - 5 + x] for x, y in _AT]
+    k, t = np.zeros(parts[0].shape, np.uint32), np.empty(parts[0].shape, np.uint32)
+    for p, by in zip(parts, _BY, strict=True):
+        np.multiply(p, np.uint32(by), out=t)
+        k ^= t
+        k *= np.uint32(0x9E3779B1)
+        np.right_shift(k, 15, out=t)
+        k ^= t
+    ys, xs = np.nonzero((k & np.uint32(every)) == 0)
+    a, b, c, d = (p[ys, xs] for p in parts[:4])
+    good = (a != b) | (a != c) | (a != d)  # else it is black, or one colour: that says nothing
+    ys, xs = ys[good], xs[good]
+    return k[ys, xs], xs, ys
+
+
+class Prints:
+    """Known prints and where they are: (owner, x, y). Looked up by the thousand."""
+
+    def __init__(self):
+        self._new: list[np.ndarray] = []
+        self._all = np.zeros((0, 4), np.int64)  # print, owner, x, y; sorted by the print
+
+    def add(self, k: np.ndarray, owner: int, x: np.ndarray, y: np.ndarray) -> None:
+        if len(k):
+            self._new.append(np.stack([k.astype(np.int64), np.full(len(k), owner), x, y], 1))
+
+    def drop(self, owner: int) -> None:
+        self._merge()
+        self._all = self._all[self._all[:, 1] != owner]
+
+    def of(self, owner: int) -> np.ndarray:
+        self._merge()
+        return self._all[self._all[:, 1] == owner]
+
+    def _merge(self) -> None:
+        """The new ones are put in where they belong. To sort all of them anew took 0.15 s with 75 places known, for each picture
+        with a bit of new ground on it: so few were looked at that he seemed to jump, and the way he went out was not known."""
+        if not self._new:
+            return
+        new, self._new = np.unique(np.concatenate(self._new), axis=0), []
+        if len(self._all):
+            keys = self._all[:, 0]
+            a, b = np.searchsorted(keys, new[:, 0], "left"), np.searchsorted(keys, new[:, 0], "right")
+            fresh = np.array([not (self._all[i:j] == row).all(1).any() for i, j, row in zip(a, b, new)], bool)
+            new = np.insert(self._all, b[fresh], new[fresh], axis=0)
+        self._all = new
+
+    def votes(self, k: np.ndarray, x: np.ndarray, y: np.ndarray, most: int = 8) -> list[tuple[int, int, Pos]]:
+        """(votes, owner, how far the picture's corner is from the owner's), best first. A print that is in more than `most`
+        places, such as one of a tiled floor, has no vote."""
+        self._merge()
+        keys = self._all[:, 0]
+        a, b = np.searchsorted(keys, k, "left"), np.searchsorted(keys, k, "right")
+        n = b - a
+        good = (n > 0) & (n <= most)
+        if not good.any():
+            return []
+        a, n, x, y = a[good], n[good], x[good], y[good]
+        i = np.repeat(np.arange(len(a)), n)
+        rows = self._all[a[i] + np.arange(len(i)) - np.repeat(np.cumsum(n) - n, n)]
+        ballots = np.stack([rows[:, 1], rows[:, 2] - x[i], rows[:, 3] - y[i]], 1)
+        found, count = np.unique(ballots, axis=0, return_counts=True)
+        return [(int(count[j]), int(found[j, 0]), (int(found[j, 1]), int(found[j, 2]))) for j in np.argsort(-count)[:4]]
+
+
+# --- one place ---------------------------------------------------------------------------------------------------------------
+SURE = 3  # times a point has to look the same before it takes as many looks to change it
+
+
+@dataclass
+class Area:
+    id: int
+    name: str = ""
+    canvas: np.ndarray = field(default_factory=lambda: np.zeros((H, W), np.uint32))  # see `packed`
+    sure: np.ndarray = field(default_factory=lambda: np.zeros((H, W), np.uint8))  # 0: never seen
+    origin: Pos = (0, 0)  # where on the canvas position (0, 0) is
+    trail: set[Pos] = field(default_factory=set)  # points of the grid where he has been
+    blocked: dict[Pos, float] = field(default_factory=dict)  # points that did not let him in → when
+    refused: set[tuple[Pos, int]] = field(default_factory=set)  # steps at a slant that he could not take: from where, which way
+    marks: dict[str, Pos] = field(default_factory=dict)
+    exits: dict[Pos, tuple[int, Pos]] = field(default_factory=dict)  # point where he left → (area, where he came out)
+    heads: dict[Pos, int] = field(default_factory=dict)  # point of an exit → which way he went there, in degrees from up to the right
+    back: set[Pos] = field(default_factory=set)  # exits nobody has gone through yet: he came in there, so it should lead back
+    like: int = 0  # the same number for all places that have the very same painting; 0: there is no other
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}（#{self.id}）" if self.name else f"#{self.id}"
+
+    def room(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """Make the canvas large enough for these positions."""
+        h, w = self.sure.shape
+        ox, oy = self.origin
+        left, up = max(0, -(x0 + ox)), max(0, -(y0 + oy))
+        right, down = max(0, x1 + ox - w), max(0, y1 + oy - h)
+        if left or up or right or down:
+            left, up, right, down = (n and n + 160 for n in (left, up, right, down))
+            pad = ((up, down), (left, right))
+            self.canvas, self.sure = np.pad(self.canvas, pad), np.pad(self.sure, pad)
+            self.origin = ox + left, oy + up
+
+    def _part(self, at: Pos, w: int = W, h: int = H) -> tuple[slice, slice]:
+        x, y = at[0] + self.origin[0], at[1] + self.origin[1]
+        return slice(y, y + h), slice(x, x + w)
+
+    def differs(self, f: np.ndarray, at: Pos) -> np.ndarray:
+        """Which points of this part of a view, whose corner lies at `at`, are not as they are on the map? What was never seen does not count."""
+        s = self._part(at, f.shape[1], f.shape[0])
+        return (self.canvas[s] != f) & (self.sure[s] > 0)
+
+    def paint(self, f: np.ndarray, at: Pos, use: np.ndarray) -> np.ndarray:
+        """Put a view on the map, where `use` says so. A point that looks different has to do so several times: people walk by,
+        what was painted stays. Returns which points are new."""
+        self.room(at[0], at[1], at[0] + W, at[1] + H)
+        s = self._part(at)
+        c, sure = self.canvas[s], self.sure[s]
+        same = c == f
+        new = use & (sure == 0)
+        other = use & ~same & (sure > 0)
+        sure[use & same & (sure < SURE)] += 1
+        sure[other] -= 1
+        turned = new | (other & (sure == 0))
+        c[turned] = f[turned]
+        sure[turned] = 1
+        return new
+
+    def seen_box(self) -> tuple[int, int, int, int]:
+        """Positions between which something has been seen."""
+        ys, xs = np.nonzero(self.sure.any(1))[0], np.nonzero(self.sure.any(0))[0]
+        ox, oy = self.origin
+        return int(xs[0]) - ox, int(ys[0]) - oy, int(xs[-1]) + 1 - ox, int(ys[-1]) + 1 - oy
+
+    def shut(self, c: Pos) -> None:
+        """This is no exit."""
+        self.exits.pop(c, None)
+        self.heads.pop(c, None)
+        self.back.discard(c)
+
+    def tread(self, before: Pos | None, p: Pos) -> bool:
+        """He is at p, and was at `before` a moment ago. Returns whether that is new."""
+        c, been = cell(p), len(self.trail)
+        self.trail.add(c)
+        if before is not None:  # he may have taken several steps between two looks
+            b = cell(before)
+            dx, dy = c[0] - b[0], c[1] - b[1]
+            if n := max(abs(dx), abs(dy)):
+                if dx == 0 or dy == 0 or abs(dx) == abs(dy):
+                    self.trail |= {(b[0] + dx * i // n, b[1] + dy * i // n) for i in range(n)}
+        if self.blocked:
+            self.blocked = {q: t for q, t in self.blocked.items() if q not in self.trail}
+        return len(self.trail) > been
+
+
+# --- all of them ---------------------------------------------------------------------------------------------------------------
+SLID = 40  # px a picture has to slide before it is taken for a place: magic makes the ground of a fight shake
+AGREE = 40  # prints that have to agree on where the view is …
+SHARE = 0.12  # … and that share of all in the picture: a box over half of it, or water all around, still leaves more
+FEET = (317, 250)  # on the screen, while the view follows him
+BODY = (-40, -90, 40, 12)  # around his feet: all of him is in there
+ROOM = (-56, -104, 56, 26)  # what is not painted on the map around him: in the caves he is drawn larger, 112 px with his shadow, and that reaches 20 px below his feet
+THIN = 0.06  # of that box: less is not he
+SLIM = 24  # px to either side of his middle that prints of his can lie: his own reach to 20. Who walks 48 px behind him begins at 33, inside that box
+FLOOR_BY, MIDDLE_BY = 8, 8  # px his feet and his middle may be off FEET
+TALL, BROAD, ASIDE = (58, 82), (20, 56), 20  # px: how large he is, and how far he may have gone since he was last known, for `_still_there`
+HEIGHT, WIDTH = (58, 125), (20, 85)  # px, the same with his shadow: 70 to 114 and 33 to 77 where the view slid with him, in six places
+KNOWN_BY = 6  # prints of his that have to agree on where he is …
+SURELY = 18  # … and if that is not near where he was a moment ago
+BUTTON = (slice(0, 48), slice(600, None))  # rows and columns where the game's own arrow for the menu lies over the picture
+EDGE = (slice(None), slice(0, 2))  # the game leaves the first two columns black
+UNSEEN = 10  # looks since he was last seen: after more than that it is not known where he went out, unless the arrow keys sent him that way: 17 and 19 behind a rock and in the dark mouth of a cave
+BEGUN = 3  # places in a row that it takes to see which way he goes: with fewer the arrow keys tell. One who stands still has more of them, all the same
+COVERED = 0.2  # of the picture that is not as on the map: a box lies over it. He and other people are no more than a few hundredths
+JUMP = 60  # px between two looks: farther than that he has not walked …
+FAST, LATEST = 330, 0.6  # … unless they were so far apart: px he walks in a second, at a slant (8 px each way in 0.035 s); s that count at most. In recordings 80 to 102 px in 0.34 to 0.48 s
+DOOR = 100  # px: an exit that was noted no farther than this from where he went out is the same one. Real: up to 96 px apart
+TILE = 320, 240  # px: a painting is as many times as wide and as high, all 60 known from edge to edge are
+GRID = FEET[0] % STEP, FEET[1] % STEP
+
+
+def cell(p: Pos) -> Pos:
+    """The point of the grid nearest to this position."""
+    return round((p[0] - GRID[0]) / STEP), round((p[1] - GRID[1]) / STEP)
+
+
+def middle(c: Pos) -> Pos:
+    return c[0] * STEP + GRID[0], c[1] * STEP + GRID[1]
+
+
+def _slim(x: np.ndarray) -> np.ndarray:
+    """Which prints, from his middle, are close enough to it to be his? A print is 6 px wide."""
+    return abs(x + 2) <= SLIM
+
+
+def shapes(d: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """(x0, y0, x1, y1) of each thing in this mask, for what hangs together by squares of 8 px."""
+    h, w = d.shape[0] // 8, d.shape[1] // 8
+    left = {(int(x), int(y)) for y, x in np.argwhere(d[: h * 8, : w * 8].reshape(h, 8, w, 8).sum((1, 3)) >= 6)}
+    out = []
+    while left:
+        one = [left.pop()]
+        for x, y in one:
+            near = left & {(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+            left -= near
+            one += near
+        xs, ys = [x for x, _ in one], [y for _, y in one]
+        x0, y0 = min(xs) * 8, min(ys) * 8
+        rows, columns = (np.nonzero(d[y0 : max(ys) * 8 + 8, x0 : max(xs) * 8 + 8].any(i))[0] for i in (1, 0))
+        out.append((x0 + int(columns[0]), y0 + int(rows[0]), x0 + int(columns[-1]) + 1, y0 + int(rows[-1]) + 1))
+    return out
+
+
+class Atlas:
+    def __init__(self, folder: Path | None = None):
+        self.folder = folder
+        self.areas: dict[int, Area] = {}
+        self.places, self.looks = Prints(), Prints()  # of the paintings; of him
+        self.area: Area | None = None
+        self.view: Pos = (0, 0)  # where on the painting the corner of the screen is
+        self.pos: Pos | None = None  # of the hero
+        self.sure = False  # both as the last picture shows them
+        self.changed = 0
+        self.late = 0.12  # s from a key to the first picture that shows him go; measured whenever he sets out
+        self._maybe: dict[tuple[int, int, int], Pos] = {}  # prints that may be his: where he was then
+        self._unseen = 0  # looks since he was last seen
+        self._last_seen: Pos | None = None
+        self._guessed: list[Pos] = []  # where he must have been since, behind a tree
+        self._sent = False  # the arrow keys have told some of that, see `_across`
+        self._steps: list[Pos] = []  # where he has just been in this area
+        self._when = 0.0  # s, the time of the last of them
+        self._told: tuple[int | None, float] = None, 0.0  # which way the arrow keys last sent him, and when they were last seen to
+        self._now = 0.0  # s, the time of the picture looked at last
+        self._last: tuple[np.ndarray, Pos] | None = None  # the picture before, and where it was
+        self._strange: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Pos | None]] = []  # pictures of a place not known yet
+        self._left: tuple[Area, Pos | None, int | None] | None = None  # where he was, and which way he went, when the place was lost from sight
+        self._entered: tuple[Area, Pos | None, int | None] | None = None  # the same for the place before, if he was not seen at all in the one now lost
+        self.doubt = False  # there are more places with this painting, and nothing tells in which of them he is
+        self.otherwise: tuple[Area, Area, Area] | None = None  # he went out of the first and came to the second, but the last time to the third
+        self._link: tuple[Area, Pos] | None = None  # the exit he came here by
+        self._fought: Prints | None = None  # the ground of the last fight
+        self._foot: dict[int, Pos] = {}  # area → how far the middle and the lower end of him, with his shadow, are from where he is
+        self._dirty: set[int] = set()
+        self._all = prints(np.zeros((8, 8), np.uint32))  # those of the picture looked at last, with MANY
+        if folder and folder.exists():
+            self._load()
+
+    # --- looking -------------------------------------------------------------------------------------------------------------
+    def look(self, f: np.ndarray, clean: np.ndarray | None = None, now: float = 0.0, way: int | None = None) -> bool:
+        """Find out from this picture where he is. `clean`: the points that belong to the place, and not to a box or a button on
+        top of it; None: all. `now`: when it was taken, in s. `way`: which way the arrow keys that are down send him, in degrees
+        from up to the right. Returns whether the place is known."""
+        f, self._now = packed(f), now
+        told = self._told if way is None else (way, now)  # counts only where the place is still to be seen
+        if self._last is not None and np.array_equal(self._last[0], f):
+            self._when, self._told = now if self._unseen == 0 else self._when, told  # he still stands there
+            return True
+        k, x, y = self._all = prints(f, MANY)
+        few = (k & FEW) == 0
+        k, x, y = k[few], x[few], y[few]
+        found = self._where(k, x, y)
+        if found is None:
+            self.sure = False
+            if self.area:
+                self._leave()
+            found = self._begin(f, k, x, y)
+            if found is None:
+                return False
+        area, at = found
+        clean = np.ones((H, W), bool) if clean is None else clean.copy()
+        clean[BUTTON] = clean[EDGE] = False
+        if self.area and self.area is not area:
+            self._leave()  # straight into another one that is known
+        came = self.area is not area
+        if came:
+            if self._entered and self._left and self._left[0] is area:
+                self._left = self._entered
+            self._entered = None
+            if not self._left or self._left[0] is not area:
+                self._link = None
+        before = self._left[1] if came and self._left and self._left[0] is area else None if came or not self._steps else self._steps[-1]
+        self.area, self.view, self.sure = area, at, True
+        area.room(at[0], at[1], at[0] + W, at[1] + H)
+        follows = self._learn_him(f, at, clean)
+        seen = self._him(f, at, before) or ((at[0] + FEET[0], at[1] + FEET[1]) if follows else None) or self._still_there(f, at, before) or self._followed(f, at, before, clean)
+        if seen and (follows or area.id not in self._foot) and len(him := self._near(f, at, seen, clean)) == 1:
+            self._foot[area.id] = (him[0][0] + him[0][2]) // 2 - seen[0], him[0][3] - seen[1]
+        self.pos = seen or self._behind(at, before, came)
+        slid = self._last is not None and self._last[1] != at
+        if slid or area.differs(f, at).mean() <= COVERED:  # a box that lies over the place is not painted; nobody walks under one
+            self._put(area, f, at, clean, k, x, y)
+        if came:
+            self._steps, self._guessed, self._last_seen, self._unseen, self._sent = [before] if before else [], [], before, 0, False
+        if self._left and (self.pos or self._left[0] is area):
+            self._came(area)
+        self._unseen = 0 if seen else self._unseen + 1
+        if seen:
+            near = before is not None and math.dist(before, seen) <= JUMP
+            # It was he, all the way. By the keys it is less exact: 40 px off after 144 behind a bridge, where the rock turned him aside.
+            path = [*self._guessed, seen] if near and (self._sent or math.dist(before, seen) <= 2 * STEP) else [seen]
+            last = self._last_seen if near and (len(path) > 1 or not self._guessed) else None
+            self._guessed, self._last_seen, self._sent = [], seen, False
+            for p in path:
+                if area.tread(last, p):
+                    self._touch(area)
+                last = p
+            walked = near or before is not None and math.dist(before, seen) <= FAST * min(now - self._when, LATEST)
+            self._steps, self._when = [*self._steps[-7:], seen] if walked else [seen], now
+        elif self.pos and self.pos != before:
+            self._guessed.append(self.pos)
+            self._steps, self._when = [*self._steps[-7:], self.pos], now
+        self._last, self._told = (f, at), told
+        return True
+
+    def fight(self, f: np.ndarray) -> None:
+        """This picture shows a fight, so its ground is no place, not when the buttons are gone for a while either. In one fight two of
+        the party were taken for him, one after the other, and as he seemed to walk the ground became a map."""
+        self._all = prints(packed(f), MANY)
+        few = (self._all[0] & FEW) == 0
+        k, x, y = (v[few] for v in self._all)
+        self.sure, self._strange = False, []
+        if self.area:
+            self._leave()
+        if (found := self._where(k, x, y)) and self._small(found[0]) and not found[0].name and not found[0].marks:
+            self._drop(found[0])  # from before this was known
+        self._fought = Prints()
+        self._fought.add(k, 0, x, y)
+
+    def covered(self) -> bool:
+        """Does something large, such as the box somebody talks in, lie over the place?"""
+        return bool(self.sure and self._last and self.area.differs(*self._last).mean() > COVERED)
+
+    def _leave(self) -> None:
+        """Out of sight. Going out he is often behind a wall already: then it is from where he was last seen. Behind an exit a fight
+        may begin before he has been made out there: back from it, it still counts that he came in by that exit."""
+        self._entered = None if self._steps else self._left
+        self._left = self.area, self._steps[-1] if self._steps else None, self._way_out()
+        self.area, self._last = None, None
+        self._forget(self._left[0])
+
+    def _way_out(self) -> int | None:
+        """Which way he was walking when the place was lost from sight; None: he did not walk out, or there is no telling."""
+        way, (told, when) = self._heading(), self._told
+        if told is not None and self._now - when > LATEST:
+            told = None
+        if self._unseen <= UNSEEN:
+            return told if way is None and len(self._steps) < BEGUN else way
+        # Not seen for long: in a film the view goes on alone. But then no key sends him the way it goes.
+        return way if way is not None and told is not None and abs((way - told + 180) % 360 - 180) <= 45 else None
+
+    def _heading(self) -> int | None:
+        """Which way he has just been walking."""
+        if len(self._steps) < 2 or math.dist(self._steps[0], self._steps[-1]) < STEP:
+            return None
+        (x, y), (x2, y2) = self._steps[0], self._steps[-1]
+        return round(math.degrees(math.atan2(x2 - x, y - y2)) / 45) % 8 * 45
+
+    def _touch(self, area: Area) -> None:
+        self.changed += 1
+        self._dirty.add(area.id)
+
+    def _where(self, k: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[Area, Pos] | None:
+        if len(k) < AGREE:
+            return None
+        for n, owner, at in self.places.votes(k, x, y):
+            if n >= max(AGREE, SHARE * len(k)):
+                return self._which(self.areas[owner]), at
+        return None
+
+    def twins(self, a: Area) -> list[Area]:
+        """All places with this painting."""
+        return [b for b in self.areas.values() if b is a or a.like and b.like == a.like]
+
+    def _which(self, a: Area) -> Area:
+        """In which of the places with this painting is he? In the one he was in, or in the one that the exit he took leads to."""
+        same = self.twins(a)
+        if len(same) == 1:
+            return a
+        was, p = (self.area, self._steps[-1] if self._steps else None) if self.area else self._left[:2] if self._left else (None, None)
+        for b in same:
+            if b is was:
+                return b
+        far: dict[int, float] = {}  # to which of them exits lead from there, and how far these are from where he was
+        for c, (to, _) in was.exits.items() if was else ():
+            if any(b.id == to for b in same):
+                far[to] = min(far.get(to, math.inf), math.dist(middle(c), p) if p else 0.0)
+        best = min(far, key=far.get, default=None)
+        self.doubt = best is None or far[best] > DOOR or not p and len(far) > 1
+        return same[0] if best is None else self.areas[best]
+
+    def apart(self, name: str, other: Area | None = None, doors: list[Area] = ()) -> Area:
+        """The player knows that he is not in the place it was taken for, but in this `other` one, or in one not known yet, which looks
+        the same. The exit he came in by leads to it, and so do those from and to `doors`. Where one can walk is the same too.
+        Real: a cave that led to two others by the same exit, and travel_to took him to the wrong end."""
+        a, b = self.area, other
+        if b is None:
+            b = Area(max(self.areas) + 1, name, a.canvas.copy(), a.sure.copy(), a.origin, set(a.trail), dict(a.blocked), set(a.refused))
+            a.like = b.like = a.like or a.id
+            self.areas[b.id] = b
+            rows = self.places.of(a.id)
+            self.places.add(rows[:, 0], b.id, rows[:, 2], rows[:, 3])
+            if a.id in self._foot:
+                self._foot[b.id] = self._foot[a.id]
+        moved = [c for c, (to, _) in a.exits.items() if any(to == d.id for d in doors)]
+        for d in doors:
+            d.exits = {c: (b.id, q) if to == a.id else (to, q) for c, (to, q) in d.exits.items()}
+        if self._link and self._link[1] in self._link[0].exits:
+            old, c = self._link
+            _, q = old.exits[c]
+            old.exits[c] = b.id, q
+            if cell(q) in a.back and a.exits[cell(q)][0] == old.id and cell(q) not in moved:
+                moved.append(cell(q))
+        for c in moved:
+            b.exits[c] = a.exits[c]
+            b.heads[c] = a.heads.get(c, 0)
+            b.back |= {c} & a.back
+            a.shut(c)
+        if self._link and self._link[1] in self._link[0].exits:
+            self._way_back(*self._link)
+        self.area, self.doubt = b, False
+        self._touch(a)
+        self._touch(b)
+        return b
+
+    def _begin(self, f: np.ndarray, k: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[Area, Pos] | None:
+        """A place that is not known becomes one of ours once it has slid by, or, if it is no larger than the screen, once he has
+        walked in it: a fight, a menu or a film does neither."""
+        if len(k) < AGREE:
+            self._strange = []
+            return None
+        if self._fought and any(n >= max(AGREE, SHARE * len(k)) for n, _, _ in self._fought.votes(k, x, y)[:1]):
+            return None  # its magic may shake it
+        him = self._him(f, (0, 0), None)
+        for g, k2, x2, y2, there in reversed(self._strange):
+            one = Prints()
+            one.add(k2, 0, x2, y2)
+            for n, _, (dx, dy) in one.votes(k, x, y)[:1]:
+                slid = n >= max(AGREE, 0.3 * len(k)) and SLID <= max(abs(dx), abs(dy)) <= 400
+                walked = not (dx or dy) and n >= max(AGREE, 0.6 * len(k)) and him and there and math.dist(him, there) >= 2 * STEP
+                if slid or walked:
+                    self._strange = []
+                    a = self._found(g, k2, x2, y2)
+                    if walked:
+                        a.trail = {cell(there), cell(him)}
+                    return a, (dx, dy)
+                if not (dx or dy) and g is self._strange[-1][0] and him == there:
+                    return None  # nothing new
+        self._strange = [*self._strange[-11:], (f, k, x, y, him)]
+        return None
+
+    def _found(self, f: np.ndarray, k: np.ndarray, x: np.ndarray, y: np.ndarray) -> Area:
+        a = Area(max(self.areas, default=0) + 1)
+        use = np.ones((H, W), bool)
+        use[BUTTON] = use[EDGE] = False
+        a.paint(f, (0, 0), use)
+        self.places.add(k, a.id, x, y)
+        self.areas[a.id] = a
+        self._touch(a)
+        return a
+
+    def _put(self, a: Area, f: np.ndarray, at: Pos, clean: np.ndarray, k: np.ndarray, x: np.ndarray, y: np.ndarray) -> None:
+        # Where he is not made out he most likely stands where the view keeps him. Painted there, somebody new to lead the party left
+        # his likeness behind him on the map with every step, and what then differed from the map reached 12 px below his feet
+        # instead of 3 to 7: so he was never learned.
+        use = clean.copy()
+        px, py = (self.pos[0] - at[0], self.pos[1] - at[1]) if self.pos else FEET
+        if px + ROOM[2] > 0 and py + ROOM[3] > 0:
+            use[max(0, py + ROOM[1]) : max(0, py + ROOM[3]), max(0, px + ROOM[0]) : max(0, px + ROOM[2])] = False
+        new = a.paint(f, at, use)
+        if new.any():
+            fresh = new[np.minimum(y + 3, H - 1), np.minimum(x + 2, W - 1)]
+            if fresh.any():
+                self.places.add(k[fresh], a.id, x[fresh] + at[0], y[fresh] + at[1])
+            self._touch(a)
+
+    # --- him -------------------------------------------------------------------------------------------------------------------
+    def _learn_him(self, f: np.ndarray, at: Pos, clean: np.ndarray) -> bool:
+        """The view has slid: then he is at FEET, and what has not slid with it there is he. Returns whether somebody is there:
+        that is he, even if he has never looked like that, as when the story lets somebody else lead."""
+        if self._last is None or self._last[1] == at or self.area is None:
+            return False
+        g, was = self._last
+        dx, dy = at[0] - was[0], at[1] - was[1]
+        if max(abs(dx), abs(dy)) > JUMP:
+            return False
+        x0, y0, x1, y1 = FEET[0] + BODY[0], FEET[1] + BODY[1], FEET[0] + BODY[2], FEET[1] + BODY[3]
+        if not clean[y0:y1, x0:x1].all():
+            return False
+        # Not as it is on the map; and not what was there before either, only slid on: on the map there may still be a picture of him.
+        him = self.area.differs(f[y0:y1, x0:x1], (at[0] + x0, at[1] + y0)) & (f[y0:y1, x0:x1] != g[y0 + dy : y1 + dy, x0 + dx : x1 + dx])
+        if him.mean() < THIN:
+            return False
+        rows, columns = np.nonzero(him.sum(1) >= 3)[0], np.nonzero(him)[1]
+        if len(rows) == 0:
+            return False
+        # Somebody else, or the view stands still one way and he is not in the middle. If it does go with him that way, he is, and what
+        # lies lower or to the side is his shadow.
+        with_x, with_y = dx or self.pos and self.pos[0] - was[0] == FEET[0], dy or self.pos and self.pos[1] - was[1] == FEET[1]
+        floor, aside = rows[-1] + 1 + BODY[1], abs(columns.mean() + BODY[0])
+        if floor < -FLOOR_BY or floor > FLOOR_BY and not with_y or aside > (2 * MIDDLE_BY if with_x else MIDDLE_BY):
+            return False
+        k, x, y = self._own(f[y0:y1, x0:x1], him, (x0, y0))
+        if len(k) >= KNOWN_BY:
+            self._his(k, x + BODY[0], y + BODY[1], (at[0] + FEET[0], at[1] + FEET[1]))
+        return TALL[0] <= rows[-1] - rows[0] and len(k) >= KNOWN_BY
+
+    def _him(self, f: np.ndarray, at: Pos, before: Pos | None) -> Pos | None:
+        found: list[tuple[int, Pos]] = []
+        for n, _, (dx, dy) in self.looks.votes(*self._all, 40):
+            p = at[0] - dx, at[1] - dy
+            if n >= KNOWN_BY and -20 <= p[0] - at[0] < W + 20 and 0 <= p[1] - at[1] < H + 40 and not self._strays(at, p) and self._stands_out(f, at, p):
+                found.append((n, p))
+        if not found:
+            return None
+        n, best = found[0]
+        near = [one for one in found if before is not None and math.dist(before, one[1]) <= JUMP]
+        if near and 2 * near[0][0] >= n:  # he does not jump; but what never moves, while he is seen better elsewhere, is not he
+            best = near[0][1]
+        elif before is not None and n < SURELY:
+            return None
+        elif any(m > 0.6 * n and math.dist(best, p) > 2 * STEP for m, p in found[1:]):
+            return None  # in two places at once: a pattern, not he
+        p = middle(cell(best))
+        return p if math.dist(p, best) <= 3 else best
+
+    def _strays(self, at: Pos, p: Pos) -> bool:
+        """The view slides, and this one is not where it keeps him: somebody who walks after him, though he may have led the party once
+        and be known from then. He himself is at FEET, or ahead of it where the view comes to the edge: not while more of the place is
+        known that way. Real: 48 px behind; 32 px ahead, when they had just turned round."""
+        if self._last is None:
+            return False
+        slid = [at[i] - self._last[1][i] for i in (0, 1)]
+        if max(map(abs, slid)) > JUMP:
+            return False
+        for i in (0, 1):
+            ahead = (p[i] - at[i] - FEET[i]) * (1 if slid[i] > 0 else -1)
+            if slid[i] and (ahead < -2 * STEP or ahead > 2 * STEP and self._goes_on(i, at, slid[i])):
+                return True
+        return False
+
+    def _goes_on(self, i: int, at: Pos, to: int) -> bool:
+        """Is more of the place known beyond the view on this side?"""
+        box = self.area.seen_box()
+        return at[i] + (W, H)[i] < box[i + 2] if to > 0 else at[i] + EDGE[1].stop * (i == 0) > box[i]
+
+    def _stands_out(self, f: np.ndarray, at: Pos, p: Pos) -> bool:
+        """Is something there that does not belong to the painting? A chest that was once learned as his does."""
+        if self.area is None:
+            return True
+        x0, y0 = max(0, p[0] - at[0] + BODY[0]), max(0, p[1] - at[1] + BODY[1])
+        x1, y1 = min(W, p[0] - at[0] + BODY[2]), min(H, p[1] - at[1] + BODY[3])
+        if x1 - x0 < STEP or y1 - y0 < STEP:
+            return True
+        there = at[0] + x0, at[1] + y0
+        known = (self.area.sure[self.area._part(there, x1 - x0, y1 - y0)] > 0).mean()
+        return known < 0.5 or self.area.differs(f[y0:y1, x0:x1], there).mean() >= THIN / 2
+
+    def _still_there(self, f: np.ndarray, at: Pos, before: Pos | None) -> Pos | None:
+        """He stands as we have not seen him stand yet: where he was a moment ago something of his size is in front of the painting."""
+        if before is None:
+            return None
+        x0, y0 = before[0] - at[0] + BODY[0] - ASIDE, before[1] - at[1] + BODY[1] - ASIDE
+        x1, y1 = before[0] - at[0] + BODY[2] + ASIDE, before[1] - at[1] + BODY[3] + ASIDE
+        if x0 < 0 or y0 < 0 or x1 > W or y1 > H:
+            return None
+        part = f[y0:y1, x0:x1]
+        him = self.area.differs(part, (at[0] + x0, at[1] + y0))
+        rows, columns = np.nonzero(him.sum(1) >= 3)[0], np.nonzero(him.sum(0) >= 3)[0]
+        if len(rows) == 0 or len(columns) == 0 or not (TALL[0] <= rows[-1] - rows[0] <= TALL[1] and BROAD[0] <= columns[-1] - columns[0] <= BROAD[1]):
+            return None
+        p = middle(cell((at[0] + x0 + int(np.nonzero(him)[1].mean()), at[1] + y0 + int(rows[-1]) - 1)))
+        if self._strays(at, p):
+            return None
+        if p == before == (at[0] + FEET[0], at[1] + FEET[1]):  # where the view keeps him: nobody else can stand there
+            k, x, y = self._own(part, him, (x0, y0))
+            self._his(k, x + x0 + at[0] - p[0], y + y0 + at[1] - p[1], p)
+        return p
+
+    def _near(self, f: np.ndarray, at: Pos, p: Pos, clean: np.ndarray, reach: float = JUMP) -> list[tuple[int, int, int, int]]:
+        """What is as large as he, near this place, and not on the map: (x0, y0, x1, y1), as positions."""
+        far = round(reach)
+        x0, y0 = max(0, p[0] - at[0] - far - WIDTH[1]), max(0, p[1] - at[1] - far - HEIGHT[1])
+        x1, y1 = min(W, p[0] - at[0] + far + WIDTH[1]), min(H, p[1] - at[1] + far + 30)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return []
+        there = at[0] + x0, at[1] + y0
+        found = shapes(self.area.differs(f[y0:y1, x0:x1], there) & clean[y0:y1, x0:x1])
+        return [
+            (a + there[0], b + there[1], c + there[0], d + there[1])
+            for a, b, c, d in found
+            if HEIGHT[0] <= d - b <= HEIGHT[1] and WIDTH[0] <= c - a <= WIDTH[1]
+        ]
+
+    def _followed(self, f: np.ndarray, at: Pos, before: Pos | None, clean: np.ndarray) -> Pos | None:
+        """He walks across the screen as we have not seen him walk yet: the only thing of his size near where he was a moment ago. Real:
+        he was said to be 100 px from where he stood, and no way led on from there."""
+        if before is None or self._last is None:
+            return None
+        walks = self._told[0] is not None and self._now - self._told[1] <= LATEST
+        reach = max(JUMP, FAST * min(self._now - self._when, LATEST)) if walks else JUMP
+        if len(found := self._near(f, at, before, clean, reach)) != 1:
+            return None
+        (x0, y0, x1, y1), (aside, below) = found[0], self._foot.get(self.area.id, (0, 4))
+        p = middle(cell(((x0 + x1) // 2 - aside, y1 - below)))
+        if math.dist(p, before) > reach or self._strays(at, p):
+            return None
+        if math.dist(p, before) > 2 * STEP and self._last[1] == at:
+            s = slice(max(0, y0 - at[1]), y1 - at[1]), slice(max(0, x0 - at[0]), x1 - at[0])
+            if (self._last[0][s] == f[s]).mean() > 0.9:
+                return None  # that has stood there before
+        return p
+
+    def _behind(self, at: Pos, before: Pos | None, came: bool) -> Pos | None:
+        """Not to be seen, behind a tree or a house. The way the view slides it keeps him at FEET; the other way he is where he was."""
+        if before is None or came or self._last is None:
+            return before if before == (at[0] + FEET[0], at[1] + FEET[1]) else None
+        slid = at[0] - self._last[1][0], at[1] - self._last[1][1]
+        if max(map(abs, slid)) > JUMP:
+            return None
+        return tuple(at[i] + FEET[i] if slid[i] else self._across(i, at, before, abs(slid[1 - i])) for i in (0, 1))
+
+    def _across(self, i: int, at: Pos, before: Pos, n: int) -> int:
+        """Where he is, sideways (i = 0) or up and down (1), while the view slides `n` px the other way only. Two arrow keys send him as
+        far both ways, so at the edge of the painting he goes on across the screen. Real: under a bridge he came to be 144 px from
+        where he had vanished, and was not known again. Where he was seen, he went on in 143 of 159 such looks if he was off FEET
+        already. From FEET he only does so at the edge: elsewhere it is a wall that keeps him, or the view would go with him.
+        With one key down he slides along a slanted wall, and how far across is not known: 8 px while the view went 32."""
+        way, when = self._told
+        to = 0 if way is None or way % 90 == 0 or self._now - when > LATEST else round((math.sin if i == 0 else lambda a: -math.cos(a))(math.radians(way)))
+        aside = before[i] - at[i] - FEET[i]
+        if not to or abs(aside) <= STEP // 2 and not self._ends(i, at, to):
+            return before[i]
+        self._sent, p = True, before[i] + to * n
+        if aside * to < -STEP // 2:  # back to where the view goes with him again
+            return min(p, at[i] + FEET[i]) if to > 0 else max(p, at[i] + FEET[i])
+        return min(max(p, at[i]), at[i] + (W, H)[i])
+
+    def _ends(self, i: int, at: Pos, to: int) -> bool:
+        """Is the view at the edge of the painting on this side, as far as that can be told: is all of it known this way?"""
+        box, size = self.area.seen_box(), (W, H)[i]
+        low, high = box[i] - EDGE[1].stop * (i == 0), box[i + 2]  # the columns that are never painted
+        return high - low > size and (high - low) % TILE[i] == 0 and (at[i] + size >= high if to > 0 else at[i] <= low)
+
+    def _his(self, k: np.ndarray, x: np.ndarray, y: np.ndarray, p: Pos) -> None:
+        """Prints that seem to be his, where he is at `p`. They are once they have been with him at another place too: the ground
+        that he has just stepped off looks new as well, and so does somebody else who stands where he has gone out of sight. Who walks
+        behind him is with him everywhere, so what is not close to his middle does not count. Real: the edge of 林月如 was learned as
+        his, and when she walked alone he was said to be 48 px ahead of her."""
+        k, x, y = (v[_slim(x)] for v in (k, x, y))
+        if len(self._maybe) > 50_000:
+            self._maybe = {}
+        ones = list(zip(k.tolist(), x.tolist(), y.tolist()))
+        sure = np.array([self._maybe.setdefault(one, p) != p for one in ones], bool)
+        self.looks.add(k[sure], 0, x[sure], y[sure])
+
+    def _own(self, part: np.ndarray, him: np.ndarray, corner: Pos) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The prints that lie on him with all of their points, and nowhere else in the picture: the border of a box repeats itself."""
+        k, x, y = prints(part, MANY)
+        inside = np.ones(len(k), bool)
+        for px, py in _AT:
+            inside &= him[y + py, x + px]
+        k2, x2, y2 = self._all
+        around = (x2 < corner[0]) | (x2 >= corner[0] + part.shape[1]) | (y2 < corner[1]) | (y2 >= corner[1] + part.shape[0])
+        inside &= ~np.isin(k, k2[around])
+        return k[inside], x[inside], y[inside]
+
+    def _forget(self, a: Area) -> None:
+        """No larger than the screen, and nobody has walked in it: it was a fight or a picture, no place."""
+        if self._small(a) and len(a.trail) < 2 and not a.marks and not a.exits:
+            self._drop(a)
+
+    @staticmethod
+    def _small(a: Area) -> bool:
+        x0, y0, x1, y1 = a.seen_box()
+        return x1 - x0 <= W and y1 - y0 <= H
+
+    def _drop(self, a: Area) -> None:
+        self.areas.pop(a.id, None)
+        self.places.drop(a.id)
+        self._dirty.discard(a.id)
+        for b in self.areas.values():
+            for c in [c for c, to in b.exits.items() if to[0] == a.id]:
+                b.shut(c)
+        self.changed += 1
+        if self._left and self._left[0] is a:
+            self._left = None
+
+    # --- from place to place ---------------------------------------------------------------------------------------------------
+    def _came(self, area: Area) -> None:
+        old, p, head = self._left
+        self._left = None
+        if old is not area:
+            self._link = self.otherwise = None
+        if old is area or p is None or self.pos is None or head is None:
+            return  # without having walked there: the story has put him here
+        c = cell(p)
+        for q in [q for q, (to, _) in old.exits.items() if math.dist(q, c) <= 5 or (q in old.back and to == area.id)]:
+            if q not in old.back and (to := self.areas.get(old.exits[q][0])) and to is not area:
+                self.otherwise = old, area, to
+            old.shut(q)
+        self._link = old, c
+        old.exits[c] = area.id, self.pos
+        old.heads[c] = head
+        self._way_back(old, c)
+        self._touch(old)
+
+    def _way_back(self, old: Area, c: Pos) -> None:
+        to, q = old.exits[c]
+        area = self.areas.get(to)
+        if area and not any(i == old.id for i, _ in area.exits.values()) and cell(q) not in area.exits:
+            area.exits[cell(q)] = old.id, middle(c)
+            area.heads[cell(q)] = (old.heads.get(c, 0) + 180) % 360
+            area.back.add(cell(q))
+            self._touch(area)
+
+    # --- keeping it --------------------------------------------------------------------------------------------------------------
+    def save(self) -> None:
+        if not self.folder:
+            return
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for i in sorted(self._dirty & set(self.areas)):
+            a = self.areas[i]
+            x0, y0, x1, y1 = a.seen_box()
+            s = a._part((x0, y0), x1 - x0, y1 - y0)
+            tmp = self.folder / f"{i}.tmp.png"
+            Image.fromarray(np.dstack([colours(a.canvas[s]), np.where(a.sure[s] > 0, 255, 0).astype(np.uint8)])).save(tmp, compress_level=1)
+            os.replace(tmp, self.folder / f"{i}.png")
+        known = {
+            str(a.id): {
+                "name": a.name, "corner": self._corner(a), "trail": sorted(a.trail),
+                "blocked": sorted(a.blocked), "refused": [[*c, h] for c, h in a.refused], "marks": a.marks, "exits": [[*c, i, list(q)] for c, (i, q) in a.exits.items()], "heads": [[*c, h] for c, h in a.heads.items()], "back": sorted(a.back), "like": a.like,
+            }
+            for a in self.areas.values()
+        }  # fmt: skip
+        tmp = self.folder / "atlas.tmp"
+        tmp.write_text(json.dumps({"areas": known, "late": round(self.late, 3), "saved": round(time.time())}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.folder / "atlas.json")
+        np.save(self.folder / "looks.npy", self.looks.of(0))
+        self._dirty = set()
+
+    @staticmethod
+    def _corner(a: Area) -> list[int]:
+        return list(a.seen_box()[:2])
+
+    def _load(self) -> None:
+        path = self.folder / "atlas.json"
+        if not path.exists():
+            return
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        self.late = kept.get("late", self.late)
+        for i, d in kept["areas"].items():
+            f = np.asarray(Image.open(self.folder / f"{i}.png").convert("RGBA"))
+            x, y = d["corner"]
+            a = Area(int(i), d["name"], packed(f[..., :3]), np.where(f[..., 3] > 0, SURE, 0).astype(np.uint8), (-x, -y))
+            a.trail = {(u, v) for u, v in d["trail"]}
+            a.blocked = {(u, v): -math.inf for u, v in d["blocked"]}
+            a.refused = {((u, v), h) for u, v, h in d["refused"]}
+            a.marks = {n: tuple(p) for n, p in d["marks"].items()}
+            a.exits = {(u, v): (to, tuple(q)) for u, v, to, q in d["exits"]}
+            a.heads = {(u, v): h for u, v, h in d.get("heads", ())}
+            a.back = {(u, v) for u, v in d.get("back", ())}
+            a.like = d.get("like", 0)
+            self.areas[a.id] = a
+            k, px, py = prints(a.canvas)
+            seen = a.sure[np.minimum(py + 3, len(a.sure) - 1), np.minimum(px + 2, a.sure.shape[1] - 1)] > 0
+            self.places.add(k[seen], a.id, px[seen] + x, py[seen] + y)
+        for a in list(self.areas.values()):
+            for c in list(a.exits):
+                self._way_back(a, c)
+        if (him := self.folder / "looks.npy").exists():
+            rows = np.load(him)
+            rows = rows[_slim(rows[:, 2])]  # the others were learned before this was known
+            self.looks.add(rows[:, 0], 0, rows[:, 2], rows[:, 3])

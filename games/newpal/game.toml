@@ -1,0 +1,7 @@
+name = "新仙剑奇侠传"
+about = "它是《仙剑奇侠传》2001 年的重制版，画面和战斗都重做过（Steam 版，简体中文）。"
+window = "NewPAL 新仙剑"
+goal = "通关"
+start = "从标题画面选“新的故事”开始，里面没有旧存档。"
+input = "background"
+saves = "%USERPROFILE%/Documents/My Games"
