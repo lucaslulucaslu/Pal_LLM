@@ -85,6 +85,84 @@ def test_he_walks_and_explores_where_the_ground_is_orange(monkeypatch):
     assert ok and off(k, w, (170, 285)) < 2 and len(k.atlas.areas) == 1, text
 
 
+def test_ways_that_are_olive_can_be_walked(sample):
+    """霹雳堂总舵, 20261230-095811, t=411 to 418: they were taken for solid ground with a bar across. He went on by 36 px, as the end of the way
+    shows, and was thought to stand still, as teal fits anywhere; and there was no way to go on."""
+    a = looks(A.Atlas(), sample("olive_way_0"))
+    assert a.area.all_ends(a.pos)
+    for i in range(1, 5):
+        looks(a, sample(f"olive_way_{i}"))
+    assert a.sure and len(a.areas) == 1 and 33 <= a.pos[0] <= 38 and abs(a.pos[1]) <= 1 and a.area.all_ends(a.pos), a.pos
+
+
+def test_ways_go_on_past_the_edge_of_what_is_below(sample):
+    """霹雳堂总舵, 20261230-104508, t=1228 to 1237: south of the yards nothing lies below the ways, and they are brown there. Neither they nor their
+    sides were on the map, only the blue of an empty one. He came down such a way and went 60 px east on the next."""
+    a = looks(A.Atlas(), sample("bare_way_0"))
+    assert A.on_bare(sample("bare_way_0")) and not A.on_bare(sample("olive_way_0")) and not A.on_bare(sample("olive_bar_on_orange"))
+    looks(a, sample("bare_way_1"), sample("bare_way_2"))
+    assert a.sure and len(a.areas) == 1 and a.area.olive and 59 <= a.pos[0] <= 61 and abs(a.pos[1]) <= 1, a.pos
+    assert a.area.way(a.pos, (86, 0), near=4)[1] and a.area.way(a.pos, (0, -40), near=4)[1]
+    assert a.area.reachable(a.pos).sum() < 1500 and not a.area.way(a.pos, (60, 25))[1]  # not all that is blue
+
+
+def test_only_ways_are_olive_ground(sample):
+    """Bars lie across orange ground as well, and a quay in 宾化 is olive, but too short to take all that is olive there for ground."""
+    assert A.on_olive(sample("olive_way_0")) and not A.on_olive(sample("olive_way_yard"))
+    assert not A.on_olive(sample("olive_bar_on_orange")) and not A.on_olive(sample("olive_bar_on_orange_ship"))
+    a = looks(A.Atlas(), sample("olive_quay"), times=30)
+    assert a.sure and not a.area.olive
+
+
+def test_a_map_that_holds_such_ways_as_solid_ground_is_used_on(sample):
+    """#54 and #57 as they were kept until then: he is found there, and what he sees again becomes ground."""
+    a, f = A.Atlas(), sample("olive_way_north")
+    for _ in range(8):
+        a.take(A.read(f))
+    a.area.marks["岔口"] = a.pos
+    before = a.area.reachable(a.pos).sum()
+    a.take(None)
+    looks(a, f, times=12)
+    assert a.sure and set(a.areas) == {1} and math.dist(a.pos, (0, 0)) <= 1 and a.area.reachable(a.pos).sum() > before + 40
+
+
+class Bridged(Pal3):
+    """Lines lie across the ways, but he walks on over them."""
+
+    LINE = 8
+
+    def _step(self, dt, a):
+        drawn, self.places = self.places, [np.where(p == self.LINE, A.FLOOR, p) for p in self.places]
+        super()._step(dt, a)
+        self.places = drawn
+
+
+def test_he_explores_olive_ways_over_a_bridge(monkeypatch, tmp_path):
+    """The lines at both ends of a bridge come into view before the way behind them does, and were kept as walls."""
+    import fake_pal3
+
+    night = 9
+    teal = (10, 116, 121)
+    monkeypatch.setattr(fake_pal3, "INK", {A.FLOOR: (129, 120, 63), A.WALL: teal, A.SOLID: teal, Bridged.LINE: (218, 118, 26), night: (30, 50, 100)})
+    ways = place([(200, 200, 340, 208), (332, 200, 340, 330), (332, 322, 470, 330)])
+    for y in (250, 256):
+        ways[y : y + 2, 322:350] = Bridged.LINE
+    for x in (236, 281, 402, 447):  # a wall of the yards below shows here and there: in a way of 130 px with nothing beside it he would be thought to stand still
+        ways[(214 if x < 340 else 308) :, x : x + 2][:8] = Bridged.LINE
+    w = Bridged([ways], (206, 204), dark=[0], glow=22)
+    w.night = night
+    k = kit(w, tmp_path)
+    k.win.sleep(0.5)
+    for _ in range(12):
+        if not k._explore({}).ok:
+            break
+    assert math.dist(w.at, (468, 326)) < 12 and len(k.atlas.areas) == 1 and k.atlas.area.olive and off(k, w, (206, 204)) < 4, (w.at, k.atlas.pos)
+    ok, text = k._go((0, 0))
+    assert ok and math.dist(w.at, (206, 204)) < 12, text
+    k.atlas.save()
+    assert A.Atlas(k.atlas.folder).area.olive
+
+
 def _cave(monkeypatch) -> tuple:
     """Orange ground, of which only what he has been near is drawn; the rest is bluish."""
     import fake_pal3
@@ -218,6 +296,10 @@ def test_a_scrap_that_lies_alike_does_not_hide_the_place_he_is_in(sample):
         assert a.area is a.areas[1] and len(a.areas) == 2 and math.dist(a.pos, (0, 0)) < 3
     scrap.trail = [(0, 20)]
     assert scrap.knows(view, (0, 0))
+    # One look at rocks in the river, 1340 px of it alike, was taken for a cave of 九顶山 in 20261230-065301.
+    less = A.Area(3, trail=[(0, 0)], dark=True)
+    less.view((0, 0))[152:] = view[152:]
+    assert 500 < (less.codes > A.FLOOR).sum() < 2000 and not less.knows(view, (0, 0)) and less.knows(np.where(less.view((0, 0)) > 0, view, 0).astype(np.uint8), (0, 0))
     # If none knows much of the view, all count: a rock in the sea was taken for one in the river, as maps that were more like it had been left out.
     one = a.areas[1]
     one.codes[:] = A.UNSEEN
@@ -249,6 +331,128 @@ def test_a_scene_that_takes_him_elsewhere_makes_no_exit(sample):
     for way in ([talk, BLACK, talk], [BLACK, room, BLACK]):  # by raft, and through a hall
         a = looks(A.Atlas(), before, *way, after)
         assert a.area.id == 2 and a.areas[1].exits == {(0, 0): (2, (0, 0))}
+
+
+def test_where_he_was_caught_and_sent_back_is_no_exit(sample):
+    """The store of 永安当, 20261230-060621, t=1919 to 1924: the screen turned black only once, but with the portrait and the small map still there."""
+    seen, fades, dark, out = map(sample, ("store_seen", "store_fades", "sent_out_dark", "sent_out"))
+    a = looks(A.Atlas(), seen, fades, BLACK, dark, out)
+    assert a.sure and a.area.id == 2 and not a.areas[1].exits and not a.areas[2].exits
+    looks(a, BLACK, seen)  # and what comes after it is an exit again
+    assert a.area.id == 1 and a.areas[1].exits and a.areas[2].exits
+
+
+@pytest.mark.parametrize("seconds, exits", [(8, True), (30, False)])
+def test_where_he_was_not_seen_for_long_he_has_not_gone_through_an_exit(sample, seconds, exits):
+    """From the back door into the store: neither the portrait nor the small map was there for 85 s and more, while he crept past the guards."""
+    a = looks(A.Atlas(), sample("west_end"))
+    for _ in range(2 * seconds):
+        a.look(BLACK, 0.5)
+    looks(a, sample("next_place"))
+    assert a.area.id == 2 and bool(a.areas[1].exits) is bool(a.areas[2].exits) is exits
+
+
+def test_in_a_dark_cave_no_ground_is_kept_that_he_has_not_been_near():
+    """九顶山, 20261230-065301, t=2646: 37 px light up on each side of him there. It was taken for 50 as on the river, and the strip between was kept as
+    ground, with yellow points behind the walls."""
+    w = Pal3([place(MAZE, rocks=70)], (160, 160), dark=[0], glow=37)
+    a = looks(A.Atlas(), w.capture())
+    area = a.area
+    area.dark, area.view((0, 0))[:] = False, A.read(w.capture())  # taken for lit at first, as there
+    for _ in range(12):  # he goes in leaps of 6 px
+        w.at[1] += 6
+        a.look(w.capture(), 0.2)
+    assert area is a.area and a.pos == (0, 72) and area.dark and A.MOST < area.lit <= 37, area.lit
+    far = np.full(area.codes.shape, 999)
+    for t in area.trail:
+        r, c = area._corner(t)
+        far[r : r + A.SIZE[0], c : c + A.SIZE[1]] = np.minimum(far[r : r + A.SIZE[0], c : c + A.SIZE[1]], A._far)
+    assert not ((area.codes == A.FLOOR) & (far > 39)).any()
+
+
+def test_a_place_is_still_dark_when_its_map_becomes_part_of_another():
+    """The cave of 九顶山 once more: without that all of it was taken for lit after two fights, and what was only dark was kept as ground."""
+    a = A.Atlas()
+    for i in (1, 2):
+        _walked(a.areas.setdefault(i, A.Area(i, dark=True)), place(HALLS, rocks=70), (170, 285), _line((0, 0), (0, -60)))
+    a.area, a.pos = a.areas[2], (0, -60)
+    a.area.dim, a.area.glowed = True, 5
+    a.unite(a.areas[1], a.areas[2], (0, 0))
+    assert a.area is a.areas[1] and a.area.dim and a.area.glowed == 5
+
+
+def _forest(kind: str) -> A.Atlas:
+    """Two parts of a dark place, between which he has been sent. On the second, what he had lit on the first is drawn too, as far as it is in view."""
+    rocks = np.random.default_rng(3).random((20, 20)) < 0.4
+    if kind == "all alike":  # the same every 48 px
+        rocks = np.tile(np.array([[1, 0], [0, 0]], bool), (10, 10))
+    world = np.where(rocks.repeat(24, 0).repeat(24, 1), A.SOLID, A.FLOOR).astype(np.uint8)
+    world[A.widened(world == A.SOLID, 2) & (world == A.FLOOR)] = A.WALL
+    a = A.Atlas()
+    before = np.zeros(world.shape, bool)
+    for i, (x, y) in ((1, (100, 130)), (2, (150, 210))):
+        steps = [(x + d, y) for d in range(0, 120, 2)]
+        near, seen = np.zeros(world.shape, bool), np.zeros(world.shape, bool)
+        for p, q in steps:
+            near[q - 17 : q + 18, p - 17 : p + 18] = True
+            seen[q - 80 : q + 81, p - 80 : p + 81] = True
+        area = a.areas[i] = A.Area(i, trail=[(p - x, q - y) for p, q in steps], dark=True, lit=17, origin=(200 + x, 200 + y))
+        if kind == "another floor" and i == 2:
+            world = world[::-1, ::-1]
+        area.codes = np.pad(np.where(near, world, np.where(before & seen & (world > A.FLOOR), world, A.UNSEEN)), 200).astype(np.uint8)
+        before |= near
+    if kind != "no way there":
+        a.areas[1].exits, a.areas[2].exits = {(110, 0): (2, (0, 0))}, {(0, 0): (1, (110, 0))}
+    a.area, a.pos = a.areas[2], (118, 0)
+    return a
+
+
+@pytest.mark.parametrize("kind, one", [("forest", True), ("all alike", False), ("another floor", False), ("no way there", False)])
+def test_where_he_is_sent_about_in_the_dark_the_parts_become_one_map(kind, one):
+    """The forest of 安宁村, 20261230-131231: flowers sent him from one part to another, and each was on a map of its own, though what he had lit
+    before was in view."""
+    a = _forest(kind)
+    assert a.join(a.area, a.pos, a.area.view(a.pos).copy()) is one
+    if one:
+        assert set(a.areas) == {1} and a.pos == (168, 80) and not a.area.exits
+        assert [(x.start, x.end, x.how) for x in a.area.links] == [((110, 0), (50, 80), "gate")]
+
+
+def test_parts_of_a_dark_place_that_were_kept_apart_are_put_together(tmp_path):
+    a = _forest("forest")
+    a.folder = tmp_path
+    a.save()
+    file = tmp_path / "atlas.json"
+    file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"mended": 9}), encoding="utf-8")
+    b = A.Atlas(tmp_path)
+    assert set(b.areas) == {1} and b.area is b.areas[1] and b.pos == (168, 80) and len(b.area.links) == 1
+
+
+def test_what_is_lit_for_the_first_time_was_not_lit_before():
+    w = Pal3([place(MAZE, rocks=70)], (160, 160), dark=[0], glow=20)
+    a = looks(A.Atlas(), w.capture())
+    a.area.dark = True
+    for _ in range(20):
+        w.at[1] += 4
+        a.look(w.capture(), 0.2)
+    assert a.area.dark and not a.area.lit_before().any()
+
+
+@pytest.mark.parametrize("wide, off, one", [(9, 0, False), (40, 0, True), (40, 20, False)])
+def test_two_maps_that_share_little_become_one_only_if_all_of_it_agrees(monkeypatch, wide, off, one):
+    """20261230-065301, t=2337: the cave of 九顶山 became one with a look at another place, by 928 px of which 0.81 agreed."""
+    a = A.Atlas()
+    old, new = (a.areas.setdefault(i, A.Area(i, trail=[(0, 0)])) for i in (1, 2))
+    for area, x in ((old, 0), (new, off)):
+        area.codes[200:300, 200 : 200 + wide] = A.SOLID
+        area.codes[200:230, 200 : 200 + wide] = A.WALL
+        area.codes[300 - x : 300, 200 : 200 + wide] = A.FLOOR
+    monkeypatch.setattr(a, "_looked_up", lambda view, areas: [])
+    monkeypatch.setattr(a, "_surely", lambda view, found: (old, (0, 0)))
+    alike, n = old.alike(new, (0, 0)), A._agree(*old._beside(new, (0, 0)))[1]
+    assert alike >= A.KNOWN and n == 100 * wide < A.MUCH
+    a.area, a.pos = new, (0, 0)
+    assert a.join(new, (0, 0), new.view((0, 0)).copy()) is one
 
 
 def test_travelling_waits_until_it_is_seen_where_he_is():
@@ -320,6 +524,38 @@ def test_it_says_so_if_he_came_back_all_the_same(monkeypatch):
     monkeypatch.setattr(k, "_found", taken_back)
     ok, said = k._leave(next(iter(k.atlas.area.exits)))
     assert not ok and w.visits == [0, 1, 0, 1] and "可能出去又回来了" in said, said
+
+
+def test_an_exit_with_a_choice_is_kept_as_one(sample, tmp_path):
+    """The raft of 渝州: a box asks whether he wants to go. If the next time none comes up, it is an exit like others."""
+    south, north, asks = map(sample, ("south_bank", "north_bank", "choice_yes"))
+    a = looks(A.Atlas(tmp_path), south, asks, BLACK, north)
+    assert a.area.id == 2 and all(x.by_choice(p) for x in a.areas.values() for p in x.exits)
+    a.save()
+    b = A.Atlas(tmp_path)
+    assert b.areas[1].chosen == a.areas[1].chosen != set()
+    looks(b, north, BLACK, south)
+    assert b.area.id == 1 and not b.areas[1].chosen and not b.areas[2].chosen
+    c = looks(A.Atlas(), south, asks, south, BLACK, north)  # he said no, and went on foot
+    assert c.area.id == 2 and not c.areas[1].chosen
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+def test_where_a_choice_took_him_over_it_says_so(sample, chosen):
+    """20261229-191043, t=2592.7: it only said that no side led out."""
+    w = Pal3([place(HALLS)], (170, 285))
+    k = kit(w)
+    area = k.atlas.area
+    k.atlas.areas[2], area.exits = A.Area(2, trail=[(0, 0)]), {(0, -40): (2, (0, 0))}
+    area.chosen = {(0, -40)} if chosen else set()
+    ok, said = k._leave((0, -40))
+    assert not ok and "都没有换地方" in said and ("出现过选项" in said) is chosen, said
+    assert ("经过选项" in k._draw(area)[1]) is chosen
+    real = w.capture
+    w.capture = lambda: sample("choice_yes") if w.at[1] < 247 else real()
+    k._go((0, 0))
+    ok, said = k._leave((0, -40))
+    assert not ok and "出现了选项，没有去选" in said and ("上次" in said) is chosen, said
 
 
 def test_beside_the_way_in_it_says_how_to_go_on_all_the_same():
@@ -634,6 +870,54 @@ def test_the_exit_where_a_scene_took_him_is_removed():
     assert three.exits == {(0, 0): (2, (180, -160))}
 
 
+def test_the_exits_to_a_place_he_was_only_sent_to_are_removed(tmp_path):
+    """永安当: #1 had two exits to #41, one look at its store, and he had walked on across both spots. An exit at the end of a way stays."""
+    a = A.Atlas(tmp_path)
+    one, two, three = (a.areas.setdefault(i, A.Area(i)) for i in (1, 2, 3))
+    _walked(one, place(HALLS, rocks=70), (170, 285), _line((0, 0), (0, -115), (230, -115)))
+    for area in (two, three):
+        _walked(area, place(OTHER, rocks=70), (320, 480), [(0, 0)])
+    one.exits, two.exits, three.exits = {(0, -60): (2, (0, 0)), (110, -115): (2, (0, 0)), (230, -115): (3, (0, 0))}, {(0, 0): (1, (110, -115))}, {(0, 0): (1, (230, -115))}
+    a.area = one
+    a.save()
+    file = tmp_path / "atlas.json"
+    file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"mended": 7}), encoding="utf-8")
+    b = A.Atlas(tmp_path)
+    assert b.areas[1].exits == {(230, -115): (3, (0, 0))} and not b.areas[2].exits and b.areas[3].exits and b.changed
+
+
+def _kept(area: A.Area, picture: np.ndarray) -> None:
+    """A map as it was kept: its codes, and beside them where he has walked."""
+    area.codes, area.origin = picture[..., 0] // 80, (0, 0)
+    area.doubts = np.zeros_like(area.codes)
+    area.trail = [(int(x), int(y)) for y, x in np.argwhere(picture[..., 1])]
+    area.dark, area.lit = True, A.ABOARD
+
+
+@pytest.mark.parametrize("known", [7, 8])
+def test_ground_that_was_only_dark_is_taken_off_the_map_of_a_cave(sample, tmp_path, known):
+    """九顶山, 20261230-082526: #50 was kept as if the light reached as far as on a river, with ground all around it behind the solid ground. #12 is
+    a stretch of a river, where it does."""
+    a = A.Atlas(tmp_path)
+    cave, river = a.areas.setdefault(50, A.Area(50)), a.areas.setdefault(12, A.Area(12))
+    _kept(cave, sample("cave_far_lit_map"))
+    _kept(river, sample("river_far_lit_map"))
+    a.area = cave
+    a.save()
+    file = tmp_path / "atlas.json"
+    file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"mended": known}), encoding="utf-8")
+    b = A.Atlas(tmp_path)
+    one, two = b.areas[50], b.areas[12]
+    off = lambda m, by: np.array([[p[0] + by[0], p[1] + by[1]] for p in m.trail])  # noqa: E731
+    ys, xs = np.nonzero(one.codes == A.FLOOR)
+    steps = off(one, one.origin)
+    far = np.array([np.abs(steps - (x, y)).max(1).min() for y, x in zip(ys[::7], xs[::7])])
+    assert 30 <= one.lit <= 37 and far.max() <= 37 and b.changed, (one.lit, far.max())
+    part = one.codes[one.origin[1] :, one.origin[0] :][: cave.codes.shape[0], : cave.codes.shape[1]]
+    assert (part == cave.codes)[cave.codes > A.FLOOR].all(), "walls and solid ground stay"
+    assert two.lit == A.ABOARD and (two.codes == A.FLOOR).sum() == (river.codes == A.FLOOR).sum()
+
+
 def test_maps_are_mended_once(tmp_path):
     a = _spoiled()
     a.folder = tmp_path
@@ -760,3 +1044,75 @@ def test_in_a_winding_cave_he_is_found_by_its_walls(monkeypatch):
 def test_a_town_is_not_taken_for_ground_that_lights_up(sample):
     for name in ("street", "north", "bar", "west_end", "cave", "castle_gate", "quay", "town_south"):
         assert not A.lit_square(A.read(sample(name))), name
+
+
+def test_going_to_and_fro_a_new_map_is_still_looked_up_later(monkeypatch):
+    """The beach of 蓬莱, 20261230-052023, t=1029: in its first corner it was like other places. There he went to and fro for a minute, and when he
+    came to where it could be told it was no longer looked up, so it had two maps for good."""
+    place_ = np.pad(place(HALLS, rocks=70), 200, constant_values=A.SOLID)
+
+    def view(x: int, y: int) -> np.ndarray:
+        r, c = y + 485 - A.HERO[0], x + 370 - A.HERO[1]
+        return place_[r : r + A.SIZE[0], c : c + A.SIZE[1]].copy()
+
+    a, tried = A.Atlas(), []
+    a.areas[1] = A.Area(1, "旧图", trail=[(0, 0)])
+    monkeypatch.setattr(a, "join", lambda area, p, view: tried.append(p))
+    monkeypatch.setattr(a, "_known", lambda view, areas: None)
+    for _ in range(30):
+        for p in (*_line((0, 0), (0, -30)), *_line((0, -30), (0, 0))):
+            assert a.take(view(*p))
+            a.settle()
+    assert a.area.id == 2 and a.area.walked < 50 and len(tried) < 3
+    del tried[:]
+    for p in _line((0, 0), (0, -115), (230, -115)):
+        assert a.take(view(*p))
+        a.settle()
+    assert len(tried) > 8 and tried[-1][0] > 180
+
+
+def test_teal_upon_teal_does_not_make_two_places_one(monkeypatch):
+    """A ledge of 九顶山, 20261230-065301, t=2094, was to become one with the passage behind the beach of 蓬莱: they agreed by 0.99 on 6500 px, as
+    nearly all of it was teal, with hardly a wall."""
+    a = A.Atlas()
+    for i in (1, 2):
+        area = a.areas[i] = A.Area(i, trail=[(0, 0)])
+        area.codes[200:300, 200:300] = A.SOLID
+        area.codes[298:300, 200:230] = A.WALL
+    old, new = a.areas[1], a.areas[2]
+    monkeypatch.setattr(a, "_looked_up", lambda view, areas: [(0.9, 1, (0, 0), 0.8, 0.9)])
+    monkeypatch.setattr(a, "_surely", lambda view, found: None)
+    a.area, a.pos = new, (0, 0)
+    assert old.alike(new, (0, 0)) > 0.99 and A._agree(*old._beside(new, (0, 0)))[1] > A.MUCH and not a.join(new, (0, 0), new.view((0, 0)).copy())
+    for area in (old, new):  # with walls it is another matter
+        area.codes[200:206, 200:300] = A.WALL
+    assert a.join(new, (0, 0), new.view((0, 0)).copy()) and list(a.areas) == [1]
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_a_new_map_becomes_one_with_the_old_one_when_one_look_does_not_tell(monkeypatch, twice):
+    """The beach of 蓬莱 once more: in every single look it was like the bow of a ship as well. All of the new map was like one of the old ones only."""
+    halls, other = place(HALLS, rocks=70), place(MAZE, rocks=70)
+    a = A.Atlas()
+    for i, codes, start in ((1, halls, (170, 285)), (2, other, (160, 160)), *([(3, halls, (170, 285))] if twice else [])):
+        _walked(a.areas.setdefault(i, A.Area(i)), codes, start, _line((0, 0), (0, -115), (230, -115)))
+    new = a.areas[4] = A.Area(4, marks={"箱子": (0, -20)})
+    _walked(new, halls, (170, 200), _line((0, 0), (0, -30), (40, -30)))
+    a.area, a.pos = new, (40, -30)
+    monkeypatch.setattr(a, "_surely", lambda view, found: None)
+    assert a.join(new, a.pos, new.view(a.pos).copy()) is not twice
+    if twice:
+        assert sorted(a.areas) == [1, 2, 3, 4]
+    else:
+        assert sorted(a.areas) == [1, 2] and a.area.id == 1 and math.dist(a.pos, (40, -115)) < 3 and math.dist(a.area.marks["箱子"], (0, -105)) < 3
+
+
+def test_a_way_across_teal_does_not_make_two_places_one(sample):
+    """霹雳堂总舵, 20261230-095811, t=1651: he came into the eastern part, which begins like the western one with a way across teal, and was thought to
+    be back at the start of that. Of all in view 0.89 was the same, but the way there is broader, and of the walls it was 0.62."""
+    a = looks(A.Atlas(), *(sample(f"olive_way_{i}") for i in range(5)))
+    first = a.area
+    for _ in range(3):
+        a.look(BLACK)
+    looks(a, sample("olive_way_east"))
+    assert a.sure and a.area is not first and len(a.areas) == 2

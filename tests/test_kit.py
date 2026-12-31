@@ -67,6 +67,15 @@ def test_the_mouse(box):
     assert "画面外" in use(box, "click", x=5000, y=30)[0] and len(win.log) == before
 
 
+def test_a_double_click_says_how_far_apart_the_two_were(box, monkeypatch):
+    """仙剑三, 20261230-091125, t=94.8: a double click did nothing, and the player could not tell whether the game had got both."""
+    win, click = box.kit.win, box.kit.win.click
+    monkeypatch.setattr(win, "click", lambda *a: (click(*a), win.sleep(0.25)))
+    text, _ = use(box, "click", x=580, y=30, double=True)
+    assert "两次按下隔了 0.25 秒" in text and win.pressed == 2, text
+    assert "两下" not in use(box, "click", x=580, y=30)[0] and win.pressed == 3
+
+
 def test_the_game_is_held_while_the_user_plays_another_one(box, monkeypatch, capsys):
     """逸剑风云决: a click took 1041 s and nobody was told why. Now the wait comes first, and it is no part of the action."""
     win, hands, held = box.kit.win, Hands(0, borrow=True), []

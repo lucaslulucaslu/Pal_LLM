@@ -263,7 +263,7 @@ def test_nothing_is_swapped_in_when_another_part_of_the_program_has_changed(shop
     assert "96" not in (shop.project / EYES).read_text()
 
 
-@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("shared", ["", "tests/test_more.py", "pal_llm/kit.py"])
 def test_another_game_may_change_meanwhile_unless_the_change_is_for_all_games(shop, tmp_path, shared):
     other = shop.project / "games/other/kit.py"
     other.parent.mkdir()
@@ -271,13 +271,14 @@ def test_another_game_may_change_meanwhile_unless_the_change_is_for_all_games(sh
     shop = Workshop(shop.project, shop.runs, "toy", tmp_path / "second")
     change(shop, 96)
     if shared:
-        (shop.code / "pal_llm/kit.py").write_text("# for everybody\n")
+        (shop.code / shared).parent.mkdir(exist_ok=True)
+        (shop.code / shared).write_text("# for everybody\n")
     other.write_text("Kit = 2\n")  # its own engineer has finished something
-    if shared:
+    if shared.startswith("pal_llm"):
         with pytest.raises(RuntimeError, match="games/other/kit.py"):
             shop.swap()
     else:
-        assert shop.swap() == [EYES, TEST] and "96" in (shop.project / EYES).read_text()
+        assert set(shop.swap()) == {EYES, TEST, shared} - {""} and "96" in (shop.project / EYES).read_text()
     assert other.read_text() == "Kit = 2\n"
 
 

@@ -247,7 +247,7 @@ class Kit:
                  {"keys": {"type": "array", "items": key}, "seconds": NUM, "pictures": INT}, lambda a: self.hold(a["keys"], a["seconds"], a.get("pictures", 0)), ["keys", "seconds"], move=True),
             Tool("click", say("点击", "Click"), say(f"在画面的 (x, y) 处点一下鼠标。要按住一会儿才算数的地方，用 seconds 说明按多久（最多 {MAX_PRESS:g} 秒），一般不填。",
                  f"Click the mouse at (x, y) in the picture. Where a click only counts if it is held for a moment, give the time in seconds (at most {MAX_PRESS:g}); usually leave it out."),
-                 {**spot, "button": button, "double": {"type": "boolean"}, "seconds": NUM},
+                 {**spot, "button": button, "double": {"type": "boolean", "description": say("连点两下。会报告两次按下隔了多久；seconds 是每一下按多久，填得长，隔得也长", "Click twice. Reports how long after the first press the second one came; seconds is for each of the two, and a longer one sets them farther apart")}, "seconds": NUM},
                  lambda a: self.click(a["x"], a["y"], a.get("button", "left"), a.get("double", False), a.get("seconds", 0)), ["x", "y"], move=True),
             Tool("point", say("指向", "Point"), say("把鼠标移到 (x, y) 停一会儿，不点，看看有没有说明出来。", "Rest the mouse at (x, y) for a moment without clicking, to see whether a tooltip comes up."), spot, lambda a: self.point(a["x"], a["y"]), move=True),
             Tool("drag", say("拖动", "Drag"), say("在 (x, y) 按住鼠标，拖到 (to_x, to_y) 再松开。", "Press the mouse button at (x, y), drag to (to_x, to_y) and let go."), {**spot, "to_x": NUM, "to_y": NUM, "button": button},
@@ -297,9 +297,13 @@ class Kit:
         before = self.win.capture()
         if not self._inside(before, x, y):
             return Report(say(f"没有点：({x:g}, {y:g}) 在画面外。", f"Not clicked: ({x:g}, {y:g}) is outside the picture."), ok=False)
+        began = []
         for _ in range(1 + double):
+            began.append(self.win.now())
             self.win.click(x, y, button, max(0.0, min(MAX_PRESS, seconds)))
-        return Report(say(f"点了 ({x:g}, {y:g})。", f"Clicked ({x:g}, {y:g}). ") + self._difference(before))
+        # Where a double click did nothing, a player could not tell whether the game had got both, and tried it in ever more ways
+        twice = say(f"连点了两下，两次按下隔了 {began[-1] - began[0]:.2f} 秒。", f"Clicked twice, the second press {began[-1] - began[0]:.2f} s after the first. ") if double else ""
+        return Report(say(f"点了 ({x:g}, {y:g})。", f"Clicked ({x:g}, {y:g}). ") + twice + self._difference(before))
 
     def point(self, x: float, y: float) -> Report:
         before = self.win.capture()

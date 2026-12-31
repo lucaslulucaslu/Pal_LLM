@@ -6,13 +6,14 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
-from games.pal3.atlas import FLOOR, HERO, LEFT, NORTH, SIZE, SOLID, TOP, UNSEEN, WALL
+from games.pal3.atlas import FLOOR, HERO, LEFT, NORTH, SIZE, SOLID, TILT, TOP, UNSEEN, WALL
 from pal_llm.controls import Hands
 from pal_llm.pictures import widened
 
 INK = {FLOOR: (52, 74, 100), WALL: (177, 105, 38), SOLID: (10, 116, 121)}
 WAYS = {"up": 0, "right": 90, "down": 180, "left": 270}
 SPEED = 25  # px of the small map in a second
+CLOSE = 4  # px on the screen, to the side, for one of the small map; up and down half of that
 
 
 def place(rooms, size=(700, 700), bridges=(), rocks=0) -> np.ndarray:
@@ -51,9 +52,14 @@ class Pal3:
         self.shut = False  # the small map
         self.jumps, self.flight = {}, None  # (place, box) → where the right button takes him from there; (from, to, since when)
         self.tired = 0  # so many jumps fail first
+        self.leap = 0  # px: so far he leaps from anywhere, if there is ground; otherwise he only hops
+        self.hill = 0.0  # degrees: ground that lies farther than this from straight up the screen is hidden; he turns elsewhere and hops on the spot. 0: none
+        self.veil = None  # looking that way, give or take 50 degrees, a hill hides him and the ground: a click goes to its slope, and he leaps away
         self.load = 0.8  # s of black before the next place is there
         self.visits = [0]  # the places he has been to, one after the other
         self.people = []  # (x, y): nobody gets closer than 6 px
+        self.arrows = []  # (place, (x, y), degrees from north): yellow arrows on the ground. With any there he walks to where the left button clicks
+        self.goes = None  # where to
 
     # --- the picture ---------------------------------------------------------------------------------------------------------
     def capture(self) -> np.ndarray:
@@ -63,14 +69,9 @@ class Pal3:
         f[52:92, 765:800][:13] = (90, 90, 230)  # the frame of the portrait: a third of it blue
         if self.indoors:
             return f
-        im = Image.fromarray(f)
-        d = ImageDraw.Draw(im)
-        a = math.radians(-self.north)
-        x, y = NORTH[0] + 18 * math.sin(a), NORTH[1] - 18 * math.cos(a)
-        d.rectangle((x - 4, y - 3, x + 4, y + 3), fill=(250, 250, 60))
-        f = np.asarray(im).copy()
         if self.shut:
-            return f
+            return self._compass(f)
+        self._arrows(f)
         x, y = (int(round(v)) for v in self.at)
         place = self.places[self.i]
         if self.i in self.lit:
@@ -86,6 +87,7 @@ class Pal3:
         f[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1]] = part
         f[HERO[0] + TOP - 4 : HERO[0] + TOP + 5, HERO[1] + LEFT - 4 : HERO[1] + LEFT + 5] = (255, 240, 80)
         f[385:560, 36:39], f[385:562, 215:219] = (119, 131, 199), (40, 40, 140)
+        f = self._compass(f)
         x, y = (int(v) for v in self.cursor)
         if LEFT <= x < LEFT + SIZE[1] - 20 and TOP <= y < TOP + SIZE[0] - 34:  # it lies on the small map: a blade, nearly white
             for i in range(20):
@@ -94,6 +96,27 @@ class Pal3:
             f[450:590, 6:796] = (6, 3, 22)
             f[450:590, (6, 795)] = (10, 254, 254)  # the frame of the box
         return f
+
+    def _arrows(self, f: np.ndarray) -> None:
+        im = Image.fromarray(f)
+        for i, (x, y), way in self.arrows:
+            if i != self.i:
+                continue
+            a, t = math.radians(self.north), math.radians(way - self.north)
+            dx, dy = x - self.at[0], y - self.at[1]
+            mx, my = 400 + CLOSE * (dx * math.cos(a) + dy * math.sin(a)), 310 + CLOSE / 2 * (dy * math.cos(a) - dx * math.sin(a))
+            on = lambda ahead, aside: (mx + ahead * math.sin(t) + aside * math.cos(t), my - ahead * math.cos(t) / 2 + aside * math.sin(t) / 2)  # noqa: E731, B023
+            for n, colour in enumerate(((254, 180, 28), (254, 207, 62), (254, 242, 76))):
+                ImageDraw.Draw(im).polygon([on(20 * n - 30, -18), on(20 * n - 30, 18), on(20 * n - 11, 0)], fill=colour)
+        f[:] = np.asarray(im)
+
+    def _compass(self, f: np.ndarray) -> np.ndarray:
+        """It lies on the corner of the small map."""
+        im = Image.fromarray(f)
+        a = math.radians(-self.north - TILT)
+        x, y = NORTH[0] + 18 * math.sin(a), NORTH[1] - 18 * math.cos(a)
+        ImageDraw.Draw(im).rectangle((x - 4, y - 3, x + 4, y + 3), fill=(250, 250, 60))
+        return np.asarray(im).copy()
 
     def capture_full(self) -> Image.Image:
         return Image.fromarray(self.capture())
@@ -116,13 +139,21 @@ class Pal3:
                 continue
             if self.down and self.t >= max(self.talk, self.dark) and not self.indoors and math.dist(self.cursor, NORTH) > 40:
                 self._walk(dt)
+            elif self.goes and self.t >= max(self.talk, self.dark):
+                a = math.atan2(self.goes[0] - self.at[0], self.at[1] - self.goes[1])
+                before = list(self.at)
+                self._step(dt, a)
+                if math.dist(self.at, before) < SPEED * dt * 0.2 or self.goes and math.dist(self.at, self.goes) < 1:
+                    self.goes = None
 
     def _walk(self, dt: float) -> None:
         x = sum(math.sin(math.radians(WAYS[k])) for k in self.down)
         y = sum(math.cos(math.radians(WAYS[k])) for k in self.down)
         if math.hypot(x, y) < 0.1:
             return
-        a = math.atan2(x, y) + math.radians(self.north)
+        self._step(dt, math.atan2(x, y) + math.radians(self.north))
+
+    def _step(self, dt: float, a: float) -> None:
         for dx, dy in ((math.sin(a), -math.cos(a)), (math.sin(a), 0), (0, -math.cos(a))):  # he slides along the walls
             to = self.at[0] + SPEED * dt * dx, self.at[1] + SPEED * dt * dy
             free = self.places[self.i][int(round(to[1])), int(round(to[0]))] == FLOOR
@@ -131,7 +162,7 @@ class Pal3:
                 break
         for (i, (x, y, x2, y2)), (to, at) in self.exits.items():
             if i == self.i and x <= self.at[0] < x2 and y <= self.at[1] < y2:
-                self.i, self.at, self.dark = to, [float(v) for v in at], self.t + self.load
+                self.i, self.at, self.dark, self.goes = to, [float(v) for v in at], self.t + self.load, None
                 self.visits.append(to)
                 return
         for x, y, x2, y2 in self.doors:
@@ -150,9 +181,17 @@ class Pal3:
         self.sleep(seconds)
         return self.capture()
 
+    def scroll(self, x: float, y: float, notches: int) -> None:
+        self.release()
+        self.cursor = x, y
+        self.log.append("wheel")
+        self.north = (self.north + 8.2 * notches) % 360
+        self.sleep(0.05 * abs(notches))
+
     def key_down(self, key: str) -> None:
         self.release()
         self.log.append(key)
+        self.goes = None
         self.down.add(key)
 
     def key_up(self, key: str) -> None:
@@ -167,10 +206,27 @@ class Pal3:
         self.release()
         self.cursor = x, y
         self.log.append(f"{button} button")
+        if self.arrows and button == "left" and math.dist(self.cursor, NORTH) > 40:
+            a, dx, dy = math.radians(self.north), (x - 400) / CLOSE, 2 * (y - 310) / CLOSE
+            self.goes = self.at[0] + dx * math.cos(a) - dy * math.sin(a), self.at[1] + dx * math.sin(a) + dy * math.cos(a)
+        if self.veil is not None and button == "right" and not self.flight and abs((self.north - self.veil + 180) % 360 - 180) < 50:
+            a = math.radians(self.north)
+            to = self.at[0] - 10 * math.sin(a), self.at[1] + 10 * math.cos(a)
+            if self.places[self.i][round(to[1]), round(to[0])] == FLOOR:
+                self.flight = tuple(self.at), to, self.t
+            self.sleep(0.05)
+            return
+        if self.leap and button == "right" and not self.flight:
+            aim = math.atan2(x - 400, 2 * (310 - y)) + math.radians(self.north)
+            to = self.at[0] + self.leap * math.sin(aim), self.at[1] - self.leap * math.cos(aim)
+            if self.places[self.i][round(to[1]), round(to[0])] == FLOOR:
+                self.flight = tuple(self.at), to, self.t
         for (i, (x, y, x2, y2)), to in self.jumps.items():
             if button == "right" and i == self.i and x <= self.at[0] < x2 and y <= self.at[1] < y2 and not self.flight:
                 self.tired -= 1
-                if self.tired < 0:
+                aim = math.degrees(math.atan2(self.cursor[0] - 400, 2 * (310 - self.cursor[1])))  # he jumps to the ground under the cursor
+                off = (aim + self.north - math.degrees(math.atan2(to[0] - self.at[0], self.at[1] - to[1])) + 180) % 360 - 180
+                if self.tired < 0 and abs(off) < 40 and (not self.hill or abs((aim + 180) % 360 - 180) < self.hill):
                     self.flight = tuple(self.at), to, self.t
                 break
         self.sleep(0.05)

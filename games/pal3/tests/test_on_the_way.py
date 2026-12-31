@@ -73,7 +73,7 @@ def test_off_the_way_he_looks_for_it_anew_and_shuts_nothing():
     assert slid and ok and "挡" not in said and math.dist(w.at, (243, 320)) < 8 and not k.atlas.area.blocked, (said, w.at)
 
 
-@pytest.mark.parametrize("ends, tried, there", [((35, 66, 87, 119, 141, 165), 3, False), ((319,) * 8, 3, False), ((134, 15, 9, 35, 0), 5, True), ((283, 167, 32, 0), 4, True), ((104, 66, 0), 3, True)])
+@pytest.mark.parametrize("ends, tried, there", [((35, 66, 87, 119, 141, 165), 3, False), ((319,) * 8, 2, False), ((134, 15, 9, 35, 0), 5, True), ((283, 167, 32, 0), 4, True), ((104, 66, 0), 3, True)])
 def test_other_ways_are_tried_only_as_long_as_they_lead_nearer(ends, tried, there):
     """How far from the goal each way ended in the recordings, 0: he got there. In 璧山东部山洞, 20261229-132229, t=2680, a low wall that is not
     on the map runs along the passage: he tried to cross it 5 px farther back each time, for 70 s."""
@@ -90,7 +90,7 @@ def test_other_ways_are_tried_only_as_long_as_they_lead_nearer(ends, tried, ther
 
     k._on_foot, k.win.capture = on_foot, lambda: None
     ok, said = k._go((500, 0))
-    assert ok == there and len(done) == tried and (there or f"最近的一次离目标 {min(ends)} 格" in said), (said, done)
+    assert ok == there and len(done) == tried and (there or f"最近的一次离目标 {min(ends)} 格" in said or len({*ends}) == 1 and "停在同一处" in said), (said, done)
 
 
 def test_going_to_and_fro_is_not_getting_on():
@@ -197,3 +197,181 @@ def test_how_far_he_has_gone_is_told_from_where_the_action_began():
     assert "出现了对话" in said and len(parts) > 1, (said, parts)
     assert abs(int(re.search(r"走了 (\d+) 格远", said)[1]) - math.dist(w.at, (170, 285))) < 4, (said, w.at)
     assert k._start is None
+
+
+@pytest.mark.parametrize("y, north", [(140, 45), (125, 0), (150, 0)])
+def test_what_is_in_the_way_is_not_taken_for_the_end_of_it(sample, y, north):
+    """蓬莱地下迷宫, 20261230-043433, t=1280 to 1353: two gears across a passage are not on the map. He went to and fro before them for 70 s, and
+    explore said that it goes on. On this map it said that it ends there, or that it forks, or went off to somewhere else."""
+    codes = sample("gears_map")[..., 0] // 80
+    codes = np.pad(np.concatenate((codes[:-12], np.repeat(codes[-13:-12], 160, 0))), 100)  # it goes on to the south
+    w = Pal3([np.where(codes == A.UNSEEN, A.SOLID, codes)], (195, y + 100), north=north)
+    w.people = [(x, 278 + 5 * (x > 188)) for x in range(174, 206, 5)]
+    k = kit(w)
+    south = max(k.atlas.area.open_ends(k.atlas.pos), key=lambda p: p[1] - abs(p[0]))
+    k._view({})
+    (x0, y0), by = k._shown[1:]
+    rep = k._explore({"x": (south[0] - x0 + 0.5) * by, "y": (south[1] - y0 + 0.5) * by})
+    assert not rep.ok and "有东西挡着" in rep.text and "走到头" not in rep.text and "岔路" not in rep.text, rep.text
+    assert math.dist(w.at, (190, 273)) < 25 and w.t < 45, (w.at, w.t)
+
+
+def _before_the_gears(sample, y: int) -> tuple:
+    """He has just been held up by them on the way south. Also: where the player has to point on the map to send him on there."""
+    codes = sample("gears_map")[..., 0] // 80
+    codes = np.pad(np.concatenate((codes[:-12], np.repeat(codes[-13:-12], 160, 0))), 100)
+    w = Pal3([np.where(codes == A.UNSEEN, A.SOLID, codes)], (195, y + 100))
+    w.people = [(x, 278 + 5 * (x > 188)) for x in range(174, 206, 5)]
+    k = kit(w)
+
+    def on_map(p) -> dict:
+        k._view({})
+        (x0, y0), by = k._shown[1:]
+        return {"x": (p[0] - x0 + 0.5) * by, "y": (p[1] - y0 + 0.5) * by}
+
+    south = max(k.atlas.area.open_ends(k.atlas.pos), key=lambda p: p[1] - abs(p[0]))
+    rep = k._explore(on_map(south))
+    assert not rep.ok and "有东西挡着" in rep.text and k.atlas.area.blocked, rep.text
+    return k, w, on_map
+
+
+def test_what_lies_behind_something_in_the_way_is_still_told(sample, monkeypatch):
+    """九龙坡, 20261229-204254, t=2054 and 2057: he was held up in the wood, and explore said that nothing was left, with two ends on the map."""
+    k, w, on_map = _before_the_gears(sample, 125)
+    area, at = k.atlas.area, k.atlas.pos
+    barred = area.barred_ends(at)
+    assert len(barred) == 1 and barred[0][1] > at[1] + 30 and not set(barred) & set(area.all_ends(at)), barred
+    assert "挡住过的方向 (" in k._view({}).text
+    real, rest, begin = A.Area.open_ends, area.all_ends(at), w.t  # as if he had seen all the rest
+    monkeypatch.setattr(A.Area, "open_ends", lambda self, p: [e for e in real(self, p) if all(math.dist(e, q) > A.SAME_END for q in rest)])
+    rep = k._explore({})
+    assert not rep.ok and "还剩 1 个没看完的" in rep.text and "挡住过" in rep.text and w.t - begin < 1, rep.text
+
+
+@pytest.mark.parametrize("tool", ["_explore", "_walk_on_map"])
+def test_once_it_is_out_of_the_way_he_goes_there_if_he_is_sent(sample, tool):
+    """The player of 蓬莱地下迷宫 opened the gears. For 20 minutes they would have been taken for shut all the same."""
+    k, w, on_map = _before_the_gears(sample, 125)
+    goal, w.people = on_map(k.atlas.area.barred_ends(k.atlas.pos)[0]), []
+    rep = getattr(k, tool)(goal)
+    assert rep.ok and w.at[1] > 300 and not k.atlas.area.blocked, (rep.text, w.at)
+
+
+def test_what_is_still_in_the_way_is_said_to_be(sample):
+    k, w, on_map = _before_the_gears(sample, 125)
+    begin = w.t
+    rep = k._walk_on_map(on_map(k.atlas.area.barred_ends(k.atlas.pos)[0]))
+    assert not rep.ok and "有东西挡着" in rep.text and k.atlas.area.blocked and w.t - begin < 45, (rep.text, w.t - begin)
+
+
+class Pier(Pal3):
+    """渝州北部 as the game draws it, and where he could really walk on its pier: on five walks he was 2 to 3 px west of what is drawn. He does not
+    slide, and stops as soon as something is in the next few px."""
+
+    walk, ahead = None, 3
+
+    def _walk(self, dt: float) -> None:
+        x, y = (sum(f(math.radians(WAYS[k])) for k in self.down) for f in (math.sin, math.cos))
+        if math.hypot(x, y) < 0.1:
+            return
+        a = math.atan2(x, y) + math.radians(self.north)
+        by = math.sin(a), -math.cos(a)
+        if all(self.walk[round(self.at[1] + by[1] * n), round(self.at[0] + by[0] * n)] for n in range(1, self.ahead + 1)):
+            self.at = [self.at[i] + 25 * dt * by[i] for i in (0, 1)]
+
+
+@pytest.mark.parametrize("start, goal, north, ahead", [((-100, 144), (-60, 105), 321, 3), ((-60, 105), (-103, 147), 88, 3), ((-60, 105), (-103, 147), 88, 4), ((-60, 105), (-103, 147), 20, 4)])
+def test_on_a_narrow_pier_he_keeps_to_where_he_has_walked(sample, start, goal, north, ahead):
+    """20261229-191043, t=274 and t=2544: he stood at the edge of the pier, or was sent off to the gate beside it, for 13 to 20 s."""
+    pier, at = sample("pier"), (140, -40)
+    w = Pier([pier[..., 0] // 80], (start[0] + at[0], start[1] + at[1]), north=north)
+    w.walk, w.ahead = pier[..., 1] > 0, ahead
+    k = kit(w)
+    r, c = np.nonzero(pier[..., 2])
+    k.atlas.area.trail = [(int(x) - at[0] - start[0], int(y) - at[1] - start[1]) for y, x in zip(r, c)]
+    ok, said = k._go((goal[0] - start[0], goal[1] - start[1]))
+    assert ok and math.dist(w.at, (goal[0] + at[0], goal[1] + at[1])) < 15 and w.t < 20, (said, w.at, w.t)
+
+
+@pytest.mark.parametrize("start, north, most", [((-80, 124), 321, 9), ((-80, 124), 200, 9), ((-96, 118), 65, 14)])
+def test_onto_the_pier_however_the_view_is_turned(sample, start, north, most):
+    """The same pier with the map as it was after 20261229-230859, and where he walked on it in 20261229-204254 and -222113. Where its way lies
+    between two of the eight that the keys know, he gave up at its mouth, or stood still every 2 px."""
+    pier, at, goal = sample("pier_now"), (140, -40), (-118, 155)
+    w = Pier([pier[..., 0] // 80], (start[0] + at[0], start[1] + at[1]), north=north)
+    w.walk, w.ahead = pier[..., 1] > 0, 4
+    k = kit(w)
+    r, c = np.nonzero(pier[..., 2])
+    k.atlas.area.trail = [(int(x) - at[0] - start[0], int(y) - at[1] - start[1]) for y, x in zip(r, c)]
+    begin = w.t
+    ok, said = k._go((goal[0] - start[0], goal[1] - start[1]))
+    assert ok and math.dist(w.at, (goal[0] + at[0], goal[1] + at[1])) < 15 and w.t - begin < most, (said, w.at, w.t - begin)
+
+
+@pytest.mark.parametrize("dx, dy", [(0, 0), (1, 0), (0, 1), (1, 1)])
+def test_the_pier_hangs_together_however_the_cells_lie(sample, dx, dy):
+    """The same pier on a map that begins 1 px farther to the side: the one px that two rows have in common at its bend was alone in a cell of
+    2 x 2 px, and the way ended at (-94, 151)."""
+    pier, start, goal = sample("pier_now")[..., 0] // 80, (-60, 105), (-118, 155)
+    area = A.Area(1, codes=np.pad(pier, ((dy, 2 - dy), (dx, 2 - dx))), origin=(140 + dx, -40 + dy), trail=[start])
+    for a, b in ((start, goal), (goal, start)):
+        line, whole = area.way(a, b, near=3)
+        assert whole, line[-1]
+    assert area.reachable(start)[area.cell(goal)] and area.reachable(goal)[area.cell(start)]
+
+
+def test_what_the_arrow_hides_is_not_taken_for_a_wall():
+    """Only a cell with some wall in it is one that the way had better not go through: around the arrow the rest is just not seen yet."""
+    area = A.Area(1, trail=[(0, 0)])
+    y, x = np.mgrid[-256:256, -256:256]
+    area.codes[np.hypot(x, y) > 7.5] = A.FLOOR
+    assert not area._tips().any()
+    area.codes[256:, 256:][:20, :20][np.add.outer(range(20), range(20)) % 9 == 0] = A.WALL  # slanting ones
+    assert area._tips().any()
+
+
+def test_over_the_pier_on_a_map_that_began_beside_it(sample):
+    """In a trial he stopped at (-94, 148) and was told that no way leads on, though he stood on the pier."""
+    pier, at, start, goal = sample("pier_now"), (140, -40), (-95, 118), (-118, 155)
+    w = Pier([pier[..., 0] // 80], (start[0] + at[0], start[1] + at[1]), north=88)
+    w.walk = pier[..., 1] > 0
+    ok, said = kit(w)._go((goal[0] - start[0], goal[1] - start[1]))
+    assert ok and math.dist(w.at, (goal[0] + at[0], goal[1] + at[1])) < 15, (said, w.at)
+
+
+@pytest.mark.parametrize("leaves", [7, 99])
+def test_before_the_only_way_he_waits_and_does_not_wander_off(leaves):
+    """渝州西南, 20261229-191043, t=1457: held up at the mouth of the pier, he took it for closed and went to the place on the bank that was
+    nearest to the goal as the crow flies, where there was no way on."""
+    w = Pal3([place([(200, 200, 360, 280), (228, 276, 235, 380), (250, 276, 270, 300)])], (300, 240))
+    w.people = [(231, 288)]
+    k, sleep = kit(w), w.sleep
+
+    def later(seconds: float) -> None:
+        sleep(seconds)
+        if w.t > leaves:
+            w.people = []
+
+    w.sleep = later
+    ok, said = k._go((-69, 125))
+    assert ok if leaves < 99 else not ok and "只有这一条路" in said and math.dist(w.at, (231, 288)) < 16, (said, w.at, w.t)
+
+
+@pytest.mark.parametrize("holds", [0.0, 5.8])
+def test_a_row_of_stumps_that_the_map_does_not_show_is_given_up_soon(holds):
+    """九龙坡, 20261229-204254: played again, he pushed against such a gate for 37 to 47 s. What he touches holds him: only ways that lead off it are free."""
+    w = Pal3([place([(150, 200, 260, 290), (220, 284, 240, 316), (200, 310, 330, 400)], rocks=40)], (230, 220))
+    walk, stumps = w._walk, [(x, 300) for x in range(218, 244, 6)]
+
+    def held(dt: float) -> None:
+        was = tuple(w.at)
+        walk(dt)
+        for s in stumps:
+            d = math.dist(was, s)
+            if math.dist(w.at, s) < min(5.0, d) or d < holds and (was[1] - s[1]) * (w.at[1] - was[1]) <= 0:
+                w.at = list(was)
+
+    w._walk = held
+    k = kit(w)
+    ok, said = k._go((0, 150))
+    assert not ok and w.at[1] < 300 and w.t < 14, (said, w.at, w.t)

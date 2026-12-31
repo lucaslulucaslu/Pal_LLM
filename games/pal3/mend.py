@@ -11,7 +11,10 @@
   same place, so there were many of it.
 - A town was taken for dark where its map was a bit off.
 - After a scene in a dark place that was kept as lit another map of it was begun, with an exit to the same spot as the first.
-- Broad walls were taken for ground that is orange all over, and the ground between them for blank: more maps of the same place, inside out."""
+- Broad walls were taken for ground that is orange all over, and the ground between them for blank: more maps of the same place, inside out.
+- Where he had been sent elsewhere with the small map on the screen an exit was noted down, though a scene had taken him there.
+- In a dark cave the light was taken to reach as far as on the river, and ground was kept all around that was only dark.
+- Where he had been sent from one part of a dark place to another, each part was kept on a map of its own."""
 
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import numpy as np
 
 from pal_llm.pictures import widened
 
-from .atlas import ENOUGH, FAR, FLOOR, HERO, SAME, SAME_EXIT, SIZE, SOLID, STEP, UNSEEN, WALL, WALLS, Area, Atlas, Pos, _agree, _far, _lines, _wide, beyond, cut_off, plain
+from .atlas import EDGE, ENOUGH, FAR, FLOOR, HERO, MOST, SAME, SAME_EXIT, SIZE, SOLID, STEP, UNSEEN, WALL, WALLS, Area, Atlas, Pos, _agree, _far, _lines, _wide, beyond, cut_off, plain
 
 TRIED = 60  # steps that are looked up on the other map, all along his way as far as that one reaches; right at the exit both may have been drawn over each other again
 AROUND, UNDER = 30, 4  # px around him that say which of two places a step was in, and in which there is ground to stand on
@@ -41,11 +44,29 @@ FOUND = 0.45  # of its walls lie on the other map beside the same exit, give or 
 SCRAP = 700  # px that hang together, but not with the rest: 416 at most in what was left of another place, 1216 and more in rooms seen across a gap
 TURNED = 0.5  # of the ground of a map lies on the walls of its neighbour, and of these walls on that ground: 0.68 and more on two maps that were inside out, 0.22 at most of the ground on 70 others
 SHIFT = 48  # px it may lie off from what the exit says: he had walked on while he was lost, 39 px at most
+GLIMPSED = 2  # steps at most on a map of a place of which he had but a glimpse, as in the store of 永安当 each time he was caught
+RING, ABRUPT = 100, 3  # px of solid ground that end against ground with no wall between, where most do so within BAND px of each other, counted from his steps, and how many times more than in the BAND before: there the light ended.
+# 275 to 334 px and 5.3 to 19 times in three caves of 九顶山, #15, #46 and #50, 35 to 37 px from his steps; 1.9 times at most on seven other maps with that light, of a river, towns and other caves
+BAND = 4
 BARE = 12  # px around a step with nothing drawn: it was in the other place. Wherever he has been there was something within 10
 
 
 def mend(atlas: Atlas, known: int = 0) -> None:
-    """`known`: the MENDED of the program that kept the maps. From 4 on only a lit place may have been taken for dark, or a dark one for lit;
+    """`known`: the MENDED of the program that kept the maps."""
+    if known < 7:
+        _earlier(atlas, known)
+    if known < 8:
+        _unsend(atlas)
+    if known < 9:
+        for area in atlas.areas.values():
+            _shorten(area)
+    for area in sorted(atlas.areas.values(), key=lambda a: -a.id):
+        if area.id in atlas.areas and (part := atlas.part_of(area)):
+            atlas.unite(*part)
+
+
+def _earlier(atlas: Atlas, known: int) -> None:
+    """What programs before the 7th have kept wrong. From 4 on only a lit place may have been taken for dark, or a dark one for lit;
     all the rest is right by then and would take most of a minute. From 6 on that is right as well, but broad walls may have been taken for ground."""
     if known >= 6:
         _join_turned(atlas)
@@ -223,6 +244,27 @@ def _darken(area: Area) -> None:
     area.codes[(area.codes == FLOOR) & ~lit] = UNSEEN
 
 
+def _shorten(area: Area) -> None:
+    """Was the light taken to reach farther than it does? Ground was drawn beyond it then, right from where the solid ground ends all around."""
+    if not area.dark or area.lit <= MOST or not area.trail:
+        return
+    for t in area.trail:  # make room first
+        area.view(t)
+    off = np.full(area.codes.shape, area.lit + 1, np.int32)  # px to his nearest step
+    for t in area.trail:
+        r, c = area._corner(t)
+        part = off[r : r + SIZE[0], c : c + SIZE[1]]
+        np.minimum(part, _far, out=part)
+    ground = np.pad(area.codes == FLOOR, 1)
+    beside = ground[2:, 1:-1] | ground[:-2, 1:-1] | ground[1:-1, 2:] | ground[1:-1, :-2]
+    ends = np.bincount(off[(area.codes == SOLID) & beside], minlength=area.lit + 2)[: area.lit + 1]
+    rings = np.convolve(ends, np.ones(BAND, int))[: len(ends)]  # how many in the BAND px up to each
+    at = MOST + int(rings[MOST:].argmax())
+    if rings[at] >= RING and rings[at] >= ABRUPT * rings[at - BAND]:
+        area.lit = at - EDGE
+        _darken(area)
+
+
 def _some(area: Area) -> list[Pos]:
     """Some places on his way there, the last one first."""
     return list(area.trail)[:: -max(1, len(area.trail) // LOOKS)][:LOOKS]
@@ -284,6 +326,15 @@ def _join_turned(atlas: Atlas) -> None:
                 _add(atlas, area, new, by)
                 area.grows = area.wide = False
                 break
+
+
+def _unsend(atlas: Atlas) -> None:
+    """No exit leads to a place of which he only had a glimpse if he has walked right across the spot: he was sent there, or from there."""
+    glimpsed = lambda a: len(a.trail) <= GLIMPSED  # noqa: E731
+    for area in atlas.areas.values():
+        for p, (i, q) in list(area.exits.items()):
+            if (other := atlas.areas.get(i)) and (glimpsed(other) and _crossed(area, p, THROUGH) or glimpsed(area) and _crossed(other, q, THROUGH)):
+                del area.exits[p]
 
 
 def _turned(area: Area, new: Area, by: Pos) -> Pos | None:

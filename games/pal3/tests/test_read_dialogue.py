@@ -154,6 +154,32 @@ def test_a_portrait_that_flashes_up_is_not_the_end(sample):
     assert len(rep.pages) == 2, rep.text
 
 
+def test_it_goes_on_through_a_scene_with_the_portrait_out_if_told_to_stay(sample):
+    """20261230-060621, t = 56 to 236: the portrait is there all the while, and the player had to wait and read anew for every page."""
+    one, two, between = (sample(n) for n in ("talk_in_room", "talk_in_room_next", "room_between"))
+    parts = lambda: ([(one, 9)], [(between, 6.1), (two, 9)], [(between, 99)])  # noqa: E731
+    win = Told(*parts())
+    rep = read(win)
+    assert len(rep.pages) == 1 and win.t < 2 and rep.text.endswith("头像出来了。"), "as before without it"
+    win = Told(*parts())
+    rep = read(win, stay=6)
+    assert rep.ok and len(win.presses) == 2 and "又等了 6 秒没有新的对话框" in rep.text and 13 < win.t < 15, (rep.text, win.t)
+    assert all(words(p, f) for p, f in zip(rep.pages, (one, two), strict=True))
+
+
+def test_the_wait_begins_when_the_portrait_has_gone_again(sample):
+    """The same, action 96: 4.1 s with it, 3 s without, then the next page."""
+    one, two, between, scene = (sample(n) for n in ("talk_in_room", "talk_in_room_next", "room_between", "scene_between"))
+    rep = read(Told([(one, 9)], [(between, 4.1), (scene, 3), (two, 9)], [(scene, 99)]), stay=6, wait=4)
+    assert len(rep.pages) == 2 and "等了 4 秒没有再出现" in rep.text, rep.text
+
+
+def test_it_stops_at_choices_while_it_stays(sample):
+    win = Told([(sample("talk_in_room"), 9)], [(sample("room_between"), 3), (sample("choice_yes"), 99)])
+    rep = read(win, stay=6)
+    assert len(win.presses) == 1 and "出现了选项" in rep.text and win.t < 4, rep.text
+
+
 @pytest.mark.parametrize("name, said", [("scene_between", "画面没有换"), ("scene_moved", "画面换了"), (None, "画面黑了")])
 def test_it_says_what_has_come_instead_of_the_talk(sample, name, said):
     page = sample("page_right")

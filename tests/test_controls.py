@@ -111,6 +111,16 @@ def test_a_button_can_be_held_on_request(desk):
     assert 0.28 <= sent[-1][0] - sent[-2][0] < 0.45 and u.moves[-1] == (5, 5)
 
 
+@pytest.mark.parametrize("seconds, apart", [(0, 0.24), (0.03, 0.19), (0.3, 0.46)])
+def test_the_time_of_a_press_sets_two_clicks_apart(desk, seconds, apart):
+    """仙剑三, 20261230-091125, t=94.8: the player wanted to set how far apart the two of a double click are. The manual says how."""
+    w, u, sent = desk(borrow=False)
+    w.click(30, 40, seconds=seconds)
+    w.click(30, 40, seconds=seconds)
+    one, two = (s[0] for s in sent if s[1] == 0x201)
+    assert apart - 0.02 <= two - one < apart + 0.12
+
+
 def test_a_game_that_needs_no_cursor_leaves_it_alone(desk):
     w, u, sent = desk(borrow=False)
     w.click(30, 40)

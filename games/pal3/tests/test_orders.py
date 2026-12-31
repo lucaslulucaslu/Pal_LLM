@@ -61,6 +61,22 @@ def test_an_enemy_that_passes_the_box_is_no_order(sample):
     assert A.acted(before, sample("stroke_1")) and not A.acted(before, after)
 
 
+@pytest.mark.parametrize("before, after", [("got_first", "got_next"), ("got_next", "got_same")])
+def test_a_box_that_says_the_same_as_the_last_one_may_be_the_next(sample, before, after):
+    """20261230-043433, t=642 to 648: 140 文钱 and then 鼠儿果 three times, a key for each, but the last two changed nothing except how she stands."""
+    sways = sample(before).copy()  # they never stand still: as they stood before, but with the box as it is now
+    sways[255:340, 290:510] = sample(after)[255:340, 290:510]
+    win = Fight(sample(before), [sample(after), sways] * 10, 0.3)
+    text, whole = strike(win)
+    assert whole and "做完了" in text, text
+
+
+@pytest.mark.parametrize("name, wanted", [("got_first", True), ("got_next", True), ("sea_by_day", False), ("choice_yes", False), ("choice_six", False), ("menu", False), ("stroke_0", False), ("street", False), ("talk", False), ("blue_page", False)])
+def test_the_box_with_what_they_get_is_recognised(sample, name, wanted):
+    assert A.gets(sample(name)) is wanted
+    assert not A.gets(np.zeros((720, 1280, 3), np.uint8)) and not A.gets(np.full((600, 800, 3), (60, 150, 220), np.uint8))
+
+
 @pytest.mark.parametrize("name", ["street", "page_right", "menu", "he_can_walk"])
 def test_there_is_no_bar_outside_of_a_fight(sample, name):
     assert A.turn(sample(name)) is None and A.turn(np.zeros((720, 1280, 3), np.uint8)) is None

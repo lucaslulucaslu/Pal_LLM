@@ -292,8 +292,9 @@ class Workshop:
         """Put the changed files into the program the player uses. What was there is kept."""
         plain = lambda p: p.read_bytes().replace(b"\r\n", b"\n") if p.exists() else None  # noqa: E731
         files, mine = self.changed(), f"games/{self.game}/"
-        # Another game may be played, and its tools changed, at the same time. That matters only to a change in what all games share.
-        shared = any(not f.startswith(mine) for f in files)
+        # Another game may be played, and its tools changed, at the same time. That matters only to a change in what all games share; tests are
+        # no part of that: one more of them held up a line in the manual of 仙剑三 while 新仙剑 was played beside it.
+        shared = any(not f.startswith((mine, "tests/")) for f in files)
         concerns = lambda f: shared or f.startswith(mine) or not re.match(r"games/[^/]+/", f)  # noqa: E731
         moved = [f for f in self._files(self.base) if concerns(f) and plain(self.project / f) != plain(self.base / f)]
         if moved:  # the change was made for, and tested with, the program as it was

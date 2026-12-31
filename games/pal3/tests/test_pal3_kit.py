@@ -1,6 +1,7 @@
 """The maps and the way he walks by them, on a made-up place and on pictures of the real game."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -268,6 +269,35 @@ def view(place: np.ndarray, x: int, y: int) -> np.ndarray:
     return np.where(A._clear, place[y - A.HERO[0] : y - A.HERO[0] + A.SIZE[0], x - A.HERO[1] : x - A.HERO[1] + A.SIZE[1]], A.UNSEEN).astype(np.uint8)
 
 
+@pytest.mark.parametrize("by", [(0, 1), (0, -2), (1, 0), (-2, 1)])
+def test_the_map_does_not_slide_along_when_he_is_placed_a_bit_beside(sample, by):
+    """渝州北部, 20261229-191043: as he walked the walls were drawn anew 1 px beside where they were, again and again. In half an hour the map had
+    slid by 10 px, and its marks lay beside the places they were made for."""
+    a, seen = A.Area(1), A.read(sample("town_south"))
+    a.paint(seen, (0, 0))
+    a.trail.append((0, 0))
+    was = a.view((0, 0)).copy()
+    for _ in range(3 * A.SURE):
+        a.paint(seen, by)
+    here = a.view((0, 0))
+    both = (was != A.UNSEEN) & (here != A.UNSEEN)  # a row of ground at the edge of the game's map may be taken away, see `beyond`
+    assert (here == was)[both].all() and both.sum() > 0.99 * (was != A.UNSEEN).sum() and a.fit(seen, by, A.NEAR, False)[0] == (0, 0)
+
+
+@pytest.mark.parametrize("wide", [3, 4, 6, 12])
+def test_a_way_that_opens_in_a_wall_is_drawn_in_full(wide):
+    shut = np.full(A.SIZE, A.FLOOR, np.uint8)
+    shut[:40], shut[40:43] = A.SOLID, A.WALL
+    bridge = shut.copy()
+    bridge[10:40, 57 : 63 + wide] = A.WALL
+    bridge[10:43, 60 : 60 + wide] = A.FLOOR
+    a = A.Area(1)
+    for seen in (shut, *[bridge] * (A.SURE + 1)):
+        a.paint(seen, (0, 0))
+        a.trail.append((0, 0))
+    assert (a.view((0, 0))[20:43, 60 : 60 + wide] == A.FLOOR).all()
+
+
 def test_after_a_while_without_a_look_the_walls_say_how_far_he_has_come():
     """大渡口: most of what was in view was solid ground, which fits nearly everywhere. He was taken to be 17 px behind."""
     nooks = [(x, 200 - up, x + 14, 240 + down) for x, up, down in ((200, 12, 0), (236, 0, 14), (275, 16, 0), (330, 0, 10), (352, 14, 12), (410, 0, 16))]
@@ -350,8 +380,8 @@ def test_maps_are_compared_only_while_the_game_is_held():
     other = place([(300, 300, 520, 340), (300, 300, 340, 520)])
     w = Pal3([place(HALLS), other], (170, 285), exits={(0, (150, 150, 190, 156)): (1, (320, 480))})
     k, asked = kit(w), []
-    find = k.atlas._known
-    k.atlas._known = lambda *a: asked.append(w.t) or find(*a)
+    find = k.atlas._looked_up
+    k.atlas._looked_up = lambda *a: asked.append(w.t) or find(*a)
     k.hold(["up"], 7)
     k.win.sleep(1)
     assert len(k.atlas.areas) == 2
@@ -547,6 +577,29 @@ def test_a_place_that_is_entered_from_another_side_becomes_one_map_again():
         k.idle()
     assert len(k.atlas.areas) == 1 and off(k, w, (170, 285)) < 2 and k.atlas.area.marks == {"起点": (0, 0)}
     assert k._travel({"place": "起点"}).ok
+
+
+@pytest.mark.parametrize("refused", [3, 30])
+def test_maps_are_kept_though_another_program_has_the_old_file_open(tmp_path, monkeypatch, refused):
+    """20261230-052023, t=2055.8: Windows did not let the new file take its place, and the next action, a walk, was not done for it. What could
+    not be saved was not tried again either until the map had changed once more."""
+    w = Pal3([place(HALLS)], (170, 285))
+    k = kit(w, tmp_path)
+    left, real = [refused], Path.replace
+
+    def replace(self, to):
+        if Path(to).name == "atlas.json" and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real(self, to)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    k._mark({"name": "起点"})
+    k.idle()
+    assert (tmp_path / "maps/atlas.json").exists() == (refused == 3)
+    k.idle()  # nothing has changed since
+    assert not left[0] and A.Atlas(tmp_path / "maps").areas[1].marks == {"起点": (0, 0)}
 
 
 def test_it_says_so_when_there_is_no_small_map(tmp_path):
