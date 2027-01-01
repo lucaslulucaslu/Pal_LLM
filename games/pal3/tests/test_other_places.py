@@ -308,6 +308,42 @@ def test_a_scrap_that_lies_alike_does_not_hide_the_place_he_is_in(sample):
     assert a._known(view, [scrap]) == (scrap, (0, 0))
 
 
+def test_a_scrap_that_is_far_worse_when_looked_at_closely_does_not_hide_the_place(sample):
+    """A pearl took him back to the hills behind 蜀山, 20270101-004943, t=1295. On the grid of 2 px a scrap of one step was as good as the map of the hills: another map was begun, and he was not led to his bed."""
+    f = np.zeros((600, 800, 3), np.uint8)
+    f[384:600, :224] = sample("back_in_the_hills")
+    a, view, by = A.Atlas(), A.read(f), 13
+    hills, scrap = (A.Area(i + 1, codes=part[..., 0] // 80, origin=(A.HERO[1] + by, A.HERO[0] + by), trail=[(0, 0)]) for i, part in enumerate(np.split(sample("back_in_the_hills_maps"), 2, 1)))
+    hills.olive = hills.thin = True
+    a.areas = {1: hills, 2: scrap}
+    good, bad = (x.find(view)[1] for x in (hills, scrap))
+    assert abs(good - bad) < A.AHEAD and scrap.covers(view, (0, 0)) > A.SCRAP
+    area, at = a._known(view, [hills, scrap])
+    assert area is hills and math.dist(at, (0, 0)) <= 3
+
+
+def test_nor_does_one_that_knows_nearly_all_of_the_view(sample):
+    """Flown to the front of 蜀山, 20270101-052653, t=519: #7 knew 0.92 of what was in view and was as good on that grid, so a second map was begun, and travel_to knew no way to the marks."""
+    f = np.zeros((600, 800, 3), np.uint8)
+    f[384:600, :224] = sample("flown_to_the_hills")
+    a, view, by = A.Atlas(), A.read(f), 13
+    hills, other = (A.Area(i, codes=part[..., 0] // 80, origin=(A.HERO[1] + by, A.HERO[0] + by), trail=[(0, 0)]) for i, part in zip((160, 7), np.split(sample("flown_to_the_hills_maps"), 2, 1)))
+    hills.olive = hills.thin = True
+    a.areas = {160: hills, 7: other}
+    good, bad = (x.find(view)[1] for x in (hills, other))
+    assert abs(good - bad) < A.AHEAD and other.covers(view, (0, 0)) > 0.9
+    area, at = a._known(view, [hills, other])
+    assert area is hills and math.dist(at, (0, 0)) <= 3
+
+
+def test_a_map_without_doors_takes_in_one_with_doors():
+    one, two = A.Area(1), A.Area(2, doors=[(10, 0), (40, 0)])
+    one.absorb(two, (5, 5))
+    assert one.doors == [(15, 5), (45, 5)]
+    one.absorb(two, (7, 5))
+    assert one.doors == [(15, 5), (45, 5)]
+
+
 @pytest.mark.parametrize("name, wanted", [("saves_title", True), ("saves_load", True), ("saves_save", True), ("menu", True), ("room", False), ("talk", False), ("blue_page", False), ("cave", False)])
 def test_the_list_of_saved_games(sample, name, wanted):
     assert A.lists_saves(sample(name)) is wanted and not A.lists_saves(BLACK)

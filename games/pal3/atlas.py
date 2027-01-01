@@ -19,6 +19,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -81,7 +82,14 @@ CLEAR, CLEARLY = 600, 0.92  # … or, where one level lies over another, so many
 SCRAP = 0.5  # maps that know less than so much of what the best one knows there do not count against it, if that is COVERED: a beach was not known again because bits of the sea look like it. If it is not, they do count: a rock in the sea was taken for one in the river, by 0.40 of it
 BLANK = 0.33  # … nor do maps that know less than so much of the walls in view, times what the best one knows of them, if that one agrees by LINED of the walls: teal lies on teal nearly anywhere. Pushed off a ledge of 蜀山故道贰层, 20261231-001946, t=1386, he was not
 # known on #129, by 0.92, for #101 and #93, alike by 0.90 and 0.78, that knew 0.20 and 0.27 of the walls. In 464 looks of 28 recordings five more places were hidden so, by maps that knew 0.03 to 0.21. One that knew 0.38 may have been right to count, and maps of the right place that were not the best knew 0.54 and more
+CLOSELY = 0.5  # … nor those that, to the px, agree by less than so much of what the best one does, all times walls. A pearl took him back to the hills behind 蜀山, 20270101-004943, t=1295:
+# he was known there by 0.76, 0.93 of all to the px, but a scrap of one step with 0.6 of the view was as good on the grid of 2 px, by 0.74, and 0.58 of it to the px. So another map was begun, and he was not led to his bed.
+# However much it knows of the view: flown to the front of 蜀山, 20270101-052653, t=519, he was known there by 0.77, 0.90 and 0.69 of the walls to the px, but #7, with 0.92 of the view, was as good on that grid, and 0.55 and 0.25 to the px. So a second map
+# of the place was begun, without its marks. In 34 other looks of 7 recordings that changed one: he was known where he had not been, and rightly
 AHEAD = 0.15  # where it was right on 40 pictures of the game, 0.27 elsewhere. By how much it has to be better than the next best: passages look alike
+STEADY = 3, 3, 0.5, 0.4  # … or look-ups in a row, AGAIN px apart, that find a new map equally far off on an older one, give or take so many px, each at least so well on COVERED of the view; and how well both have to agree then, see `Area.alike`, on MUCH. Where the map of 蜀山 was
+# spoiled west of the square, 20270101-052653, t=552 to 694, he was found there by 0.60 to 0.64 each time, less than KNOWN, though always at the same place to the px, and both maps agreed by 0.51 to 0.65.
+# On 17 walks over maps of other places 14 wrong ones were as steady, half of them on COVERED, but agreed by 0.28 at most
 YOUNG, AGAIN = 500, 25  # px walked on a new map, over ground new to it, while it may still turn out to be a part of one we have; looked up every AGAIN px. Every look on steps of his own counted as 2, so on the beach of 蓬莱,
 # 20261230-052023, t=1029, it was over before he had left the corner in which he went to and fro, and the beach had two maps for good
 ENOUGH = 250  # px of walls and solid ground in view; with less there is nothing to go by
@@ -100,6 +108,7 @@ MEASURED = 5  # looks at something new before it is believed
 ASTRAY = 600  # px that may speak against a place on such ground
 LITTLE = 6000  # px of the view that are drawn at all where the ground is orange, with less it is not lit yet: 3200 and 4800 when he came into two caves; a quarter of the view, 7200, at a corner of a lit town
 OPEN = 400  # px of ground that end at what is blank, with no rock or water between: more is drawn there as he goes on. On the open ground of 九顶山 620 and more were seen at first, 289 at most in the maze of 蓬莱, where that is the edge of the game's map
+BROADLY = 0.4  # of the view is ground, and all of it orange: he may be on open ground. 0.41 to 0.81 on the blocks of 神魔之井
 GREW = 3  # looks in which blocks of 5 x 5 px were drawn that had been blank in view just before: more lights up there as he goes on
 BULK = 11  # px around: a square of 23 of them has to be blank for more to light up there. The cursor hides squares of 15 at most, seen again as he goes on; 31 and more were blank wherever a cave did light up
 PATCH, AT_ONCE = 5, 300  # px all around, and px: so broad and large is what lights up all at once far from him, not bit by bit at the edge of the light. At the rim of a lawn of 蜀山故道, 20261230-202418, t=607.9, a strip of 17 x 65 px did;
@@ -109,6 +118,23 @@ RIM = 4  # px that have come into view equally far from him: there the light end
 BLIND = 3.0  # seconds he may walk on with no wall in view while we only reckon where he must be: the beach of 蓬莱 is wider than the small map, half a second at his pace
 PACED = 1.0, 0.3  # seconds of walking his pace is taken from, and how many it needs at least
 SPARE = 8  # px we may be off by then
+# How far he has come along a straight corridor the small map does not tell: it looks the same all the way. In 锁妖塔陆层, where he had light only around him, they were drawn too short, and then he was lost: five maps of one floor,
+# 20261231-183034, t=1386 to 1790. But what is behind him in the picture of the game slides as he goes, the arrow shows which way, and on each map he goes at a pace of its own: 7 to 45 px/s on 75 maps, half of all stretches within 5% of it.
+SCENERY = np.s_[60:560:5, 250:690:5]  # without the small map, the faces and the clock …
+_scenery = np.ones((100, 88), bool)
+_scenery[18:56, 16:46] = False  # … and the hero himself
+GLIDES = 12, 0.10, 0.03  # so much brighter or darker are more than this share of its points between two looks if he goes, and less than that one if he stands: 0.22 to 0.47 and 0.01
+ROUGH = 0.15  # of its points differ by as much from the next one: otherwise it is too dark or too plain to tell that he stands
+TURNED = 1.5  # degrees the view has turned between two looks: then all of it moves, whatever he does
+STRIDES = 1.0, 20, 3, 31  # s he has to go on like that, degrees the arrow may turn meanwhile, stretches that are needed to know his pace, and how many of the last are kept
+LAGS = 0.7, 0.2  # s for which the view goes on after he has stopped, until it is still: 7 to 10 px too many at each stop, and 17 at the end of a corridor of 370; and s after which it is still for sure, and it was not the same picture twice
+ROUND = 0.97, 24  # share that agrees where his pace has taken him, below which he is looked for so many px around it: what has added up on the way is seen when the corner comes into view
+DRIFTS = 0.3  # … and so much farther along his way for each px that he has gone since something told where he is
+AS_KEPT = 0.9, 0.1, 0.8  # share that agrees if orange is taken as the ground there, at least, by how much that has to be better than as walls, and how much of the orange in view has to lie on ground of our map, see `_ground_as_kept`: 0.99 and 0.71 in 锁妖塔贰层, 0.96 and 0.74 on a trunk in 仙人洞壹层, 20270101-035512, t=118.6 to 119.2, where with 0.97 a new map began; on the bridge behind it 0.96 and 0.83
+HALF = 0.5  # of what is in view has to be known where he is by his pace
+AGAINST = 25  # px that have to fit better elsewhere before he is taken to be there and not where his pace has taken him. 1 px beside a wall across his way it is that many; but 5 to 16 px at the edge of the light, whose colours are not true, held him back at each look, t=1533 to 1550
+TELLS = 4, 0.01  # so many px farther on and back so much less has to agree: then there is something around him that tells where he is
+FASTEST = 60.0  # px/s
 SURE = 8  # looks in a row that show something else before a map is changed there
 LINE_SURE = 2  # … but so many for a way less than 5 px wide where the map has teal, see `spread`, also right beside one that is drawn: it comes out 2 px off now and then, and then the count began anew. With SURE the way that led on from him had gaps for 40 s, and explore saw no end of it
 SLID = 2  # px beside where we have it: an outline seen there is the same one, and is not drawn anew. As he walks he is often placed 1 px off; the walls were drawn over there, he was found by those, and so the map of 渝州北部 slid by 5 px in one walk of 48 s and by 11 in half an hour, away from its marks, exits and his steps. With 1 px it still slid by 1, with 2 not at all
@@ -125,7 +151,14 @@ LEAPT = 9  # px at least from where he jumped to where he came down: 10.0 and mo
 FLYING = 15  # looks after the last one that belongs to the jump in which he may still be in the air: it takes 0.9 s, and the player may have pressed a key by then
 ARROW = 12  # px around him that he cannot see for the arrow: 9, and a cell and a step more
 POCKET = 40  # cells that hang together, below which it is a hole in a wall and no ground to walk on
+HEMMED = 7  # px around him: with no wall there he is in no such hole, as a square of 15 px has more cells than that
 THICK, FILLED = 4, 500  # px of orange with this much of it all around: 6 at most in 800 views with walls as lines, 3217 and more in 80 where the ground is orange
+AMONG = 0.1, 0.1, 0.3  # of the ring around the arrow, at most bluish, at least orange and at least teal: he stands on an orange way across teal, however narrow. So it is beyond the stone dragons of 神魔之井, 20261231-112552, t=1016 to 1070: ways 8 px wide, 0.07
+# at most and 0.18 and 0.42 and more; read as walls, as FILLED never came, and nothing could go along them. In 84 other recordings this is so on orange ground only, and where walls are broad borders, see `bordered`
+LEAVES = 0.33, 10, 0.25  # … or, with leaves in view, that much of all orange lies more than 5 px from any blue patch 5 px wide and more; and on so many places, and so much of his steps there, before orange is no wall on that map. On the branches of 神树伍层, 20261231-143619, he walks on orange
+# 7 px wide, but its leaves are blue with an orange rim, so `bordered` said that these are walls: all branches were kept as walls, and walk_on_map found no way 7 times. 0.36 and more there, 0.23 at most on the bridges of three towns; in two caves 0.35 to 0.45, so
+# his steps have to tell as well: 0.45 of them there, 0.07 at most, on 8 places, on 20 other maps
+CLOSED = 1.2, 0.1  # times as much of the outline of a blue patch is orange as is cut off by the rim of the view, at least, and teal at most: then it is ground with an orange rim, such as a leaf. What is not lit yet, or lies past the edge of the game's map, ends at teal, or is cut off straight
 BROAD, MASSIVE = 8, 700  # px of orange with this much of it all around: 244 at most in 119 views with broad borders, which have up to 1215 by THICK, and more on the screen than in the recordings; 1556 and more on orange ground …
 ENDS, TEAL = 100, 0.7  # … where the bluish part ends on so many px, and at teal on less than this share of them: 184 px and more and 0.61 at most with borders; on narrow orange ground 95 px at most, or 0.78 and more
 ALONG = 12  # places with the best walls that are looked at closer, on such ways
@@ -133,6 +166,17 @@ ACROSS = 8  # px at most between two parts of such a way with nothing but lines 
 BRIDGED = 16  # px from there he is still on it: at both ends of a bridge a way is so narrow that hardly any olive is left around the arrow, over some 10 px
 TROD, APART = 12, 4  # places on such ways, so many px apart, before olive is ground on that map for good, also when he goes down into a yard beside it
 ON_OLIVE = 0.1  # of the ring around the arrow is olive: he stands on such a way. 0.12 and more on the ways of 霹雳堂总舵, but for the ends of bridges; 0.07 at most in all other places, where it is a bar that lies across
+BESIDE_BARS, ON_IT = 8, 20  # px beside something brown, and places 2 px wide there where he has walked on bluish ground: then he is below the ways that are brown, and not on them, see `Area.banded`. In the maze of 神魔之井
+# 76, and 51 in one look of ten; 13 at most in 古藤林, where he walks on the crowns, and 5 on the ledges of 蜀山故道壹层. In the yards of 霹雳堂总舵 30, but there he had stood on olive before
+OFF_IT = 3  # px around him have none of the ground of a level: he is on the other one …
+ROCKY = 0.3  # … and up there if so much of the ring around the arrow is solid rock on the lower map: 0.41 to 0.81 in and around the shaft of the lift. A strip along the rock in the west is drawn as a wall all over and has a way above it, 20261231-103413, t=1440: 0.19 at most
+OVER_WALLS = 2  # or if he has gone right across so many walls
+MAZE = 0.65, 2500  # share of the walls and solid ground in view that has to agree with the maze at the place where he is found on either level, if it knows so many px there: 0.76 and more in 808 looks in 神魔之井. The back side of it has no brown ways, so of the upper level nothing but
+# solid rock is read there, and that agreed by 0.80 with the rock around #171, 20261231-121351, t=1187.7: he was kept there, and all of the back side was drawn over the maze. With that 0.55 at most, on 11 looks and all places
+ABOVE, UNBANDED = 60, 100  # px of a bar, each with 2 px of it all around, over ground that is orange all over, and px of brown at most in view: the bar is a way of the level above, see `Area.paved`. In the halls of 神魔之井 the
+# ground is orange as well, but beside them lies the maze with its brown bands: 223 px and more of them in 63 views, 42 at most in 24 of 锁妖塔, none in 39 of three other places
+AROUND = 24  # px on each side of him in which such a way is lit for sure. They light up as he goes on, some 40 px ahead, while the maze below is lit much farther: what was not drawn yet was kept as rock, and he was
+# taken to have left the walkway when he walked on there, 20261231-165655, t=2257 and 2408
 ON_BARE, BARES = 0.1, 3  # of it is brown, as such ways are past the edge of what is below: 0.14 to 0.81 there, 0.07 at most in 4,600 pictures of all other places. So many looks in a row settle it
 WAYS = 3  # looks in a row on such a way with which a new map begins: then olive is ground there from the first. On the dark ledges of 蜀山故道, 20261230-193759, t=104 to 215, TROD never came, and four maps were begun on 30 px. Of 724
 # looks on 256 maps in 57 recordings none was on such a way but in the places that have them, and one on #84
@@ -144,14 +188,22 @@ THIN_LINES, FAINT, THINLY = 60, 5, 5  # px of orange lines, and how many times a
 TEALED = 0.93  # of the view is teal, and what is left of it has to say where he is: teal lies on teal anywhere. West of 蜀山, 20261231-041653, t=440 to 540, a way of slabs 1 px wide was all there was, 0.94 to 0.99 were teal, and he was taken
 # to go north while he went west. In 439 looks of 36 other recordings 0.90 at most, but for one of 0.96 on 蜀山故道
 LINE = (62, 114, 100), (30, 14, 18)  # such a way, half transparent on teal: (32, 103, 113) to (87, 125, 89), teal there is (10, 95, 105) to (24, 111, 131)
+SMALL_LINE = (62, 117, 98), (30, 17, 25)  # … and where thin walls in view show that the map is drawn on the small scale: there it is as yellow as (87, 126, 79) where it lies on one row of px, and 3 px thick where it goes from one row to the next. By LINE,
+# and without what is 3 px thick, it broke off beside him: it hung together over less than ON_LINE in 21 of 105 looks on the slabs, t=380 to 572, now in one. Between two rows it is as dim as (42, 122, 123). Not elsewhere: in the caves of 蜀山故道 so much yellow joins the rims of other things, up to 147 px.
+# Of 1721 looks in 83 recordings none with so much teal around him has thin walls, but those on 蜀山. Its green goes up to 133 there: with 128 at most, four px in a row were missing at t=392.5, 396.9 and 431.0, all beyond them was read as teal, and explore
+# would have found no end in the west. With 134 the line goes on to the rim of the view in 414 of 423 looks, with 128 it did in 367
+RIMMED = 2  # px from olive 3 px wide and more: there it is no such line, but the rim of a broad way, where olive and teal mix to the same colour. On the ledges of 蜀山故道 50 to 130 px of that hung together beside him, and up to 530 were in view where all else was teal;
+# `spread` made ground of it on the teal, up to 280 px, and gaps in the walls: 20261230-211257, t=2206, 20261230-224623, t=71. Now 33 px at most are left there, and none of the line is lost in 259 looks on the slabs
 PRESSED = 0.2  # … and it is not drawn where the way is: as far to the east and west, but to the north and south only so much of the way, counted from him, while all the rest slides as he does. By 1205 columns of it and his own steps, where walls told
 # where he was, t=395 to 437 and 543 to 576: 0.196, 0.0 px off right at him, and each column off by 0.4 px, 2 px on the ground. Taken as it is drawn it met 0.18 of his steps at most, so he was placed up to 10 px too far to the south
 BETTER = 0.05  # by so much the line has to agree better elsewhere on the map than where it has slid to since the last look. Without it he was drawn on by 8 px at each look towards what is not known yet, as nothing there speaks against it; by the last look alone he was 18 px off after 400
 STEEP = 6  # px to the north or south for each to the side, at most: 4 where the slabs turn south, t=420. Farther off it is the rim of a wall that looks alike
 DIM_TEAL = 24  # red of the teal beside it, at most: how much more there is of it tells where between two rows the line lies
 STRETCH = 60  # px of it in view and on the map to tell by: 106 and more at the door where it ends
-ON_LINE = 0.85, 45  # of the ring around the arrow is teal, and px of such a line that hang together from there: he stands on it, whatever else is in view. 0.88 to 0.95 and up to 205 px on the slabs. There only 0.80 of the view was teal at
-# t=424, so the line was read as teal, though it went on to the rim: explore said that it goes on nowhere. In 128 looks of all other recordings 27 px at most with so much teal around him, and 0.76 at most with 28 px and more
+ON_LINE = 0.85, 45  # of the ring around the arrow is teal, and px of such a line that hang together from there: he stands on it, whatever else is in view. Where all else is teal so many px in view will do: 73 and more in 470 looks. 0.88 to 0.95 and up to 205 px on the slabs. There only 0.80 of the view was teal at
+# t=424, so the line was read as teal, though it went on to the rim: explore said that it goes on nowhere. Elsewhere hardly any is left with so much teal around him, see RIMMED
+AT_LINE = 0.5, 80, 2  # … or so much teal where walls are thin, but then so many px, and none so near to anything orange, as the rims of walls have the colour of the line: he stands in front of the first slab. 127 and more at the hole of 蜀山, 20261231-041653, t=377.8 to 378.8 and 571 to 582, with
+# 0.59 to 0.85 of teal: explore found no end in the west there. 38 at most in 89 looks at other places of 蜀山, up to 165 with the rims
 ROOF, ROOF_OFF = 100, (14, 10, 12)  # px in the middle of orange patches, for there to be a roof; how far its colour may be off from the one there: 10 at most was seen, walls are 16 and more redder
 UNDER_ROOF, OUT, WITHIN = 0.15, 0.9, 4.0  # of the ring around him was brown, and so much of it is ground without anything over it so many seconds later: he has walked out from below a roof. Four times in
 # 蜀山故道贰层, 20261230-224623 (0.29 to 0.93), and never in 11 recordings of 古藤林, 霹雳堂总舵 and 蜀山故道壹层, where brown is a way over nothing and he cannot leave it
@@ -172,9 +224,16 @@ HOLE = 14  # px between two places that lead from one level to the other and are
 STEP = 2  # px of the grid on which ways are looked for
 OPENS_UP = 2  # cells from there to ground that is wider: then it is not narrow, only beside a wall. At the end of the rail in 德阳 his steps on both sides of it drew the way into the rail
 INSIDE = 3  # px from a place that is drawn as a wall to the ground it belongs to: he was seen up to 2 px in the rail of 德阳, and up to 3 px beside the pier of 渝州北部
+MERGED = 16, 6, 0.05  # px from him at most; px of wall with 2 px of wall all around, at least; and of all walls in view at most so much is as thick. In the cave of 草海, 20270101-000328, t=1448, a passage is so narrow that its two walls are drawn as one broad one,
+# 16 such px, 0.017 in view, though he could walk through. Of 240 times that explore said that it ends, this was so there, where a way over water-lily leaves began in 璧山, 20261229-182457, t=407 (8 px, 0.022), and at a mere corner (10 px, 0.032). Where all walls are broad it is 0.12 and more
+BAR = 3, 3  # px from him to a wall that is not on the map, and how far it goes to either side of his way: less than the place 5 px ahead that is shut otherwise, which may be the goal itself. He stands 1 to 2 px beside the walls of the stairs behind 剑楼
+THICKER = 4  # px of wall, at least, between the ground on the side he came from and the ground nearest to him, for him to be kept to his side, see `Area.foothold`: 4 at the stairs behind 剑楼. At the pier of 渝州北部, where he walks on the lines themselves, 3 at most
 NARROW = 2  # cells to the next wall, at most, where the way keeps to his own steps: what is drawn may lie beside what he can walk on. At the pier of 渝州北部, 3 px wide on the map, he was 2 to 3 px west of that on each of five walks over it, partly on its wall
 TIP = 0.25  # cells of room, as it were, in one that is mostly wall, see `_tips`: a step into it counts as 9, as 3 along a wall, so the way goes there only where nothing else joins
 PACES = 5  # px from there to steps of his that show it
+PASSED = 10, 24, 40.0  # px from where he is held up to where the way goes on beyond that, at least and at most, and of his own steps between the two: see `Area.steps_past`
+TO_AND_FRO = 8, 24, 10  # px from a step; px that he went, before or after it, until he was so far off; and so many such steps within PACES: he was held up there. Of 103,000 steps on 36 maps half take 10 px for that, 95 of 100 at most 19;
+# 37 such steps lie before the first slab of 蜀山, 20261231-054847, and 10 and more at some 25 places on all those maps
 BLACK, LIGHT = 2.5, 6  # mean of the picture: it has turned black, and it is there again. The night scenes stay above that
 CARRIED = 2  # times it turned black without him being movable in between: a scene has taken him elsewhere. 2 to 6 in five scenes; once at most by raft, through a hall or out on foot
 DUSK, SENT = 6, 2  # mean of the scene, without what lies on it: black, though the portrait or the small map is still there, or there again; and in how many looks: he is sent elsewhere, as when he is caught in the store of 永安当. It
@@ -186,7 +245,7 @@ _close = _clear & (np.hypot(_y - HERO[0], _x - HERO[1]) <= CLOSE)
 SAME_END = 14  # px between two places where it goes on that are the same one
 HANDS_OFF = 20  # tries, 0.1 s apart, to put a new file in the place of the old one: Windows refuses that as long as another program has the old one open. It did once in 20261230-052023, t=2055.8, and at the next save it was free
 AT_WORK = 4  # threads that look something up on all maps. With 76 maps, 20261231-001946, that took some 11 s after every few steps on a new one, and the player waited for 414 s of 46 min. Now 2 s, with one thread 5.7, with 8 no less
-MENDED = 13  # goes up whenever mend.py learns something new: maps kept with a lower number go through it once more
+MENDED = 17  # goes up whenever mend.py learns something new: maps kept with a lower number go through it once more
 
 
 def is_open(frame: np.ndarray) -> bool:
@@ -269,7 +328,18 @@ def raised(codes: np.ndarray, olive: np.ndarray, red: np.ndarray, bare: np.ndarr
 
 
 def as_drawn(frame: np.ndarray) -> np.ndarray:
-    """The small map as codes: every colour for what it is nearly everywhere."""
+    """The small map as codes: every colour for what it is nearly everywhere. It is asked for several times in one look, and takes 7 ms."""
+    global _last_look
+    part, last = frame[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1]], _last_look
+    if last is None or not np.array_equal(last[0], part):
+        _last_look = last = part.copy(), _as_drawn(frame)
+    return last[1].copy()
+
+
+_last_look: tuple[np.ndarray, np.ndarray] | None = None  # the last small map and its codes
+
+
+def _as_drawn(frame: np.ndarray) -> np.ndarray:
     out = _by_colour(frame)
     if (lines := _thin_walls(frame, out)) is not None:
         orange = _orange(frame)
@@ -277,26 +347,35 @@ def as_drawn(frame: np.ndarray) -> np.ndarray:
         way |= orange & widened(way, 2) & widened(out == FLOOR, 1)  # … and the line that runs across where it comes to a yard
         out[lines] = WALL
         out[way] = FLOOR
-    line = _thin_line(frame, out)
+    line = _thin_line(frame, out, lines is not None)
     if line.any():
         out[line | _coloured(frame, LINE) & widened(out == SOLID, 1) & (out != WALL)] = SOLID  # also the scraps of it that do not hang together with the rest
-        red = frame[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1], 0].astype(float)
-        out[spread(line, np.clip(red - DIM_TEAL, 0.1, None)) & (out == SOLID)] = FLOOR
+        out[_way_of(line, frame) & (out == SOLID)] = FLOOR
     return out
 
 
-def _thin_line(frame: np.ndarray, codes: np.ndarray) -> np.ndarray:
+def _way_of(line: np.ndarray, frame: np.ndarray) -> np.ndarray:
+    """The way that this line stands for, see `spread`."""
+    red = frame[TOP : TOP + SIZE[0], LEFT : LEFT + SIZE[1], 0].astype(float)
+    return spread(line, np.clip(red - DIM_TEAL, 0.1, None))
+
+
+def _thin_line(frame: np.ndarray, codes: np.ndarray, small: bool) -> np.ndarray:
     """A way that is only a line on teal: every such line if there is hardly anything but teal in view, otherwise the one he stands on, as far as it hangs together, see ON_LINE.
-    `codes`: the view without it."""
-    line = _coloured(frame, LINE)
-    line &= ~_broad(line)
+    `codes`: the view without it. `small`: walls are drawn as thin lines there, see `_thin_walls`, and so the line is read as in SMALL_LINE."""
+    line = _coloured(frame, SMALL_LINE if small else LINE)
+    line &= ~(widened(~widened(~line, 2), 2) if small else _broad(line)) & ~widened(_broad(_coloured(frame, OLIVE)), RIMMED)
+    n, teal, least = 0, (codes == SOLID)[_ring].mean(), ON_LINE[1]
     if across_teal(codes):
-        return line
-    way, n = line & _ring, 0
-    if way.any() and (codes == SOLID)[_ring].mean() >= ON_LINE[0]:
-        while n < (n := int(way.sum())):
-            way = widened(way, 3) & line
-    return way if n >= ON_LINE[1] else np.zeros_like(line)
+        way, n = line, int(line.sum())
+    else:
+        if small and AT_LINE[0] <= teal < ON_LINE[0]:
+            line, least = line & ~widened(_orange(frame), AT_LINE[2]), AT_LINE[1]
+        way = line & _ring
+        if way.any() and (teal >= ON_LINE[0] or least == AT_LINE[1]):
+            while n < (n := int(way.sum())):
+                way = widened(way, 3) & line
+    return way if n >= least else np.zeros_like(line)
 
 
 def spread(line: np.ndarray, much: np.ndarray) -> np.ndarray:
@@ -363,6 +442,34 @@ def _orange(frame: np.ndarray) -> np.ndarray:
     return (r - b > 40) & (r > g + 8) & _clear
 
 
+def aloft(frame: np.ndarray) -> np.ndarray | None:
+    """Of two levels that are drawn as in 神魔之井, see `Area.banded`, the upper one: nothing but its ways. They are half transparent orange: brown on the ground below them, olive on the middle of a
+    wall, and a brighter orange on its sides. All else there is as good as solid rock, with walls beside the ways."""
+    if not is_open(frame):
+        return None
+    way = _coloured(frame, BROWN) | _coloured(frame, OLIVE, 2) | _coloured(frame, RED)
+    way = ~widened(~widened(way, 1), 1)  # along a wall each of these is only 1 or 2 px wide, with seams between them …
+    whole = widened(~widened(~way, 2), 2)  # … and a wall that no way lies over has scraps of these colours, up to 4 px wide …
+    way = whole | _broad(way) & widened(whole, 6)  # … as has a way at its bends
+    way = widened(~widened(~widened(way, 2), 2), 1) & _clear  # their outermost px have a colour of their own: on the narrowest one, beside a wall, he goes along right there
+    return np.where(way, FLOOR, np.where(_clear, np.where(widened(way, 2), WALL, SOLID), UNSEEN)).astype(np.uint8)
+
+
+def over_blocks(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Both levels where the lower one is orange all over, see `Area.paved`: the ways above it, and what lies below them. The first are olive on its rocks and a brighter orange on its
+    ground. Where they end farther off they may go on in the dark, see AROUND."""
+    if not is_open(frame):
+        return None
+    up = aloft(frame)
+    return np.where((_far > AROUND) & (up > FLOOR), UNSEEN, up).astype(np.uint8), plain(as_drawn(frame), True, False)
+
+
+def has_bars(frame: np.ndarray) -> bool:
+    """Is there ground that is orange all over in view, and a way of another level above it?"""
+    bars = _broad(_coloured(frame, OLIVE) | _coloured(frame, RED))
+    return int((~widened(~bars, 2)).sum()) >= ABOVE and all_orange(frame) and int(_broad(_coloured(frame, BROWN)).sum()) <= UNBANDED
+
+
 def outline(frame: np.ndarray) -> np.ndarray | None:
     """What is drawn on the small map, whatever it stands for: orange as WALL, teal as SOLID. It slides along as he goes, and does not depend on how it is read."""
     if not is_open(frame):
@@ -392,23 +499,84 @@ def below_roofs(frame: np.ndarray) -> np.ndarray | None:
     return out
 
 
-def plain(codes: np.ndarray) -> np.ndarray:
+def on_orange(codes: np.ndarray) -> bool:
+    """Does he stand on a narrow orange way, with teal beside it? See AMONG."""
+    return _on_narrow(codes) and not bordered(codes)
+
+
+def among_leaves(codes: np.ndarray) -> bool:
+    """The same where ground with an orange rim is in view as well, see LEAVES. A bridge may look like that, so a single look does not settle it."""
+    orange, blue = codes == WALL, widened(~widened(codes != FLOOR, 2), 2)
+    return _on_narrow(codes) and bordered(codes) and bool((orange & ~widened(blue, 5)).sum() >= LEAVES[0] * orange.sum())
+
+
+def _on_narrow(codes: np.ndarray) -> bool:
+    around = codes[_ring]
+    return bool((around == FLOOR).mean() <= AMONG[0] and (around == WALL).mean() >= AMONG[1] and (around == SOLID).mean() >= AMONG[2] and (~widened(codes != WALL, THICK)).sum() < FILLED)
+
+
+def enclosed(codes: np.ndarray) -> np.ndarray:
+    """The blue patches with orange around them, on a view or a whole map, see CLOSED: leaves, and what is blue in the middle of a broad branch."""
+    blue, (h, w) = codes == FLOOR, codes.shape
+    rim = ~_clear & (np.hypot(_y - HERO[0], _x - HERO[1]) > 9) if codes.shape == SIZE else widened(_whole(codes == UNSEEN), 1)  # the arrow is none
+    beside = np.pad(np.where(rim, UNSEEN, np.where(codes == UNSEEN, FLOOR, codes)), 2, constant_values=UNSEEN)
+    parts = _parts(blue)
+    ends = np.zeros((SOLID + 1, parts.max() + 1), int)
+    for dy, dx in ((0, 2), (4, 2), (2, 0), (2, 4)):  # 2 px off: right beside it lies a seam of mixed colours
+        there = beside[dy : dy + h, dx : dx + w]
+        for code in (UNSEEN, WALL, SOLID):
+            ends[code] += np.bincount(parts[blue & (there == code)], minlength=ends.shape[1])
+    closed = (ends[WALL] > CLOSED[0] * ends[UNSEEN]) & (ends[SOLID] <= CLOSED[1] * ends[WALL])
+    closed[0] = False
+    out = closed[parts]
+    return out | (codes == UNSEEN) & widened(out, 1) & widened(codes == WALL, 1)
+
+
+def _parts(m: np.ndarray) -> np.ndarray:
+    """The px that hang together, numbered from 1; 0 where there is nothing. Row by row: each stretch joins those that it touches in the row above."""
+    edges = np.diff(np.pad(m, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+    (rows, begins), ends = np.nonzero(edges == 1), np.nonzero(edges == -1)[1]
+    of = list(range(len(rows)))
+
+    def first(i: int) -> int:
+        while of[i] != i:
+            of[i] = i = of[of[i]]
+        return i
+
+    at, begin, end, k = rows.tolist(), begins.tolist(), ends.tolist(), 0
+    for i in range(len(at)):
+        while at[k] < at[i] - 1 or at[k] == at[i] - 1 and end[k] <= begin[i]:
+            k += 1
+        j = k
+        while at[j] == at[i] - 1 and begin[j] < end[i]:
+            of[first(j)] = first(i)
+            j += 1
+    out = np.zeros(m.shape, np.int32)
+    out[m] = np.repeat([first(i) + 1 for i in of], ends - begins) if of else 0
+    return out
+
+
+def plain(codes: np.ndarray, sure: bool = False, leaves: bool = True) -> np.ndarray:
     """Where the ground is orange all over: the same as elsewhere, with walls around it. He walks on the orange there, and beside it
     are rocks and water, teal as always. What is bluish lies past the edge of the game's map, or is not lit yet. When he comes into a
     cave there may be so little orange that only the colour right around him tells. At the rim of the view bluish says nothing, see
-    BLOCKS: a wall there cut off the passages in the cave of 璧山, and stayed on our map as he went on."""
+    BLOCKS: a wall there cut off the passages in the cave of 璧山, and stayed on our map as he went on. `sure`: it is known to be so on this map.
+    Then what is blue with orange around it is ground as well, see `enclosed`, but not where there are no `leaves`."""
     orange = codes == WALL
     around = codes[_ring] if codes.shape == SIZE else codes[:0]  # it may be a whole map
-    if (~widened(~orange, THICK)).sum() < FILLED and not (around.size and (around == WALL).mean() >= 0.4 and (around == FLOOR).mean() <= 0.05):
-        return codes
-    if bordered(codes):
-        return codes
-    out = np.where(orange, FLOOR, np.where(codes == FLOOR, UNSEEN, codes)).astype(np.uint8)
-    walls = ~orange & (codes != UNSEEN) & widened(orange, 2)
+    sure = sure or bool(around.size) and on_orange(codes)
+    if not sure:
+        if (~widened(~orange, THICK)).sum() < FILLED and not (around.size and (around == WALL).mean() >= 0.4 and (around == FLOOR).mean() <= 0.05):
+            return codes
+        if bordered(codes):
+            return codes
+    ground = orange | enclosed(codes) if sure and leaves else orange
+    out = np.where(ground, FLOOR, np.where(codes == FLOOR, UNSEEN, codes)).astype(np.uint8)
+    walls = ~ground & (codes != UNSEEN) & widened(orange, 2)
     if codes.shape == SIZE:
         walls &= ~(_rim & (codes == FLOOR) & ~widened(codes == SOLID, 2))
     out[walls] = WALL
-    return out
+    return unlit(out) if sure and codes.shape == SIZE else out  # so narrow a way is not seen to go on at the edge of what is lit, see `lit_square`
 
 
 def bordered(codes: np.ndarray) -> bool:
@@ -427,6 +595,13 @@ def unlit(view: np.ndarray) -> np.ndarray:
     """The view without the walls that `plain` has drawn between orange ground and what is not lit yet: there it goes on."""
     blank = widened(_whole(_clear & (view == UNSEEN)), 3)
     return np.where((view == WALL) & blank & ~widened(view == SOLID, 2), UNSEEN, view).astype(np.uint8)
+
+
+def light(view: np.ndarray) -> int:
+    """How far around him is it drawn, straight up, down, left and right of him: the farthest of those that end in view, as the others may be the edge of the game's map. 0 if none does."""
+    blank, (y, x) = _whole(_clear & (view == UNSEEN)), HERO
+    ways = [blank[y::-1, x], blank[y:, x], blank[y, x::-1], blank[y, x:]]
+    return max(int(way.argmax()) for way in ways)
 
 
 def lit_square(view: np.ndarray) -> bool:
@@ -472,6 +647,29 @@ def heading(frame: np.ndarray) -> float | None:
     if sign.sum() < 25:
         return None
     return (-math.degrees(math.atan2(x[sign].mean(), -y[sign].mean())) - TILT) % 360
+
+
+def _arrow(k: int) -> np.ndarray:
+    """What the arrow on the small map covers if it points 5 k degrees from north to the east: 15 px long to the east, 12 to the north."""
+    a, fine = math.radians(5 * k), 4
+    y, x = (np.mgrid[: 29 * fine, : 29 * fine] + 0.5) / fine - 14.5
+    x, y = (x - 1) / 1.2, y - 0.4
+    on, side = x * math.sin(a) - y * math.cos(a), np.abs(x * math.cos(a) + y * math.sin(a))
+    inside = (side <= 4.9 * (4.8 - on) / 13.2) & (side >= 4.9 * (-5.2 - on) / 3.2)  # between its tip and the notch behind
+    return inside.reshape(29, fine, 29, fine).mean((1, 3))
+
+
+_arrows_at = np.array([_arrow(k).ravel() for k in range(72)])
+_arrows_at /= np.linalg.norm(_arrows_at, axis=1)[:, None]
+
+
+def faces(frame: np.ndarray) -> float | None:
+    """Which way the arrow on the small map points, in degrees from north to the east. So he goes, but along a wall that he runs against.
+    Within 10 degrees of the way he went, most of the time. None: it is not there."""
+    r, c = TOP + HERO[0], LEFT + HERO[1]
+    part = frame[r - 14 : r + 15, c - 14 : c + 15].astype(int)
+    yellow = ((part[..., 0] > 200) & (part[..., 1] > 190) & (part[..., 2] < 150)).ravel()
+    return None if yellow.sum() < 25 else 5.0 * int((_arrows_at @ yellow).argmax())
 
 
 # The green sign ▼ at the end of a page of a talk, a row of 21 px in each number: the pixels that are bright green or cyan. It stands
@@ -642,9 +840,9 @@ def carried(frame: np.ndarray) -> bool:
 
 def turn(frame: np.ndarray) -> bool | None:
     """In a fight, does somebody stand in the box in the middle of the bar at the top? Whoever is to be told what to do waits there. None: no
-    fight, or no telling, as when a spell flashes over it. The bar has two white lines: 0.92 and more of them in 587 pictures of fights, 0 in
-    1039 others. With somebody there the middle of the box is pink, red by 150 and more and by 40 over green; empty it is cyan, red by 83 at most."""
-    if frame.shape[:2] != (600, 800) or (frame[[29, 37], 705:760].min((0, 2)) > 200).mean() < 0.5:
+    fight, or no telling, as when a spell flashes over it. With somebody there the middle of the box is pink, red by 150 and more and by 40 over
+    green; empty it is cyan, red by 83 at most. Half of the white lines of the bar were asked for here once, and fewer are light enough before a black sky, see `fights`."""
+    if not fights(frame):
         return None
     r, g, b = frame[33:36, 690:693].mean((0, 1))
     if r > 130 and r - g > 40 and abs(g - b) < 30:
@@ -652,15 +850,55 @@ def turn(frame: np.ndarray) -> bool | None:
     return False if r < 100 and min(g, b) > 110 else None
 
 
+def stands(frame: np.ndarray) -> bool:
+    """As `turn`, but also with the sign of an enemy in the box over that of whoever waits there. While the cursor points at that enemy it blinks between red
+    and violet, some 0.25 s each. An order that was given at a violet look was told to have had no effect, 20261231-191825, t=2211.9, and three times before. At
+    its most violet it is (180, 155, 240), red by 23 and more over green; white, as in a flash, by 0 to 10."""
+    if turn(frame):
+        return True
+    r, g, b = frame[33:36, 690:693].mean((0, 1))
+    return bool(fights(frame) and r > 130 and r - g > 15 and b - g >= 30)
+
+
 def acted(before: np.ndarray, after: np.ndarray) -> bool:
     """Has the one who waited there got his order from one picture to the other? Then the box is empty and his portrait above it has gone: 0.34
     and more of that part changed each time in 238 steps. Enemies hang below the bar, so it stays as it is when one of them passes the box."""
-    if not turn(before) or turn(after) is not False:
+    if not stands(before) or turn(after) is not False:
         return False
     return bool((np.abs(before[5:27, 682:701].astype(np.int16) - after[5:27, 682:701]).max(2) > 24).mean() > 0.2)
 
 
+def fights(frame: np.ndarray) -> bool:
+    """Is the bar of a fight there? By its two white lines: 0.92 and more of them are light in most fights. Before a black sky the upper one is at 199 to 202 only,
+    so 0.2 were left for 2 s, 20261231-085620, t=1648, and 0.45 at 20261231-121351, t=165. 0.09 and more in fights, 0 as soon as one is over; where he walks 0.16 at most, for a moment."""
+    return bool(frame.shape[:2] == (600, 800) and (frame[[29, 37], 705:760].min((0, 2)) > 200).mean() > 0.05)
+
+
+ARMS = ((372, 85), (49, 143, 163)), ((404, 56), (66, 165, 184)), ((404, 116), (59, 163, 182)), ((434, 86), (40, 181, 205))  # row and column of the middle of each arm of the disk with the orders, and its mean colour over 10 x 10 px
+
+
+def orders(frame: np.ndarray) -> bool:
+    """Is the disk with the orders there, on the left in a fight? Nothing shines through it, and it is always in the same place. So its four arms
+    between the signs tell, one of which the cursor may hide: three are off by less than 5 in 5183 pictures with it, by 55 and more in 19658 without.
+    It is not there while a list is open or a target is to be chosen, nor for those who fight by themselves, who stand in the box of the bar too.
+    The bar has to be there as well: water all of this colour would do otherwise."""
+    if not fights(frame):
+        return False
+    off = sorted(np.abs(frame[y - 5 : y + 5, x - 5 : x + 5].mean((0, 1)) - colour).max() for (y, x), colour in ARMS)
+    return bool(off[2] < 25)
+
+
 IN_MENU, BEFORE_TITLE = (53, 505), (77, 573)  # row, column of the first of five boxes for pictures in the list of saved games
+
+
+def flies(frame: np.ndarray) -> bool:
+    """Is he asked whether to fly to a place, on the painted map from which he flies by sword? That map can be moved about, but the box is always in the same place: both its
+    buttons are at 179 to 193 on average, and 0.99 and more between them is dark, 0.5 at most in bright places without it. And hardly anything around it is dark, 0.06 of the picture,
+    while with the same box 0.21 and more is where he walks, in the menu and before the title. Once that map is open there is no way back but to fly."""
+    if frame.shape[:2] != (600, 800) or walks(frame):
+        return False
+    lit = min(frame[283:296, l:r].mean() for l, r in ((288, 358), (454, 524))) > 150
+    return bool(lit and (frame[283:296, 366:446].max(2) < 100).mean() > 0.8 and (frame.max(2) < 60).mean() < 0.12)
 
 
 def lists_saves(frame: np.ndarray, places=(IN_MENU, BEFORE_TITLE)) -> bool:
@@ -718,7 +956,7 @@ class Link:
 
     start: Pos
     end: Pos
-    how: str  # "jump" (the right button), "click" (on something, such as a pole), "door" (through a house), "gate" (something there sends him to another part of the same map, as the flowers in the forest of 安宁村), "walk" or "sent" (he walked, sent there by clicks on the ground)
+    how: str  # "jump" (the right button), "click" (on something, such as a pole), "door" (through a house), "gate" (something there sends him to another part of the same map, as the flowers in the forest of 安宁村), "walk" or "sent" (he walked, sent there by clicks on the ground); "back" (see `Area.ashore`, never kept)
     sure: bool = True  # he has gone this way; if not, only the other way round
     via: tuple[Pos, ...] = ()  # his steps, where he walked over what is drawn as a wall: a bridge may be orange all over
     seen: bool = False  # of "click": that it takes one was seen, he stood there as on a climb or the keys did not do. Until 20261230 every way that he was sent over by clicks on the ground was kept as "click"
@@ -735,6 +973,7 @@ class Area:
     marks: dict[str, Pos] = field(default_factory=dict)
     exits: dict[Pos, tuple[int, Pos]] = field(default_factory=dict)  # where we left → area and place we came to
     chosen: set[Pos] = field(default_factory=set)  # those of them where a box with choices came up on the way over the last time, as at the raft of 渝州: walking on does not get him through
+    closed: set[Pos] = field(default_factory=set)  # … and those where to walk on to all sides did not take him out the last time. The way back from a place is only supposed: from the top of 锁妖塔 he fell into the middle of the storey below, 20261231-174246, t=1236, and travel_to went to that spot time and again
     doors: list[Pos] = field(default_factory=list)  # where the small map went away and came back: into a room and out again
     trail: list[Pos] = field(default_factory=list)  # where we walked
     links: list[Link] = field(default_factory=list)  # from one level to another
@@ -745,8 +984,10 @@ class Area:
     origin: Pos = (256, 256)  # column, row of position (0, 0)
     walked: int = 0  # px, while the map is young
     dark: bool = False  # the small map shows only what he has been near; this may change
+    unlit: set[Pos] = field(default_factory=set, repr=False)  # his steps while it was, or was taken for it: ground farther off was left out then. What is blank around them may be ground all the same, see `_past`
     lit: int = LEAST  # how much lights up on each side of him there, or less
     sizes: list[int] = field(default_factory=list, repr=False)  # how far off something new has come into view there, look by look
+    rims: list[int] = field(default_factory=list, repr=False)  # how far around him it was drawn, look by look, see `light`: that does not depend on where he is thought to be
     lights: float = 0.0  # px around him that have just turned from ground into solid ground as he went on: they do so only where it is dark
     shines: float = field(default=0.0, repr=False)  # the same farther off
     dim: bool = field(default=False, repr=False)  # they did, since he came there or a saved game was loaded: it is dark, however much of it he has lit before
@@ -761,6 +1002,14 @@ class Area:
     olive: bool = False  # what is olive there is ground, see `raised`
     roofs: bool = False  # … or the level above it: the ground goes on below the orange patches there, and he walks in and out below them as below a roof, see `below_roofs`
     thin: bool = False  # the small map is drawn on a smaller scale there, see THIN_LINES
+    banded: bool = False  # both levels there are drawn as in 神魔之井: a maze with walls and blue ground, and the ways of the upper level as brown bands across all of it, see `aloft`
+    paved: bool = False  # … or the ground of the lower one is orange all over, and the ways above it are a brighter orange, and olive on its rocks: so it is in 锁妖塔, 20261231-165655, t=1400, where a walkway of stone goes all around above the maze. It was
+    # read as ground of the maze, so walk_on_map led him to and fro up there, 20261231-174246, t=300, or found no way, t=2685
+    stood: bool = field(default=False, repr=False)  # he has stood on a way of olive there, not only on something brown
+    orange: bool = False  # he walks on orange ways across teal there, and nothing that is orange is a wall, see AMONG
+    strides: list[float] = field(default_factory=list, repr=False)  # px/s he went there, stretch by stretch, see SCENERY
+    paths: list[Pos] = field(default_factory=list, repr=False)  # places where he was seen on such a way
+    leafy: list[Pos] = field(default_factory=list, repr=False)  # … with leaves in view, see LEAVES
     thinly: int = field(default=0, repr=False)  # looks in a row that have shown so
     trod: list[Pos] = field(default_factory=list, repr=False)  # places where he was seen on such ground
     under: Area | None = field(default=None, repr=False)  # the level below it, with the same positions, if it is olive. It has a number of its own once he has been there
@@ -768,8 +1017,20 @@ class Area:
     shown: np.ndarray | None = field(default=None, repr=False)  # for the time of one look, where one level lies over another: what is not blue as an empty map is, and so is lit for sure
     aloft: bool = field(default=False, repr=False)  # … and he stands on such a way: what is blue beside it may as well be empty or not lit yet, and is no ground until he goes down there
 
+    told: np.ndarray | None = field(default=None, repr=False)  # … and in which of its columns a thin way across teal is read as ground: to the east and west it is drawn where it is, see PRESSED
+
     def __post_init__(self):
         self.doubts = np.zeros_like(self.codes)
+
+    @property
+    def walkway(self) -> bool:
+        """Is this nothing but ways above ground that is orange all over? They light up bit by bit, each time as far as AROUND and more."""
+        return self.paved and not self.over
+
+    @property
+    def stride(self) -> float:
+        """His pace on this map, in px/s. 0: not known yet."""
+        return float(np.median(self.strides)) if len(self.strides) >= STRIDES[2] else 0.0
 
     @property
     def label(self) -> str:
@@ -818,6 +1079,30 @@ class Area:
         if self.aloft and self.shown is not None and self.lit <= MOST:  # with more light, as in 霹雳堂总舵, the yards beside it are in view
             off |= dim & (view == FLOOR)
         return np.where(off, UNSEEN, view).astype(np.uint8)
+
+    def walk_on_orange(self, view: np.ndarray | None = None, p: Pos = (0, 0)) -> None:
+        """Nothing that is orange is a wall there, see AMONG and LEAVES. What was drawn as one becomes ground, and the ways over it are none any more. `view`: the one from p, read like that.
+        If all that he has seen there lies around p, no more than that is kept: on the leaf where he came to 神树壹层, 20261231-143619, t=895, all that was not lit yet was taken for ground."""
+        self.orange, self.doubts = True, np.zeros_like(self.codes)
+        if view is not None and all(math.dist(p, q) <= FAR for q in self.trail):
+            here = self.view(p)
+            self.codes[:] = UNSEEN
+            here[:] = view
+        elif sum(self.codes[y + self.origin[1], x + self.origin[0]] == WALL for x, y in self.trail) >= LEAVES[2] / 2 * len(self.trail):  # else the ways are drawn as ground already
+            self.codes = plain(self.codes, True)
+        self.tread_again()
+
+    def tread_again(self) -> None:
+        """All his steps are ground on a map of orange ways, as they are drawn there while he walks, see `Atlas._stand`. Until that was known of it they were not, and another map that is made a part
+        of it may have drawn over them. So it was on #208, 神树壹层: the steps on two flowers, which are teal on the small map, 20261231-160757, t=108 to 116, and 20261231-152207, t=2558, were lost
+        when #214 became a part of it, and at the fork of 20261231-143619, t=1490, the steps lay 3 px beside the branch: 406 of 1264 steps could not be reached from the rest.
+        Not what he leapt or climbed over. Ways over a link that only walks where all is ground now are none any more."""
+        over = [x for x in self.links if x.how not in ("walk", "sent")]
+        for p, q in zip(self.trail, self.trail[1:]):
+            if math.dist(p, q) <= NEAR + 4 and not any(math.dist(x.start, t) + math.dist(t, x.end) <= math.dist(x.start, x.end) + 2 for x in over for t in (p, q)):
+                self.tread(self.codes, (p, q))
+        pieces = Pieces(self)
+        self.links = [x for x in self.links if x in over or pieces.of(x.start) != pieces.of(x.end)]
 
     def without_patch(self, view: np.ndarray, p: Pos) -> np.ndarray | None:
         """The view from p without the large patches far from him of which this map knows nothing: they have just been lit all at once. None if there are none."""
@@ -900,16 +1185,18 @@ class Area:
         map for some moments, but a bridge that has come down stays down. Outlines that only lie a bit beside ours do not count, see SLID.
         `like`: he is on that map now, the other level of the same place, so it is as dark here as it is there.
         `below`: the same look at the level below. On the crowns of trees all that lights up around him is ground, but solid ground on the lower map."""
-        if like:
+        if self.walkway:
+            self.dark, self.lit, self.grows = False, AROUND, True
+        elif like and not self.paved:
             if like.dark and not self.dark:
                 self._forget_dark([*like.trail, *self.trail, p], like)
             self.dark, self.lit, self.grows = like.dark, like.lit, like.grows
-        else:
+        elif not like:
             self._grow(view, p)
         here = self.view(p)
         if self.grows:
             view, self.dark = unlit(view), False
-            if not like:
+            if not like and not self.walkway:
                 self._reach(view, here)
         r, c = self._corner(p)
         doubts = self.doubts[r : r + SIZE[0], c : c + SIZE[1]]
@@ -921,6 +1208,8 @@ class Area:
                 turned = _whole(now == SOLID) & _whole(was == FLOOR) & (known < 3)
                 if self.thin:  # a way 3 px wide that is read as teal from farther off, see `_thin_line`: by up to 48 px at a step on the slabs of 蜀山, 20261231-041653, t=416, all of the place was taken for dark
                     turned &= ~widened(was != FLOOR, 2)
+                if self.orange:  # his steps are ground there whatever is drawn, as on the flowers of 神树, 20261231-152207, t=203: that was teal at every look, so all of the floor was taken for dark, and half of its ground was gone
+                    turned &= ~widened(self._steps(p, joined=True), 3)
                 self.lights = FADE ** (went / 2) * self.lights + int((turned & _wide).sum())
                 self.shines = FADE ** (went / 2) * self.shines + (int((turned & ~_wide).sum()) if went <= GLOW else 0)
                 if self.shines > SHINES and self.lights <= LIGHTS:
@@ -932,7 +1221,7 @@ class Area:
             self._measure(view, here, p)
         b, e, codes = r + SIZE[0], c + SIZE[1], self.codes
         farther = codes[b : b + SIZE[0], c:e], codes[max(0, r - SIZE[0]) : r, c:e], codes[r:b, e : e + SIZE[1]], codes[r:b, max(0, c - SIZE[1]) : c]
-        off = np.zeros(view.shape, bool) if self.dark else beyond(view, farther) & (view != UNSEEN)
+        off = np.zeros(view.shape, bool) if self.dark or self.walkway else beyond(view, farther) & (view != UNSEEN)
         view = np.where(off, UNSEEN, self.known(view, self.dark))
         off &= here == FLOOR
         doubts[off] += 1
@@ -941,14 +1230,20 @@ class Area:
         seen = view != UNSEEN
         other = seen & (here != view)
         new = (here == UNSEEN) | widened(other & (here != UNSEEN) & ~_slid(here, view), SLID + 1)
-        if self.olive or self.thin:  # a line across a way is in view before the way behind it is lit, and again while the arrow hides that; so narrow a way has walls near all of it
+        if self.olive or self.thin or self.banded or self.orange:  # a line across a way is in view before the way behind it is lit, and again while the arrow hides that; so narrow a way has walls near all of it
             new |= (here == WALL) & _whole(view == FLOOR)
             new &= ~((here == FLOOR) & (view == WALL) & widened(self._steps(p), 2))
             new &= ~((here == FLOOR) & (view == SOLID) & widened(self._steps(p, joined=True), 2))  # slabs 1 px wide are read as ground only while there is hardly anything but teal in view, see `across_teal`: they were wiped out behind him
         looks = SURE
         if self.thin:
-            line = (view == FLOOR) & (here == SOLID) & ~widened(~widened(view != FLOOR, 2), 2)
+            thin = lambda m, n: (m == FLOOR) & ~widened(~widened(m != FLOOR, n), n)  # noqa: E731  # less than 2 n + 1 px wide
+            line = thin(view, 2) & (here == SOLID)
             new |= line
+            if self.told is not None and not self.dark:
+                # The line of such a way is read as teal while he is beside it, and also where it does not hang together with the part he stands on, see `_thin_line`: that says nothing
+                # against what is kept of it. On the way back to the hole of 蜀山, 20261231-041653, t=398, 60 px of it were read, and the slabs farther off, on which he had not walked yet,
+                # were wiped out: 453 px down to 241. They have no walls beside them, as the rims of other ground have, and are up to 6 px wide where they were drawn twice, some px off
+                new &= ~(thin(here, 3) & (view == SOLID) & ~self.told & ~widened(here == WALL, 2))
             looks = np.where(line, LINE_SURE, SURE)
         other &= new
         doubts[seen & ~other] = 0
@@ -977,10 +1272,11 @@ class Area:
         ys, xs = np.nonzero(self.codes)
         return whole[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
 
-    def fit(self, view: np.ndarray, guess: Pos, reach: int, dark: bool, flat: np.ndarray | None = None, ways: bool = False) -> tuple[Pos, float, int]:
+    def fit(self, view: np.ndarray, guess: Pos, reach: int, dark: bool, flat: np.ndarray | None = None, ways: bool = False, paced: bool = False) -> tuple[Pos, float, int]:
         """Where within `reach` px of `guess` the view lies best: (position, how well, on how many pixels). In a long straight passage
         many places are as good: then the one nearest to the guess. `flat`: the view as it was read before, which is as good.
-        `ways`: what is olive is ground in this view, see `raised`."""
+        `ways`: what is olive is ground in this view, see `raised`. `paced`: the guess is where his pace has taken him. Then it does not count that there is
+        less to compare farther on: what has just lit up ahead of him is always new, and for that he was held back by some px/s all along a dark corridor."""
         self._room(guess, reach)
         r, c = self._corner(guess)
         # Where it is dark the game keeps showing what has been lit, and we have seen all of it: if there is something new behind him,
@@ -998,7 +1294,7 @@ class Area:
             if old is not None and n:
                 q *= n / (n + int((old & (part == UNSEEN))[::step, ::step].sum()))
             n *= step * step
-            less = 0.2 * max(0.0, 1 - n / whole)
+            less = 0.2 * max(0.0, (HALF if paced else 1) - n / whole)
             if gone is not None and n:
                 less += 0.3 * (1 - n / (n + step * step * int((gone & (part != UNSEEN))[::step, ::step].sum())))
             return (q - 0.0015 * math.hypot(*d) - less if n >= REACH else -1.0), q, n
@@ -1021,6 +1317,9 @@ class Area:
             tried = {(x + i, y + j) for x, y in best for i in range(-by, by + 1) for j in range(-by, by + 1) if max(abs(x + i), abs(y + j)) <= reach}
         done = {d: at(d, 1) for d in tried}
         d = max(done, key=lambda k: done[k][0])
+        if paced and (there := at((0, 0), 1))[0] > 0 and (1 - there[1]) * there[2] - (1 - done[d][1]) * done[d][2] < AGAINST:
+            d = 0, 0
+            done[d] = there
         return (guess[0] + d[0], guess[1] + d[1]), done[d][1], done[d][2]
 
     def _along(self, view: np.ndarray, flat: np.ndarray | None, r: int, c: int, reach: int) -> Callable[[list[Pos]], np.ndarray]:
@@ -1128,6 +1427,14 @@ class Area:
         r, c = y + self.origin[1], x + self.origin[0]
         return self.codes[r : r + b - t, c : c + e - l], other.codes[t:b, l:e]
 
+    def read_as(self, other: Area) -> Area:
+        """This map as it is if nothing orange is a wall there, when that is known of the other one and both may be of the same place: it takes some steps to find out, see AMONG."""
+        if self.orange or not other.orange or self.olive or self.banded or self.over or self.under:
+            return self
+        there = copy(self)
+        there.codes, there.orange = plain(self.codes, True), True
+        return there
+
     def alike(self, other: Area, by: Pos) -> float:
         """How well both maps agree where both know something: share of all that is marked, times the same for the walls give or take 2 px."""
         a, b = self._beside(other, by)
@@ -1159,6 +1466,11 @@ class Area:
         """Are there walls right beside p, as in any passage?"""
         near = self.view(p)[HERO[0] - ASIDE : HERO[0] + ASIDE + 1, HERO[1] - ASIDE : HERO[1] + ASIDE + 1]
         return int((near == WALL).sum()) >= LINING
+
+    def floor(self, p: Pos, around: int) -> bool:
+        """Has ground been seen as near as that to p?"""
+        y, x = p[1] + self.origin[1], p[0] + self.origin[0]
+        return bool((self.codes[max(0, y - around) : y + around + 1, max(0, x - around) : x + around + 1] == FLOOR).any())
 
     def is_solid(self, p: Pos) -> bool:
         return bool(self.codes[p[1] + self.origin[1], p[0] + self.origin[0]] == SOLID)
@@ -1213,14 +1525,20 @@ class Area:
 
     def absorb(self, other: Area, by: Pos) -> None:
         """`other` has turned out to be a part of this map, `by` px from where it thought it was."""
-        part, new = self._beside(other, by)
-        part[new != UNSEEN] = new[new != UNSEEN]
+        if other.codes.any():  # nothing may have been drawn of a level where he has never been
+            part, new = self._beside(other, by)
+            part[new != UNSEEN] = new[new != UNSEEN]
         there = lambda p: (p[0] + by[0], p[1] + by[1])  # noqa: E731
         self.trail += map(there, other.trail)
-        self.doors += [q for p in other.doors if all(math.dist(q := there(p), d) > 6 for d in self.doors)]
+        self.unlit |= set(map(there, other.unlit))
+        self.doors += [q for q in map(there, other.doors) if all(math.dist(q, d) > 6 for d in self.doors)]
         self.marks |= {k: there(p) for k, p in other.marks.items()}
         self.exits |= {there(p): to for p, to in other.exits.items() if to[0] != self.id}
         self.chosen |= set(map(there, other.chosen))
+        self.closed |= set(map(there, other.closed))
+        self.banded |= other.banded
+        self.paved |= other.paved
+        self.orange |= other.orange
         self.olive |= other.olive
         self.thin |= other.thin
         for x in other.links:
@@ -1231,10 +1549,13 @@ class Area:
         """Where more is drawn as he goes on: the place within `reach` px of `guess` at which the least speaks against the view, and how many
         px do. What has been drawn stays, so nothing may be missing of what this map has, and anything new lies in the square around him.
         On open ground there may be nothing else to go by. Where a straight strip looks the same all along, the guess decides."""
-        self._room(guess, reach)
+        self._room(guess, reach + 4)  # around the best ones it is looked for a bit farther off
         r, c = self._corner(guess)
         view = np.where(_clear, view, UNSEEN)
-        drawn, far = view != UNSEEN, _far > self.lit + 6
+        # `lit` is what lights up there at the least. In 神魔之井 that was taken for 38 px, as at the edges of the blocks less does, and all that came into view 78 px from him spoke against the right place, 20261231-125946, t=2207.
+        self.rims = [*self.rims[-99:], light(view)]
+        lit = max(self.lit, int(np.percentile(self.rims, 80)))
+        drawn, far = view != UNSEEN, _far > lit + 6
 
         def against(d: Pos, step: int) -> float:
             part = self.codes[r + d[1] : r + d[1] + SIZE[0], c + d[0] : c + d[0] + SIZE[1]][::step, ::step]
@@ -1267,8 +1588,9 @@ class Area:
                 x, y = (round(a + (b - a) * i / n) + o for a, b, o in zip(p, q, self.origin))
                 codes[y - 1 : y + 2, x - 1 : x + 2] = FLOOR
 
-    def ground(self, shut: list[Pos] = (), over: Link | None = None) -> np.ndarray:
-        """Which cells of STEP px can be walked, for ways: at least half ground, so that a slit between two walls counts, and `_tips`. `shut`: places that have just refused us. `over`: see `_with`."""
+    def ground(self, shut: list[Pos] = (), over: Link | None = None, bars: list[Pos] = ()) -> np.ndarray:
+        """Which cells of STEP px can be walked, for ways: at least half ground, so that a slit between two walls counts, and `_tips`. `shut`: places that have just refused us.
+        `over`: see `_with`. `bars`: single places on a wall that is not on the map, see `bar`."""
         h, w = (n // STEP * STEP for n in self.codes.shape)
         cells = self._with(over)[:h, :w].reshape(h // STEP, STEP, w // STEP, STEP)
         free = ((cells == FLOOR).sum((1, 3)) >= STEP * STEP / 2) | self._tips(over)
@@ -1277,7 +1599,16 @@ class Area:
         for p in (*shut, *self.blocked):
             r, c = self.cell(p)
             free[max(0, r - 1) : r + 2, max(0, c - 1) : c + 2] = False
+        for p in bars:
+            free[self.cell(p)] = False
         return free
+
+    @staticmethod
+    def bar(p: Pos, q: Pos) -> list[Pos]:
+        """A piece of wall right before him at p, across the way to q, see BAR: every half px of it, so that no way slips through between two cells."""
+        ahead, wide = BAR
+        a = math.atan2(q[1] - p[1], q[0] - p[0])
+        return list({(round(p[0] + ahead * math.cos(a) - n / 2 * math.sin(a)), round(p[1] + ahead * math.sin(a) + n / 2 * math.cos(a))) for n in range(-2 * wide, 2 * wide + 1)})
 
     def _tips(self, over: Link | None = None) -> np.ndarray:
         """The cells with less than half ground that belong to ground 2 px wide, or in which two such pieces touch. Without them it depends on
@@ -1325,17 +1656,19 @@ class Area:
         if self.dark or not len(r):
             return out
         steps = np.array(self.trail) + self.origin
+        told = np.array([p not in self.unlit for p in self.trail], bool)
         far = np.hypot(*(np.stack((c, r), 1)[:, None] * STEP + STEP // 2 - steps).transpose(2, 0, 1))
-        seen = (far > ARROW) & (far <= (self.lit if self.grows else CLOSE))
+        seen = told & (far > ARROW) & (far <= (self.lit if self.grows else CLOSE))
         out[r, c] = seen.any(1) & (far.min(1) > STEP)  # where he has walked there is ground
         return out
 
     def _past(self) -> np.ndarray:
         """Where he was so near that he would have seen ground: what is blank there lies past the edge of the game's own map. In a dark
-        place it may just not be lit, and where more is drawn as he goes on it is so only as far as that reaches."""
+        place it may just not be lit, and where more is drawn as he goes on it is so only as far as that reaches. The gate of 神界, 20261231-135002,
+        was taken for dark until 20261231-143619, t=80: from then on none of the 19 ways that he had not gone was shown any more."""
         out = np.zeros(self.codes.shape, bool)
-        near = _clear & (_far <= self.lit) if self.grows else _close
-        for p in () if self.dark else self.trail:
+        near = _clear & (_far <= self.lit) if self.grows or self.orange else _close
+        for p in () if self.dark else [p for p in self.trail if p not in self.unlit]:
             r, c = self._corner(p)
             out[r : r + SIZE[0], c : c + SIZE[1]] |= near
         return out
@@ -1355,10 +1688,10 @@ class Area:
         r, c = np.nonzero(codes[cell[0] * STEP : (cell[0] + 1) * STEP, cell[1] * STEP : (cell[1] + 1) * STEP] == FLOOR)
         return min(((cell[1] * STEP + int(j) - self.origin[0], cell[0] * STEP + int(i) - self.origin[1]) for i, j in zip(r, c)), key=lambda p: math.dist(p, (x, y)), default=(x, y))
 
-    def way(self, a: Pos, b: Pos, near: int = 14, shut: list[Pos] = (), over: Link | None = None) -> tuple[list[Pos], bool]:
+    def way(self, a: Pos, b: Pos, near: int = 14, shut: list[Pos] = (), over: Link | None = None, bars: list[Pos] = ()) -> tuple[list[Pos], bool]:
         """A way on seen ground from a to b, keeping off the walls where there is room: (places on it, does it end within `near` px
-        of b). If it cannot get there, it leads to the reachable place that is nearest. `over`: it may lead over this link."""
-        free, (right, below), tips = self.ground(shut, over), self._joints(over), self._tips(over)
+        of b). If it cannot get there, it leads to the reachable place that is nearest. `over`: it may lead over this link. `bars`: see `ground`."""
+        free, (right, below), tips = self.ground(shut, over, bars), self._joints(over), self._tips(over)
         room = np.where(tips, TIP, _room_around(free & ~tips))
         joined = lambda c, n: (right[c[0], min(c[1], n[1])] if c[0] == n[0] else below[min(c[0], n[0]), c[1]])  # noqa: E731
         start, end = self._nearest(free, (right, below), self.cell(a), self._to_ground(a, over)), self.cell(b)
@@ -1413,6 +1746,43 @@ class Area:
 
         return [even(i) if 0 < i < len(out) - 1 else p for i, (p, _) in enumerate(line)]
 
+    def held_up(self, line: list[Pos]) -> list[Pos]:
+        """The places on this way where he once went to and fro instead of getting on, see TO_AND_FRO."""
+        steps, (off, most, enough) = np.array(self.trail).reshape(-1, 2), TO_AND_FRO
+
+        def lingered(i: int) -> bool:
+            for by in (-1, 1):
+                j, gone = i, 0.0
+                while math.dist(self.trail[i], self.trail[j]) < off:
+                    if not 0 <= j + by < len(steps) or (d := math.dist(self.trail[j], self.trail[j + by])) > NEAR:  # he was elsewhere in between
+                        break
+                    j, gone = j + by, gone + d
+                    if gone >= most:
+                        return True
+            return False
+
+        near = [np.flatnonzero(np.hypot(*(steps - q).T) <= PACES) for q in line]
+        to_and_fro = {i: lingered(i) for i in {int(i) for some in near if len(some) >= enough for i in some}}
+        return [q for q, some in zip(line, near) if sum(to_and_fro.get(int(i), False) for i in some) >= enough]
+
+    def steps_past(self, p: Pos, line: list[Pos]) -> list[Pos]:
+        """What holds him at p is not on the map, but has he ever gone past it? His own steps from beside p to where this way goes on beyond, taken in one go, in whichever
+        direction: the shortest such stretch, [] if there is none. West of the square of 蜀山, 20261231-054847, t=63 and 1313, the ground ends at x = -130, and only for y = -14 to -10 do slabs
+        lead on. He went over there on all of 8 walks, but the map has ground down to y = -6, and `_trodden` took the mean of those steps and the many he had taken while he was held up."""
+        steps, on = np.array(self.trail).reshape(-1, 2), [q for q in line[:PASSED[1]] if PASSED[0] <= math.dist(p, q) <= PASSED[1]]
+        if not on or not len(steps):
+            return []
+        off = np.hypot(*(steps - p).T)
+        beside, there = (off <= PACES + 3) & ((steps - p) @ (np.mean(on, 0) - p) <= 0),(off >= PASSED[0]) & (np.min([np.hypot(*(steps - q).T) for q in on], 0) <= 3)
+        ends = np.flatnonzero(beside | there)
+        gone = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(steps, axis=0).T))])
+        cuts = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(steps, axis=0).T) > NEAR)])  # he was elsewhere in between
+        best, found = PASSED[2], []
+        for i, j in zip(ends, ends[1:]):
+            if beside[i] != beside[j] and cuts[i] == cuts[j] and gone[j] - gone[i] < best:
+                best, found = gone[j] - gone[i], self.trail[i : j + 1] if beside[i] else self.trail[i : j + 1][::-1]
+        return list(found)
+
     def been(self, over: Link | None = None) -> np.ndarray:
         """Where he has walked, give or take 1 px, whatever is drawn there."""
         out = np.zeros(self.codes.shape, bool)
@@ -1434,6 +1804,24 @@ class Area:
             return np.where(np.isinf(ground), np.hypot(rs * STEP + STEP // 2 - y, cs * STEP + STEP // 2 - x), ground)  # what the arrow hides
 
         return far
+
+    def foothold(self, steps: list[Pos]) -> Pos:
+        """Where the way has to begin for him who has come by these steps: where he is, or if that is drawn as a wall, the ground beside it on the side he came from.
+        The nearest ground may be the other side. On the outer line of the stairs behind 剑楼, 20270101-000328, t=444.7, 4 px wide and he 2 to 3 px in it, he was taken to be on
+        them: he pushed against their side, the door itself was shut for that, and the way led to their other side. Here `been` does not count: the steps that took him into a wall
+        open all of it. Not on olive ways, see `apart`."""
+        p, on = steps[-1], None
+        wall = lambda q: self.codes[q[1] + self.origin[1], q[0] + self.origin[0]] == WALL  # noqa: E731
+        if self.olive or not wall(p):
+            return p
+        for q in steps:
+            if not wall(q):
+                on = q
+            elif on:
+                near = sorted(((q[0] + i, q[1] + j) for i in range(-INSIDE - 1, INSIDE + 2) for j in range(-INSIDE - 1, INSIDE + 2)), key=lambda g: math.dist(g, q))
+                ground = [g for g in near if self.codes[g[1] + self.origin[1], g[0] + self.origin[0]] == FLOOR]
+                on = next((g for g in ground if not self.crossed(on, g)), None) if math.dist(on, q) <= NEAR + 4 else None
+        return on if on and self.crossed(on, ground[0]) >= THICKER else p
 
     def crossed(self, p: Pos, q: Pos) -> int:
         """How many px of wall lie on the straight line from p to q."""
@@ -1491,10 +1879,47 @@ class Area:
         return cells[0] if cells else None
 
     def reachable(self, p: Pos) -> np.ndarray:
-        """The cells that hang together with p on seen ground."""
-        free, joints = self.ground(), self._joints()
-        start = self._nearest(free, joints, self.cell(p))
-        return np.zeros_like(free) if start is None else _flood(free, joints, start)
+        """The cells that hang together with p on seen ground, or with where he can go back to from there, see `ashore`."""
+        pieces, out = Pieces(self), np.zeros(tuple(n // STEP for n in self.codes.shape), bool)
+        for q in (p, *(x.end for x in [self.ashore(p, pieces)] if x)):
+            if (i := pieces.of(q)) is not None:
+                out |= pieces.masks[i]
+        return out
+
+    def ashore(self, p: Pos, pieces: Pieces | None = None) -> Link | None:
+        """The way back in his own steps to the ground he has come from, if he stands on hardly any and what is nearest lies behind a wall; None if there is no need.
+        In the hall of 水幕, 20270101-044102, t=1336, he was on the end of a broken slab: its edges are drawn 5 px thick and run into one of 13 px before the bank, so a pocket of 4 x 13 px was
+        left of it. The nearest ground was a strip beyond its outer edge, the way began there, and he pushed against that edge for 8 s. His steps led onto the slab through that wall.
+        On 1000 maps of 79 other recordings it is so 13 times, 10 of them where whole ways are orange. Not there, nor on olive ways, see `apart`, nor where his steps lead to the
+        ground that is nearest."""
+        x, y, by = p[0] + self.origin[0], p[1] + self.origin[1], HEMMED
+        if self.olive or self.orange or self.banded or not self.trail or not (self.codes[y - by : y + by + 1, x - by : x + by + 1] == WALL).any():
+            return None
+        pieces = pieces or Pieces(self)
+        if pieces.under(p) is not None:
+            return None
+        cell = self._nearest(pieces.free, pieces.joints, self.cell(p))
+        if cell is None or self.crossed(p, self.centre(cell)) < THICKER:
+            return None
+        steps = np.array([*self.trail, p])
+        heap, cost, came = [(0.0, len(steps) - 1)], {len(steps) - 1: 0.0}, {}
+        while heap:
+            gone, i = heapq.heappop(heap)
+            if gone > cost[i]:
+                continue
+            if (on := pieces.under(q := tuple(steps[i].tolist()))) is not None:
+                line = [i]
+                while line[-1] in came:
+                    line.append(came[line[-1]])
+                return None if on == pieces.of(p) else Link(p, q, "back", via=tuple(tuple(steps[k].tolist()) for k in reversed(line)))
+            far = np.hypot(*(steps - steps[i]).T)
+            beside = far <= INSIDE + 1
+            beside[max(0, i - 1) : i + 2] |= far[max(0, i - 1) : i + 2] <= NEAR + 4  # one right after the other, as in `_stand`
+            for k in np.flatnonzero(beside).tolist():
+                if (new := gone + float(far[k])) < cost.get(k, math.inf):
+                    cost[k], came[k] = new, i
+                    heapq.heappush(heap, (new, k))
+        return None
 
     # --- from one level to another ---------------------------------------------------------------------------------------------
     def learn(self, path: list[tuple[Pos, str]]) -> bool:
@@ -1576,12 +2001,14 @@ class Area:
 
     def route(self, a: Pos, b: Pos, pieces: Pieces | None = None) -> list[Link]:
         """The links to take from a to b, as few as possible: none if no link is needed, and none if none helps. Where he has only come
-        the other way it may work as well, or not: it is steep. `pieces`: those of this map, if they are known already."""
-        if not self.links:
+        the other way it may work as well, or not: it is steep. `pieces`: those of this map, if they are known already.
+        From hardly any ground the first one may be the way back he has come, see `ashore`, but not if the ground that is nearest is where he wants to get to: he may be about to cross over."""
+        if not self.links and not self.ashore(a, pieces):
             return []
         pieces = pieces or Pieces(self)
-        on = self._on_link(a, pieces)
-        start, end = -1 if on else pieces.of(a), pieces.of(b)
+        end = pieces.of(b)
+        on = self._on_link(a, pieces) or [x for x in [self.ashore(a, pieces)] if x and pieces.of(a) != end]
+        start = -1 if on else pieces.of(a)
         back = [Link(x.end, x.start, x.how, False, x.via[::-1]) for x in self.links]
         ways = self.links + [x for x in back if not any(x.near(y) for y in (*self.links, *self.refused))]
         ends = [(pieces.of(x.start), pieces.of(x.end), x) for x in ways] + [(-1, pieces.of(x.end), x) for x in on]
@@ -1638,33 +2065,52 @@ class Area:
                 out.append(Link(p, x.end, x.how, via=(p, *x.via[i:])))
         return out
 
-    def open_ends(self, p: Pos, least: int = 3) -> list[Pos]:
+    def open_ends(self, p: Pos, least: int = 2) -> list[Pos]:
         """Where ground that can be reached from p goes on into what was never in view, the middle of each stretch of at least so many px.
-        A passage may show only as a slit between two walls at first."""
+        A passage may show only as a slit between two walls at first: of one in the cave of 草海, 20270101-000328, t=1533, 5 px wide, 2 px could be read where
+        the light ended, and with 3 asked for `explore` said that it ends there. On 2100 s of three walks in the dark 14 ends showed by 2 px only, and ground came
+        up behind all of them. On 76 maps that were kept they are 4 more, to 336.
+        Where the light ends the last px may not be read, as walls and ground mix there: at t=1435 in the same cave 1 px lay between the slit and the dark, and `explore` said
+        that it ends there. So in the dark ground ends at it over such a px as well, if no other end is near.
+        That gave 2 more ends on three walks in the dark, with ground behind both, and 7 more on the 46 dark maps that were kept, to 169."""
         dark = self.codes == UNSEEN
         dark = widened(~widened(~dark, 1), 1)  # without single px that could not be read
         dark &= ~self._past()
         dark[[0, -1]] = dark[:, [0, -1]] = True
         near = widened(self.reachable(p), 1)  # next to a wall there is no whole cell
-        r, c = np.nonzero((self.codes == FLOOR) & widened(dark, 1))
-        ok = near[np.minimum(r // STEP, near.shape[0] - 1), np.minimum(c // STEP, near.shape[1] - 1)]
-        hidden = self._hidden()
-        ok &= ~hidden[np.minimum(r // STEP, near.shape[0] - 1), np.minimum(c // STEP, near.shape[1] - 1)]
-        out, left = [], set(zip(r[ok].tolist(), c[ok].tolist()))
-        while left:
-            group, todo = [], [left.pop()]
-            while todo:
-                y, x = todo.pop()
-                group.append((y, x))
-                for n in [(y + i, x + j) for i in range(-3, 4) for j in range(-3, 4)]:
-                    if n in left:
-                        left.remove(n)
-                        todo.append(n)
-            if len(group) >= least:
-                middle = np.mean(group, 0)
-                y, x = min(group, key=lambda g: math.dist(g, middle))
-                out.append((x - self.origin[0], y - self.origin[1]))
-        return out
+        near &= ~self._hidden()
+
+        def ends(rim: int) -> list[Pos]:
+            r, c = np.nonzero((self.codes == FLOOR) & widened(dark, rim))
+            ok = near[np.minimum(r // STEP, near.shape[0] - 1), np.minimum(c // STEP, near.shape[1] - 1)]
+            out, left = [], set(zip(r[ok].tolist(), c[ok].tolist()))
+            while left:
+                group, todo = [], [left.pop()]
+                while todo:
+                    y, x = todo.pop()
+                    group.append((y, x))
+                    for n in [(y + i, x + j) for i in range(-3, 4) for j in range(-3, 4)]:
+                        if n in left:
+                            left.remove(n)
+                            todo.append(n)
+                if len(group) >= least:
+                    middle = np.mean(group, 0)
+                    y, x = min(group, key=lambda g: math.dist(g, middle))
+                    out.append((x - self.origin[0], y - self.origin[1]))
+            return out
+
+        out = ends(1)
+        return out + [q for q in ends(2) if all(math.dist(q, e) > SAME_END for e in out)] if self.dark else out
+
+
+def merged(view: np.ndarray) -> Pos | None:
+    """Where near him two walls may run into one, with what is between them not to be seen, by how far it lies to the east and south of him; None if nowhere, see MERGED."""
+    deep = _room_around(view == WALL, 3) >= 3
+    y, x = np.nonzero(deep)
+    near = np.hypot(y - HERO[0], x - HERO[1]) < MERGED[0]
+    if near.sum() < MERGED[1] or len(y) > MERGED[2] * (view == WALL).sum():
+        return None
+    return round(float(x[near].mean())) - HERO[1], round(float(y[near].mean())) - HERO[0]
 
 
 def _flood(free: np.ndarray, joints: tuple[np.ndarray, np.ndarray], start: tuple[int, int]) -> np.ndarray:
@@ -1742,6 +2188,9 @@ def _room_around(free: np.ndarray, most: int = 5) -> np.ndarray:
     return out
 
 
+READINGS = "_flat", "_orange", "_roofs", "_read", "_bands"  # of `Atlas`: the last look as other maps hold it, see `_as_kept` and `_beneath`
+
+
 class Atlas:
     """All maps, and where the hero is on them."""
 
@@ -1754,16 +2203,26 @@ class Atlas:
         self._slid = (0, 0)  # between the last two looks: he goes on like that
         self._strange = 0  # looks in a row that fitted nowhere
         self._indoors = 0  # looks at a room since the small map went away
-        self._loads = False  # a saved game was loaded since then: he may be anywhere now, without having walked there
+        self._loads = False  # a saved game was loaded since then, or he has flown, see `flies`: he may be anywhere now, without having walked there
         self._black, self._fades = False, 0  # the screen is black; how often it turned so since he could be moved last
         self._asked = False  # a box with choices was there since the small map went away: in all 8 trips by raft, in none of some 80 other ways to another place
         self._carried = False  # a scene has taken him elsewhere since the small map went away
+        self._broadly = False  # hardly anything but orange ground is in view, see BROADLY
         self._dusk = 0  # looks at a black scene with the portrait or the small map there, since he was last seen in the light
         self._dim = False  # the last look was one
         self._alone = 0.0  # s without either since then
         self._seen: np.ndarray | None = None  # the last look, if the small map has been there since
         self._pace: list[tuple[int, int, float]] = []  # his last steps while the keys sent him on: px to the east, to the south, and seconds
         self._blind, self._exact = 0.0, (0.0, 0.0)  # since when nothing could be compared, and where he is by reckoning
+        self._backdrop: tuple[np.ndarray, float | None] | None = None  # the scenery at the last look, and which way the view looked
+        self._idle = 0.0  # s since it has moved
+        self._way_on: tuple[float, float] | None = None  # since the last look he has gone on like this: to the east and to the south, in s times how much of it goes there; (0, 0) if he stood, None if nobody can tell
+        self._paced = False  # `_slid` has been told by that
+        self._clock, self._lately, self._glided = 0.0, deque(maxlen=40), False  # s of looks at the small map; when he was where, by that; and whether he has gone on since the view was still for the last time
+        self._back: Pos | None = None  # the view has just come to rest: where he was when he stopped
+        self._went: tuple[float, float] | None = (0.0, 0.0)  # the same in px since he was placed last
+        self._stretch: tuple[Pos, float, float] | None = None  # where he was when he began to go on without a stop, which way, and for how long
+        self._untold = 0.0  # px he has gone since something around him told where he is
         self._square = False  # only a square around him is lit, and all of it is ground
         self._olive = False  # he stands on a way that is olive
         self._bare = 0  # looks in a row at which it was brown
@@ -1778,6 +2237,13 @@ class Atlas:
         self._way: Pos | None = None  # where he was seen to do so last, if he has not been lost since
         self._flat: np.ndarray | None = None  # the last look with what is olive as solid ground, if it is not. Maps were kept like that until 20261230
         self._roofs: np.ndarray | None = None  # the last look as it is read where there are roofs, if any map has some
+        self._orange: np.ndarray | None = None  # … and where he walks on orange ways across teal
+        self._narrow = 0  # looks in a row on one of these
+        self._crossed: list[Pos] = []  # where he has gone across a wall of the lower level, see OVER_WALLS
+        self._lift = 0  # the level on which he was last at a known way to the other one, if nothing has told since that he is still there
+        self._guessed = False  # nothing has told yet on which of two such levels he is: then where he is seen to be on the other one no way leads there
+        self._bars = 0  # looks in a row at ways above ground that is orange all over
+        self._bands: dict[bool, tuple[np.ndarray, np.ndarray]] = {}  # … and where the ways above cross all of it as bands: the upper level and the lower one, if that is orange all over (`Area.paved`) and if not
         self._outline: np.ndarray | None = None  # … and what is drawn on it, see `outline`
         self._known_by: tuple[np.ndarray, int, Pos] | None = None  # the same from when he was seen last, on which map and where
         self._brown = math.inf  # s since there was brown around him, with the small map there all the time
@@ -1785,6 +2251,8 @@ class Atlas:
         self._elsewhere: tuple[np.ndarray, np.ndarray | None] | None = None  # the last look, and what goes into _flat, as it is read in other places than this. So it is where there are roofs, and where nobody walks on olive, if the ground is orange all over though he was on such ways until now. Out of 蜀山故道 into 安宁村,
         # 20261230-202418, t=1373, the first look took all the ground there for walls: a map of its own began with it, both exits led to that one, and travel_to went to and fro between the two places
         self._due: tuple[Area, Pos, np.ndarray] | None = None  # a new map that has grown, for `settle`: where he was, and what was in view
+        self._due_read: tuple = ()  # … and how else that look was read, see READINGS
+        self._hints: tuple[int, list[dict[int, Pos]]] = 0, []  # which new map was looked up last, and how far off it lay on which older ones, each time, see STEADY
         if folder and (folder / "atlas.json").exists():
             self._load()
 
@@ -1792,22 +2260,59 @@ class Atlas:
     def look(self, frame: np.ndarray, dt: float = 0.0, walking: bool = False) -> bool:
         """Take in one picture of the game, `dt` seconds after the last; `walking`: he has been sent on by the keys all the time. Returns
         whether we know where we are."""
+        self._way_on = self._goes(frame, dt)
         self._outline = outline(frame)
         if self._comes_out(frame, dt):
             self._uncover(self.area)
+        self._bare = self._bare + 1 if on_bare(frame) else 0
+        if self._below_bands(frame):
+            self._uncover(self.area, True)
+        if self._below_bars(frame):
+            self._uncover(self.area, True, True)
+        banded = self.area is not None and self.area.banded
+        self._bands = {x.paved: (over_blocks(frame) if x.paved else (aloft(frame), beneath(frame))) for x in {x.paved: x for x in self.areas.values() if x.banded}.values()} if is_open(frame) else {}
         olive = self.area is not None and (self.area.olive or self.area.over > 0)
         self._olive = on_olive(frame)
         self._roofs = below_roofs(frame) if any(x.roofs for x in self.areas.values()) else None
         roofs = self._roofs if self.area is not None and self.area.roofs else None
-        self._read = (read(frame, True), as_drawn(frame), beneath(frame) if roofs is None else roofs) if (olive or self._olive) and is_open(frame) else None
-        self._bare = self._bare + 1 if on_bare(frame) else 0
+        if banded and is_open(frame):
+            up, low = self._bands[self.area.paved]
+            self._read = up, as_drawn(frame), low
+        else:
+            self._read = (read(frame, True), as_drawn(frame), beneath(frame) if roofs is None else roofs) if (olive or self._olive) and is_open(frame) else None
         self._ways = self._ways + 1 if self._olive and not self._bare and (self._read[1] > FLOOR)[_beyond_dim].mean() <= DIMLY else 0
         olive |= self._olive
         view, self._flat = (self._read[:2] if olive and self._read else (read(frame), None))
         self._elsewhere = (read(frame), None) if olive and self._read and all_orange(frame) else None
         if roofs is not None and self.area.over:
             self._elsewhere = self._elsewhere or (self._read[:2] if self._olive else (read(frame), None))
-        self._loads |= view is None and loads(frame)
+        if banded and view is not None:
+            self._flat, self._elsewhere = None, (read(frame, True), as_drawn(frame)) if self._olive else (read(frame), None)
+        self._orange = plain(as_drawn(frame), True) if is_open(frame) and any(x.orange for x in self.areas.values()) else None
+        turns = False
+        if view is not None and self.area is not None and not olive and not self.area.thin and roofs is None:
+            if not self.area.orange:
+                drawn = as_drawn(frame)
+                self._narrow = self._narrow + 1 if self.sure and on_orange(drawn) else 0
+                if self._narrow and all(math.dist(self.pos, q) >= APART for q in self.area.paths):
+                    self.area.paths.append(self.pos)
+                if self.sure and among_leaves(drawn) and all(math.dist(self.pos, q) >= APART for q in self.area.leafy):
+                    self.area.leafy.append(self.pos)
+                # So much of his steps, which are 2 px apart: between two walls the ground may be as narrow as 4 px, and where the arrow hid it, he seemed to be on such a way at three places within 11 px. So all walls of 锁妖塔陆层 became ground, 20261231-200753, t=1144, after 4463 steps
+                paths, leafy = (len(x) >= least and len(x) * APART >= LEAVES[2] * 2 * len(self.area.trail) for x, least in ((self.area.paths, UP), (self.area.leafy, LEAVES[1])))
+                turns = paths or len(self.area.trail) < 2 and self._narrow >= WAYS or leafy
+                here = self.area.view(self.pos)[(drawn == WALL) & _ring]
+                if view is not drawn and on_orange(drawn) and (here == WALL).sum() > (here == FLOOR).sum():  # he came from a leaf, and until it is settled the map has these ways as they are drawn: read otherwise he was not found on it, t=993
+                    view = drawn
+                elif not banded and np.array_equal(view, drawn):
+                    view = self._ground_as_kept(drawn)
+        if self._orange is not None and self.area is not None and self.area.orange and not (self.area.olive or self.area.over or self.area.thin or banded or roofs is not None):
+            # Also beside something olive. In 锁妖塔肆层, 20261231-205501, he is carried across a pool from one platform to the next, and chains hang over it: where one came near him, t=973 and 1226, the small map was read as on the ways of 霹雳堂总舵, nothing was where the map had it, and a new map began
+            view, self._flat = self._orange, None
+            self._elsewhere = self._elsewhere or (read(frame), None)  # the next place may have broad walls: behind the door of 仙人洞贰层 they became the ground, and a few steps on another map began, 20270101-044102, t=378 and 440
+        below = self._read[2] if banded and self._read and self.area.over else view  # what he walks on
+        self._broadly = below is not None and (below == FLOOR).mean() >= BROADLY and all_orange(frame)
+        self._loads |= view is None and (loads(frame) or flies(frame))
         self._asked |= view is None and asks(frame)
         self._talked |= view is None and frame.shape[:2] == (600, 800) and talks(frame)
         free = view is None and frame.shape[:2] == (600, 800) and walks(frame) and not talks(frame)
@@ -1819,11 +2324,119 @@ class Atlas:
         levels = [] if view is None or not self.area or not (self.area.olive or self.area.over) else [self.area, self.areas[self.area.over] if self.area.over else self._below(self.area)]
         for area in levels:
             area.shown, area.aloft = self._read[1] != FLOOR, self._olive and not area.over  # out of a passage the ground goes on into the open
+        if (thin := self.area) and thin.thin and view is not None:
+            drawn = _by_colour(frame)
+            line = _thin_line(frame, drawn, _thin_walls(frame, drawn) is not None)
+            thin.told = np.repeat((_way_of(line, frame) if line.any() else line).any(0)[None], SIZE[0], 0)
         try:
-            return self.take(view, free and heading(frame) is None, dt, walking)  # a room has no compass
+            before = self.area
+            known = self.take(view, free and heading(frame) is None, dt, walking)  # a room has no compass
+            if turns and known and self.area is before:
+                self._seen = plain(as_drawn(frame), True)
+                before.walk_on_orange(self._seen, self.pos)
+                self.changed += 1
+            return known
         finally:
             for area in (*levels, *filter(None, [self.area])):
                 area.shown, area.aloft = None, False
+            if thin:
+                thin.told = None
+
+    def _ground_as_kept(self, drawn: np.ndarray) -> np.ndarray:
+        """Orange that is read as walls is the ground after all, if it lies like that on our map where he is, and as walls it fits much worse near there. In 锁妖塔贰层 all the ground is orange, but
+        at the head of a chain he stands on a few small squares of it, and these look like the broad borders of a cave, see `bordered`: read now as the one and now as the other, 0.99 and 0.71
+        of it agreed, and two new maps began within 20 s, 20261231-214058, t=2428 and 2444.
+        Where the view is mostly water, as on the bridges of 仙人洞壹层, as much as 0.83 agrees either way, so only the two are compared."""
+        area, ground = self.area, plain(drawn, True, False)
+        if _agree(area.view(self.pos), area.known(drawn, area.dark))[0] > 1 - AS_KEPT[1] or (drawn == WALL).sum() < REACH:
+            return drawn
+        (_, as_walls, _), (p, as_ground, n) = (area.fit(x, self.pos, NEAR, area.dark) for x in (drawn, ground))
+        there = area.view(p)[drawn == WALL]
+        there = there[there != UNSEEN]
+        same = there.size >= REACH and (there == FLOOR).mean() >= AS_KEPT[2]
+        return ground if same and as_ground >= max(AS_KEPT[0], as_walls + AS_KEPT[1]) and n >= ENOUGH and area.walls(ground, p, area.dark) >= WALLS else drawn
+
+    def _goes(self, frame: np.ndarray, dt: float) -> tuple[float, float] | None:
+        """How he has gone on since the last look, by the scenery behind him and the arrow. See `_way_on`."""
+        if frame.shape[:2] != (600, 800) or not is_open(frame):
+            self._backdrop, self._stretch = None, None
+            return None
+        if self._backdrop is not None and dt <= 0:
+            return 0.0, 0.0
+        self._back = None
+        self._clock += min(dt, 0.5)
+        last, now = self._backdrop, (frame[SCENERY].astype(np.int16).sum(2) // 3, heading(frame))
+        self._backdrop = now
+        if last is None or dt > 0.5:
+            self._stretch, self._idle = None, 0.0
+            return None
+        if last[1] is None or now[1] is None or abs((now[1] - last[1] + 180) % 360 - 180) > TURNED:
+            self._stretch, self._idle = None, 0.0
+            return None
+        moved = float((np.abs(now[0] - last[0]) > GLIDES[0])[_scenery].mean())
+        if moved < GLIDES[2] and (np.abs(np.diff(now[0], axis=1)) > GLIDES[0]).mean() < ROUGH:
+            self._stretch, self._idle = None, 0.0
+            return None
+        if moved < GLIDES[2]:
+            self._idle += dt
+            if self._glided and self._idle >= LAGS[1]:
+                self._glided, back = False, self._clock - self._idle - LAGS[0]
+                self._back = next((p for t, area, p in reversed(self._lately) if t <= back and area is self.area), None)
+            self._stretch = self._stretch if self._idle <= 2 * dt else None  # the same picture of the game may have been seen twice
+            return 0.0, 0.0
+        way, dt = faces(frame), dt + (self._idle if self._idle <= 0.15 else 0.0)
+        self._idle, self._glided = 0.0, True
+        if moved < GLIDES[1] or way is None:
+            self._stretch = None
+            return None
+        if self._stretch:
+            at, first, time = self._stretch
+            self._stretch = (at, first, time + dt) if abs((way - first + 180) % 360 - 180) <= STRIDES[1] else None
+        return dt * math.sin(math.radians(way)), -dt * math.cos(math.radians(way))
+
+    def _paces(self, area: Area, view: np.ndarray, p: Pos) -> None:
+        """Learn how fast he goes on this map, from two places where something around him tells where he is."""
+        if self._way_on is None or self._way_on == (0.0, 0.0):
+            return
+        size = math.hypot(*self._way_on)
+        on, view = [x / size for x in self._way_on], area.known(view, area.dark)
+        here = _agree(area.view(p), view)[0]
+        self._untold += area.stride * size
+        if any(here - _agree(area.view((round(p[0] + by * on[0]), round(p[1] + by * on[1]))), view)[0] < TELLS[1] for by in (TELLS[0], -TELLS[0])):
+            return
+        if here >= ROUND[0]:
+            self._untold = 0.0
+        if self._stretch and self._stretch[2] >= STRIDES[0]:
+            at, first, time = self._stretch
+            gone = p[0] - at[0], p[1] - at[1]
+            along = gone[0] * math.sin(math.radians(first)) - gone[1] * math.cos(math.radians(first))
+            if (far := math.hypot(*gone)) and along >= 0.9 * far and far / time <= FASTEST:
+                area.strides = [*area.strides, far / time][-STRIDES[3]:]
+            self._stretch = None
+        if self._stretch is None:
+            self._stretch = p, math.degrees(math.atan2(on[0], -on[1])) % 360, 0.0
+
+    def _below_bands(self, frame: np.ndarray) -> bool:
+        """Does he walk on beside what is brown on this map, and not on it? The maze of 神魔之井 is drawn like that, 20261231-103413: walls as teal with orange on both sides, the ground
+        blue, and brown bands across it. These are the ways of the level above it, and at first they were taken for those that he was on, as on the crowns of 古藤林. So they got walls on both sides: he
+        was led to and fro in a room that they had cut in two, t=1306 to 1390, and a way through the maze could not be found. At t=2212 a lift took him up, and then he did walk on them."""
+        area = self.area
+        if self._bare < BARES or area is None or not self.sure or area.stood or area.over or area.roofs or area.thin or area.under and area.under.id:
+            return False
+        blue = (self._outline == FLOOR) & (as_drawn(frame) == FLOOR)
+        blue &= ~widened(_clear & ~blue, 2)  # he is placed 1 or 2 px off now and then
+        blue &= widened(_broad(_coloured(frame, BROWN)), BESIDE_BARS)
+        at = {(p[1] - self.pos[1] + HERO[0], p[0] - self.pos[0] + HERO[1]) for p in area.trail}
+        return len({(y // 2, x // 2) for y, x in at if 0 <= y < SIZE[0] and 0 <= x < SIZE[1] and blue[y, x]}) >= ON_IT
+
+    def _below_bars(self, frame: np.ndarray) -> bool:
+        """Is there a level above this ground that is orange all over, see `Area.paved`? Whether he is on it `_by_bands` tells."""
+        area = self.area
+        if area is None or area.over or area.roofs or area.olive or area.thin or area.orange or not self.sure:
+            self._bars = 0
+            return False
+        self._bars = self._bars + 1 if is_open(frame) and has_bars(frame) else 0
+        return self._bars >= BARES
 
     def _comes_out(self, frame: np.ndarray, dt: float) -> bool:
         """Has he just walked from brown out onto ground, on a map that is not known to have roofs?"""
@@ -1841,12 +2454,13 @@ class Atlas:
         self._brown, self._between = math.inf, False
         return out and self.sure and not self.area.roofs and not self.area.thin  # what is orange and broad there is a way of stones
 
-    def _uncover(self, area: Area) -> None:
+    def _uncover(self, area: Area, banded: bool = False, paved: bool = False) -> None:
         """He has not been on the ways above another level but below them: this is the map of the lower level from now on, with all that he has seen and marked, and the upper one gets one of its own.
         On the sand of 蜀山故道贰层 he goes from the open right below such a patch, 20261230-233304, t=830 to 950, and what is in the open belongs to the lower level. Later he stood on top of one,
         t=143 to 214, and walked on over the walls below it and out over the edge of the rock."""
         area = self.areas.get(area.over, area)
-        top = Area(max(self.areas) + 1, f"{area.name}上层" if area.name else "", walked=YOUNG, dark=area.dark, lit=area.lit, olive=True, roofs=True, under=area)
+        seen = {"dark": False, "lit": AROUND, "grows": True} if paved else {"dark": area.dark, "lit": area.lit}
+        top = Area(max(self.areas) + 1, f"{area.name}上层" if area.name else "", walked=YOUNG, olive=True, roofs=True, banded=banded, paved=paved, under=area, **seen)
         if low := area.under:
             if low.id:
                 self.area = area if self.area is low else self.area  # both have the same positions
@@ -1863,11 +2477,13 @@ class Atlas:
             # What was drawn of the level below has none of the edges of what lies above it. But he has walked on ground all the way: on #118 of 蜀山故道贰层 that level once lay (27, -30) off, 20261230-233304.
             known = [p for p in area.trail if low.view(p)[HERO] != UNSEEN]
             if known and low.walked_on(known) >= TRUE_TO * len(known):
-                top.codes, top.doubts, top.origin = area.codes.copy(), area.doubts.copy(), area.origin
+                if not banded:  # there nothing of the lower level belongs to the upper one
+                    top.codes, top.doubts, top.origin = area.codes.copy(), area.doubts.copy(), area.origin
                 part, new = area._beside(low, (0, 0))
                 part[new != UNSEEN] = new[new != UNSEEN]
         self.areas[top.id] = top
-        area.olive, area.under, area.over, area.roofs, area.trod = False, None, top.id, True, []
+        area.olive, area.under, area.over, area.roofs, area.banded, area.paved, area.trod = False, None, top.id, True, banded, paved, []
+        area.grows, area.wide = area.grows and (paved or not banded), area.wide and (paved or not banded)  # a maze with blue ground is all drawn from the first
         self._steps, self._up, self._under, self._way, self._seen = [], [], [], None, None
         if self._left and self._left[0] not in self.areas:
             self._left = area.id, self._left[1]
@@ -1905,7 +2521,7 @@ class Atlas:
             self.sure, self._away, self._slid = False, True, (0, 0)
             self._indoors += room
             return False
-        self._square = lit_square(view)
+        self._square = lit_square(view) and not (self.area and self.area.banded and not (self.area.paved and self.area.over))  # a maze with blue ground is all drawn from the first, and between the ways above there is nothing
         wide = self.area is not None and self.area.grows and self.area.wide
         if self._square or wide:  # its outline goes on with him
             view = unlit(view)
@@ -1921,22 +2537,28 @@ class Atlas:
                 self.sure = False
                 return False
         if self.area is not None and not bare:
+            near = self._gone_on()
+            self._paced = near is not None and not led
             if led:
                 self._slid = led[0] - self.pos[0], led[1] - self.pos[1]
                 if self.sure and led == self.pos and (self._known_by[0] != self._outline).sum() < REACH:  # he stands still
                     return self._stand(view, self.area, led)
-            hit = self._across_teal(view, last) or self._by_both(view, led is not None)
+            elif near:
+                self._slid = round(near[0]) - self.pos[0], round(near[1]) - self.pos[1]
+            hit = (None if self.area.banded else self._across_teal(view, last)) or self._by_both(view, led is not None)
             if hit:
                 _, p, dark, reach = hit
-                self._slid = (p[0] - self.pos[0], p[1] - self.pos[1]) if reach == NEAR else (0, 0)
+                self._slid = (p[0] - self.pos[0], p[1] - self.pos[1]) if reach == NEAR and (self.sure or not near) else (0, 0)
                 self._pace = [*self._pace, (p[0] - self.pos[0], p[1] - self.pos[1], dt)] if self.sure else []
                 while sum(x[2] for x in self._pace) > PACED[0]:
                     del self._pace[0]
-                self._blind, self._exact = 0.0, p
+                self._blind, self._exact = 0.0, tuple(x if round(x) == q else q for x, q in zip(near, p)) if near else p
+                self._went = 0.0, 0.0
+                self._paces(self.area, view, p)
                 # What is lit fits a map that is taken for dark as well, so that alone does not tell.
                 self.area.dark = (dark or self.area.dark) and not self.area.lit_up(view, p)
                 return self._stand(view, self.area, p)
-            if p := led or self._reckon(last, view, dt) or self._by_outline():
+            if p := led or self._reckon(last, view, dt) or self._by_outline() or self._open_after_all(view, dt):
                 return self._stand(view, self.area, p)
         if low:
             view, self._flat = high
@@ -1950,10 +2572,22 @@ class Atlas:
             self._seen = view
         if hit := (None if self._loads else self._way_back(view)) or self._known(view, list(self.areas.values())):
             area, p = self._which_level(*hit)
-            return self._stand(self._beneath(view, area) if area.over else view, area, p)
+            return self._stand(self._as_kept(view, area) if area.over or area.banded or area.orange else view, area, p)
         area = Area(max(self.areas, default=0) + 1, passing=self.area is not None and not self._away)
         self.areas[area.id] = area
         return self._stand(view, area, (0, 0))
+
+    def _gone_on(self) -> tuple[float, float] | None:
+        """Where he must be by the way he has gone since he was placed last, and his pace on this map. None: nobody can tell."""
+        pace = self.area.stride or (self.areas[self.area.other].stride if self.area.other in self.areas else 0.0)
+        if self._away or self._went is None or self._way_on is None or not pace and self._way_on != (0.0, 0.0):
+            self._went = None
+            return None
+        self._went = self._went[0] + pace * self._way_on[0], self._went[1] + pace * self._way_on[1]
+        if self._back and self.sure:
+            return self._back
+        at = self._exact if math.dist(self._exact, self.pos) <= 1.5 else self.pos
+        return at[0] + self._went[0], at[1] + self._went[1]
 
     def _near(self, area: Area, view: np.ndarray, other: np.ndarray | None, led: bool = False) -> tuple[float, Pos, bool, int] | None:
         """Where on this map is he, not far from where he was? How well the walls agree, where, whether it is dark there, how far off it was looked for.
@@ -1965,7 +2599,18 @@ class Atlas:
         hit = None
         for flat, dark in [(v, d) for v in ((None,) if other is None else (None, other)) for d in modes]:
             for start, reach in ((guess, NEAR),) if led else ((guess, NEAR), (self.pos, FAR)) if not self._away else ((self.pos, FAR),):
-                p, q, n = area.fit(view, start, reach, dark, flat, other is not None or area.over > 0)
+                paced = self._paced and start == guess and reach == NEAR
+                p, q, n = area.fit(view, start, reach, dark, flat, other is not None or area.over > 0, paced)
+                if paced and q < ROUND[0] and self.sure and self._way_on != (0.0, 0.0):
+                    q1, n1, size, seen = q, n, math.hypot(*self._way_on), area.known(view, dark)
+                    for by in sorted(range(-(k := math.ceil(DRIFTS * self._untold / (2 * ROUND[1]))), k + 1), key=abs):  # what has added up lies along the way he goes
+                        # Farther off only the walls tell: on a stone that carries him over the pool of 锁妖塔肆层 there is nothing but teal, and his own way, which is ground on the map, was all that did not agree: he was put 37 px ahead, 20261231-205501, t=996
+                        at = tuple(round(x + 2 * ROUND[1] * by * y / size) for x, y in zip(start, self._way_on))
+                        p2, q2, n2 = area.fit(view, at, ROUND[1], dark, flat, other is not None or area.over > 0)
+                        if n2 >= HALF * n1 and q2 >= SAME and (1 - q1) * n1 - (1 - q2) * n2 >= 2 * AGAINST and (1 - q2) * n2 <= (1 - q1) * n1 / 2 and (1 - q2) * n2 < (1 - q) * n and (not by or (seen == WALL).sum() >= REACH and area.walls(view, p2, dark, flat) >= max(WALLS, area.walls(view, p, dark, flat))):
+                            p, q, n = p2, q2, n2
+                    if q > q1:
+                        self._untold = 0.0
                 same = area.walls(view, p, dark, flat)
                 # A dark place beyond an exit fitted as well as if this one were dark: 0.98 of all, 0.67 at most of the walls. Here 0.91 and more.
                 least = LINED if dark != area.dark else WALLS if reach == FAR else 0
@@ -1998,7 +2643,14 @@ class Atlas:
         """Where he is by either level, as both have the same positions. In the middle of the upper one there may be nothing but ground around him, but the
         walls of the passages below show how far he has come. So he is looked for first on the one with more walls in view."""
         tries = sorted(self._levels(view), key=lambda x: -int((x[0].known(x[1], x[0].dark) == WALL).sum()))
-        return next((hit for x in tries if (hit := self._near(*x, led))), None)
+        return next((hit for x in tries if (hit := self._near(*x, led)) and self._in_the_maze(self.area, hit[1])), None)
+
+    def _in_the_maze(self, area: Area, p: Pos) -> bool:
+        """Where the ways of the upper level are bands: does the maze below them speak against p? See MAZE. Everywhere else nothing is said against it."""
+        if not area.banded or area.paved not in self._bands or not (low := area if area.over else area.under):
+            return True
+        same, n = _agree(low.view(p), low.known(self._bands[area.paved][1], low.dark))
+        return n < MAZE[1] or same >= MAZE[0]
 
     def _across_teal(self, view: np.ndarray, last: np.ndarray | None = None) -> tuple[float, Pos, bool, int] | None:
         """Where he is if there is hardly anything but teal in view: by the rest of it alone, the bends and the end of a thin way for instance. As in `_near`.
@@ -2031,6 +2683,19 @@ class Atlas:
                 self._pace = [*self._pace, (*self._slid, dt)][-20:] if self.sure and dt <= PACED[1] else []
                 self._exact = on if self.sure and math.dist(p, on) <= 1 else p  # he goes in leaps
                 return p
+        return None
+
+    def _open_after_all(self, view: np.ndarray, dt: float) -> Pos | None:
+        """He is lost where hardly anything but orange ground is in view: that may be open ground, though too little of its rim has been seen for `lit_square`. On the blocks of 神魔之井
+        the rim is 120 to 425 px long, 20261231-125946, t=2028: a new map was begun there in 6 of 13 replays, each with its looks at other moments, and nine of them in four minutes of the game."""
+        area = self.area
+        if self._away or self._loads or area.wide or area.dark or area.olive or (area.over or area.roofs) and not (area.paved and area.over) or area.thin or area.orange or not self._broadly or not (rim := light(view)):
+            return None
+        lit, area.lit = area.lit, max(area.lit, rim - EDGE)
+        if p := self._on_open_ground(unlit(view), dt):
+            area.wide = area.grows = True
+            return p
+        area.lit = lit
         return None
 
     def _reckon(self, last: np.ndarray | None, view: np.ndarray, dt: float) -> Pos | None:
@@ -2085,8 +2750,10 @@ class Atlas:
 
     def _as_kept(self, view: np.ndarray, area: Area) -> np.ndarray:
         """The view as this map holds it: with what is olive as solid ground if it is not known to be ground there."""
-        if area.over:
+        if area.over or area.banded:
             return self._beneath(view, area)
+        if area.orange and self._orange is not None and self._orange.shape == view.shape:
+            return self._orange
         return view if area.olive or self._flat is None or self._flat.shape != view.shape else self._flat
 
     def _looked_up(self, view: np.ndarray, areas: list[Area]) -> list[tuple[float, int, Pos, float, float]]:
@@ -2105,8 +2772,10 @@ class Atlas:
     def _surely(self, view: np.ndarray, found: list[tuple[float, int, Pos, float, float]]) -> tuple[Area, Pos] | None:
         found = self._one(found)
         # Scraps do not hide a place that is known well; but if none is, they show that views like this one are found in many places.
-        most = [x for x in found if x[4] >= COVERED]
-        for some in ([[most[0], *(x for x in found if x is not most[0] and x[4] >= SCRAP * most[0][4] and not self._blank(view, x, most[0]))]] if most else []) + [found]:
+        # Of a place that was not all lit when he was there it is the same once it knows enough: the first floor of 神树 was all lit when he came back, 20261231-152207, t=244, its map had a
+        # third of what was in view then, right by 0.87, but two scraps of one and two steps with a 15th of it hid that, and another map was begun.
+        most = [x for x in found if x[4] >= COVERED or (area := self.areas[x[1]]).grows and area.knows(self._as_kept(view, area), x[2], self.areas.get(area.other))]
+        for some in ([[most[0], *(x for x in found if x is not most[0] and x[4] >= SCRAP * most[0][4] and not self._blank(view, x, most[0]) and not self._far_worse(view, x, most[0]))]] if most else []) + [found]:
             if some and some[0][0] >= KNOWN and some[0][0] - max([x[3] for x in some] + [x[0] for x in some[1:]]) >= AHEAD:
                 area, p = self.areas[some[0][1]], some[0][2]
                 view = self._as_kept(view, area)
@@ -2126,6 +2795,11 @@ class Atlas:
         (other, there), (area, p) = (self.areas[x[1]], x[2]), (self.areas[best[1]], best[2])
         seen = self._as_kept(view, area)
         return other.covers_walls(self._as_kept(view, other), there) < BLANK * area.covers_walls(seen, p) and area.walls(seen, p, area.dark) >= LINED
+
+    def _far_worse(self, view: np.ndarray, x: tuple[float, int, Pos, float, float], best: tuple[float, int, Pos, float, float]) -> bool:
+        """Looked at closely, is the map of x less than half as good as the best one? See CLOSELY."""
+        there, here = (_agree(area.view(p), area.known(seen := self._as_kept(view, area), area.dark))[0] * area.walls(seen, p, area.dark) for area, p in ((self.areas[y[1]], y[2]) for y in (x, best)))
+        return there < CLOSELY * here
 
     def _one(self, found: list[tuple[float, int, Pos, float, float]]) -> list[tuple[float, int, Pos, float, float]]:
         """Maps on which a view is found as well as on the best one, and which agree with it all over, are of the same place: he had a
@@ -2164,24 +2838,33 @@ class Atlas:
             for q, (i, p) in self.areas[left[0]].exits.items():
                 if math.dist(q, left[1]) <= SAME_EXIT and i in self.areas and i != self.areas[left[0]].other:
                     area = self.areas[i]
-                    levels = [(area, self._beneath(view, area), None) if area.over else (area, view, self._flat)]
-                    if self._read and (area.over in self.areas or area.under and area.under.codes.any()):
+                    levels = [(area, self._beneath(view, area), None) if area.over or area.banded else (area, self._as_kept(view, area), None) if area.orange else (area, view, self._flat)]
+                    if area.banded and area.other in self.areas:
+                        levels.append((self.areas[area.other], self._beneath(view, self.areas[area.other]), None))
+                    elif self._read and (area.over in self.areas or area.under and area.under.codes.any()):
                         levels.append((self.areas[area.over], *self._read[:2]) if area.over else (area.under, self._read[2], None))
                     for on, seen, flat in levels:
                         for dark in (on.dark, not on.dark):
                             at, same, n = on.fit(seen, p, FAR, dark, flat)
                             bare = dark == on.dark and same >= SAFE and n >= PLENTY and on.scant(seen, at, dark)
-                            if same >= KNOWN + AHEAD and n >= ENOUGH and (bare or on.walls(seen, at, dark, flat) >= LINED):  # 0.92 and more in 10 right ones; the bow of a ship was taken for its stern by 0.65, 38 px off
+                            if same >= KNOWN + AHEAD and n >= ENOUGH and (bare or on.walls(seen, at, dark, flat) >= LINED) and self._in_the_maze(area, at):  # 0.92 and more in 10 right ones; the bow of a ship was taken for its stern by 0.65, 38 px off
                                 return area, at
         return None
 
     def settle(self) -> None:
         """A new map may turn out to be a part of an older one, now that he has seen more of it: then they become one. To look it up on
         all maps takes a second or more, in which he would walk on unseen, so this is for when the game is held."""
-        due, self._due = self._due, None
-        if due and self.areas.get(due[0].id) is due[0] and self.join(*due):
-            self._slid = (0, 0)
-            self.changed += 1
+        due, self._due, now = self._due, None, [getattr(self, x) for x in READINGS]
+        # He may have gone on since, or the small map is gone: `_as_kept` would take the last look for the one from there.
+        for x, then in zip(READINGS, self._due_read):
+            setattr(self, x, then)
+        try:
+            if due and self.areas.get(due[0].id) is due[0] and self.join(*due):
+                self._slid = (0, 0)
+                self.changed += 1
+        finally:
+            for x, last in zip(READINGS, now):
+                setattr(self, x, last)
 
     def join(self, new: Area, p: Pos, view: np.ndarray) -> bool:
         """Make a map one with an older one, if the view from p on it is found there and all the rest agrees as well. One view alone may look like
@@ -2198,18 +2881,21 @@ class Atlas:
         if new.walked >= YOUNG:
             return False
         found = self._looked_up(view, [a for a in self.areas.values() if a.id < new.id])
-        if hit := self._surely(view, found):
+        if steady := self._steady(new, p, found):
+            area, by = steady
+        elif hit := self._surely(view, found):
             area, at = hit
             by = at[0] - p[0], at[1] - p[1]
-            alike, n = area.alike(new, by), _agree(*area._beside(new, by))[1]
+            there = new.read_as(area)
+            alike, n = area.alike(there, by), _agree(*area._beside(there, by))[1]
             if alike < (KNOWN if n >= MUCH else TWINS) or n < SHARED:  # a passage that looks like another
                 return False
         else:
             alike = []
             for q, i, at, _, _ in found:
                 area, by = self.areas.get(i), (at[0] - p[0], at[1] - p[1])
-                if q >= KNOWN and area and not (area.dark or area.grows or new.dark or new.grows) and area.shares(new, by):
-                    alike.append((area.alike(new, by), i, by))
+                if q >= KNOWN and area and not (area.dark or area.grows or new.dark or new.grows) and area.shares(there := new.read_as(area), by):
+                    alike.append((area.alike(there, by), i, by))
             alike.sort(reverse=True)
             if not alike or alike[0][0] < TWINS or alike[1:] and alike[1][0] >= KNOWN:
                 return False
@@ -2217,6 +2903,18 @@ class Atlas:
             area = self.areas[i]
         self.unite(area, new, by)
         return True
+
+    def _steady(self, new: Area, p: Pos, found: list[tuple[float, int, Pos, float, float]]) -> tuple[Area, Pos] | None:
+        """On which older map does the new one lie, and how far off, if the last look-ups all say the same? See STEADY. Not if two maps do."""
+        times, off, least, agreed = STEADY
+        before = self._hints[1] if self._hints[0] == new.id else []
+        here = {i: (at[0] - p[0], at[1] - p[1]) for q, i, at, _, covers in found if q >= least and covers >= COVERED}
+        self._hints = new.id, [*before, here][-times:]
+        if len(self._hints[1]) < times:
+            return None
+        same = [(self.areas[i], by) for i, by in here.items() if i in self.areas and all(i in x and math.dist(x[i], by) <= off for x in self._hints[1])]
+        same = [(area, by) for area, by in same if area.alike(there := new.read_as(area), by) >= agreed and _agree(*area._beside(there, by))[1] >= MUCH]
+        return same[0] if len(same) == 1 else None
 
     def part_of(self, new: Area) -> tuple[Area, Area, Pos] | None:
         """Where it is dark what he has lit stays drawn. In the forest of 安宁村, 20261230-131231, flowers sent him from one part to another, and
@@ -2278,8 +2976,10 @@ class Atlas:
         """`new` is a part of `area`, `by` px from where it thought it was: only that one is left. Where he went from one to the other he was sent
         through the place, and may be again."""
         if not below:  # not the lower levels of two that are being united
-            if area.roofs != new.roofs and not (area.over and not new.under):
-                self._uncover(new if area.roofs else area)
+            if area.banded and not new.banded and new.under:  # begun up there, with the bands read as ways over nothing: only the maze below them and his steps are of use
+                new.codes, new.roofs = np.zeros_like(new.codes), area.roofs
+            elif area.roofs != new.roofs and not (area.over and not new.under):
+                self._uncover(new if area.roofs else area, area.banded or new.banded, area.paved or new.paved)
             if area.roofs and new.roofs:
                 area, new = (self.areas.get(x.over, x) for x in (area, new))
         self._steps, self._up, self._under = [], [], []
@@ -2293,7 +2993,13 @@ class Atlas:
                 if x.under:
                     x.under._forget_dark([*x.trail, *x.under.trail], x)
                 x.dark = True
+        if area.orange and not new.orange:
+            new.codes = new.read_as(area).codes
+        elif new.orange and not area.orange:
+            area.codes, area.doubts = area.read_as(new).codes, np.zeros_like(area.codes)
         area.absorb(new, by)
+        if area.orange:
+            area.tread_again()
         if new.under:
             low = self._below(area)
             if new.under.id:
@@ -2314,7 +3020,9 @@ class Atlas:
             self._left = area.id, (self._left[1][0] + by[0], self._left[1][1] + by[1])
 
     def _beneath(self, view: np.ndarray, area: Area) -> np.ndarray:
-        """This look as this map of a lower level holds it."""
+        """This look as this map of a lower level holds it, or either of two where the ways of the upper one are bands."""
+        if area.banded:
+            return self._bands[area.paved][area.over > 0] if area.paved in self._bands else view
         if area.roofs and self._roofs is not None and self._roofs.shape == view.shape:
             return self._roofs
         return self._read[2] if self._read else view
@@ -2338,6 +3046,12 @@ class Atlas:
         if area.other not in self.areas:
             return area, p
         upper, low = (self.areas[area.over], area) if area.over else (area, self.areas[area.other])
+        if area.banded:
+            if (on := upper.floor(p, 1)) != low.floor(p, 1):
+                return upper if on else low, p
+            self._guessed = True
+            if self.area in (upper, low) and not self._loads:  # a fight or an open menu takes him to no other level
+                return self.area, p
         apart = [min((math.dist(p, q) for q in x.trail), default=math.inf) for x in (upper, low)]
         return (low if low.has_ground(p) and apart[1] < apart[0] else upper), p
 
@@ -2352,6 +3066,8 @@ class Atlas:
         and who comes from the open and never has solid rock right below him has gone in below, while a log leads up over the edge of it. What is in
         the open is on both maps. There he is on the upper one: 20261230-162859, t=247, he was still on the lower one in the open and was led away to a
         hole he had once come down through. Where he goes in and out below what is above (`Area.roofs`) the open belongs to the lower level."""
+        if area.banded:
+            return self._by_bands(area, p)
         if area.over:
             upper = self.areas[area.over]
             upper.paint(self._read[0], p, area)
@@ -2387,10 +3103,59 @@ class Atlas:
             before = next((q for q in reversed(self._steps[: at + 1]) if not low.has_ground(q, 1)), self._steps[at])
             self._change_level(area, self._number(area), before, self._steps[at])
 
+    def _by_bands(self, area: Area, p: Pos) -> None:
+        """As `_level`, where the ways of the upper level cross the lower one as bands, see `Area.banded`. A lift took him up in the middle of a hall, 20261231-103413, t=2212: on the lower
+        map there is nothing but rock there. Up there all beside the ways is empty, and down there he goes on beside them. Where a way lies over ground nothing tells, and he is where he was.
+        When it took him down, 20261231-125946, t=610 to 645, he had gone 30 px on below the platform before he came out beside it, and an exit was kept there that is none. So if he has been
+        at a known one, and at no place since then that is on this level only, that is where he has changed."""
+        other = self.areas[area.over] if area.over else self._below(area)
+        other.paint(self._read[0 if area.over else 2], p, area)
+        on, there = area.floor(p, OFF_IT), other.floor(p, 1)
+        if area.over:
+            q = self._steps[-2] if len(self._steps) > 1 else p
+            n = max(abs(p[0] - q[0]), abs(p[1] - q[1]), 1)
+            if not there and on:
+                self._crossed = []
+            elif there and any(area.is_solid((round(q[0] + (p[0] - q[0]) * k / n), round(q[1] + (p[1] - q[1]) * k / n))) for k in range(n + 1)) and all(math.dist(p, c) > DEEP for c in self._crossed):
+                self._crossed.append(p)
+            gone = not on and (area.view(p)[_ring] == SOLID).mean() >= ROCKY or len(self._crossed) >= OVER_WALLS
+        else:
+            gone = not on and area.codes[p[1] + area.origin[1], p[0] + area.origin[0]] != UNSEEN
+        if on and not other.floor(p, OFF_IT):
+            self._guessed = False
+        if any(to[0] == other.id and math.dist(p, q) <= HOLE for q, to in area.exits.items()):
+            self._lift = area.id
+        elif not other.floor(p, OFF_IT):
+            self._lift = 0
+        if there and gone:
+            self._up.append(p)
+            if len(set(self._up)) >= UP or len(self._up) >= SURE:
+                known = self._lift == area.id or self._guessed
+                self._guessed = False
+                if area.paved and area.over and not any(area.floor(q, 1) for q in area.trail):
+                    self._all_above(area, other)
+                    known = True
+                self._change_level(area, other, next((q for q in reversed(self._steps) if q not in self._up), p), self._up[0], known)
+        else:
+            self._up = []
+
+    def _all_above(self, low: Area, upper: Area) -> None:
+        """He came to this place on the upper level, and has never been below: all that he has done there belongs to that one."""
+        upper.trail, low.trail = low.trail, []
+        upper.marks, low.marks = upper.marks | low.marks, {}
+        upper.exits, low.exits = upper.exits | {p: to for p, to in low.exits.items() if to[0] != upper.id}, {}
+        upper.chosen, low.chosen = upper.chosen | low.chosen, set()
+        upper.closed, low.closed = upper.closed | low.closed, set()
+        upper.doors, low.doors = upper.doors + low.doors, []
+        upper.links, low.links = upper.links + low.links, []
+        upper.walked, upper.name, low.name = low.walked, low.name, f"{low.name}下层" if low.name else ""
+        for other in self.areas.values():
+            other.exits = {p: (upper.id, to[1]) if to[0] == low.id else to for p, to in other.exits.items()}
+
     def come_down(self) -> bool:
         """He has gone where a way leads to the level below. If he stands on ground with nothing over it, that is on both maps, and now he is down there."""
         low = self.area.under
-        if not low or not low.id or not self._read or not low.has_ground(self.pos, 1) or self._covered() >= OPEN_AIR:
+        if not low or not low.id or low.banded or not self._read or not low.has_ground(self.pos, 1) or self._covered() >= OPEN_AIR:
             return False
         self._change_level(self.area, low, self.pos, self.pos)
         self._sent_down = True
@@ -2408,20 +3173,20 @@ class Atlas:
         """He has climbed and stands still. If what lies over the lower level is right around him, and hardly any ground below that, he is up there now. He may
         well stay in the one place where he came up, and `_level` waits for UP of them."""
         low = self.area
-        if not low.over or not self._read or not self._olive or (self._read[2][_ring] == FLOOR).mean() >= BELOW or low.has_ground(self.pos, 2):  # that is a narrow passage
+        if not low.over or low.banded or not self._read or not self._olive or (self._read[2][_ring] == FLOOR).mean() >= BELOW or low.has_ground(self.pos, 2):  # that is a narrow passage
             return False
         self._change_level(low, self.areas[low.over], next((q for q in reversed(self._steps) if low.has_ground(q, 1)), self.pos), self.pos)
         return True
 
-    def _change_level(self, area: Area, to: Area, a: Pos, b: Pos) -> None:
-        """He has gone from one level to the other, between these two places."""
+    def _change_level(self, area: Area, to: Area, a: Pos, b: Pos, known: bool = False) -> None:
+        """He has gone from one level to the other, between these two places. `known`: by an exit that is on both maps, so these are not kept as one."""
         for x, p, y, q in ((area, a, to, b), (to, b, area, a)):
-            if all(i != y.id or math.dist(p, e) > HOLE for e, (i, _) in x.exits.items()):
+            if not known and all(i != y.id or math.dist(p, e) > HOLE for e, (i, _) in x.exits.items()):
                 x.exits[p] = y.id, q
         to.dim, to.glowed = area.dim, area.glowed  # see `unite`
         i = self._steps.index(b) if b in self._steps else len(self._steps)
         to.trail += [p for p in self._steps[i:] if p not in to.trail]
-        self.area, self._steps, self._up, self._under, self._sent_down, self._way = to, self._steps[i:], [], [], False, None
+        self.area, self._steps, self._up, self._under, self._sent_down, self._way, self._crossed = to, self._steps[i:], [], [], False, None, []
         self._seen = self._read[2 if to.over else 0]
         self.changed += 1
 
@@ -2441,6 +3206,7 @@ class Atlas:
         if before and before[0] != area.id:
             left = self.areas[before[0]]
             left.exits = {q: to for q, to in left.exits.items() if to[0] != area.id or math.dist(q, before[1]) > SAME_EXIT} | {before[1]: (area.id, p)}
+            left.closed = {q for q in left.closed if q in left.exits and q != before[1]}
             if all(to[0] != left.id or math.dist(q, p) > SAME_EXIT for q, to in area.exits.items()):
                 area.exits[p] = before  # the way back must be somewhere here
             for side, at in ((left, before[1]), (area, p)):
@@ -2449,9 +3215,10 @@ class Atlas:
             area.doors.append(before[1])
         elif before and self._left and self._indoors < ROOM and not self._talked and math.dist(before[1], p) > SAME_EXIT and (pieces := Pieces(area)).of(before[1]) != pieces.of(p):
             area._link(Link(before[1], p, "gate"))  # the small map had gone, and it was no scene in which he walked on
-        self._talked = False
+        self._talked, self._went = False, (0.0, 0.0)
+        self._lately.append((self._clock, area, p))
         if self.area is not area:
-            self._slid = (0, 0)
+            self._slid, self._stretch = (0, 0), None
         if self.area is not area or self._loads:
             area.dim, area.glowed, area.grows, area.grew, area.squares, area.last = False, 0, self._square, 0, 0, None  # all of it may be lit by now
             area.first = not area.trail
@@ -2465,7 +3232,8 @@ class Atlas:
         area.grows |= area.wide and self._square
         if self._outline is not None:
             self._known_by = self._outline, area.id, p
-        if self._olive and not area.olive and not area.over and not area.roofs:
+        area.stood |= self._olive and not self._bare
+        if self._olive and not area.olive and not area.over and not area.roofs and not area.orange:  # there it is what hangs over the ways
             if all(math.dist(p, q) >= APART for q in area.trod):
                 area.trod.append(p)
                 area.olive = len(area.trod) >= TROD or self._bare >= BARES
@@ -2474,10 +3242,13 @@ class Atlas:
             if area.olive and self._read:  # `look` did not know yet
                 area.shown, area.aloft = self._read[1] != FLOOR, True
         area.paint(view, p, below=self._read[2] if area.olive and area.under and self._read else None)
+        (area.unlit.add if area.dark else area.unlit.discard)(p)
         self._way = p if self._olive else self._way if same else None
-        if area.olive and self._way and math.dist(p, self._way) <= BRIDGED:  # the lines at the ends of a bridge are seen before what is behind them, and were kept as walls
+        if area.banded:
+            pass  # its ways are 10 px wide and more, and what he treads in the lift would be ground down there
+        elif area.olive and self._way and math.dist(p, self._way) <= BRIDGED:  # the lines at the ends of a bridge are seen before what is behind them, and were kept as walls
             area.tread(area.codes, (came, p) if math.dist(came, p) <= NEAR + 4 else (p, p))
-        elif (area.thin or across_teal(view)) and same and math.dist(came, p) <= NEAR + 4:  # the ways are 3 px wide there, or 1, and he is placed 1 px off now and then
+        elif (area.thin or area.orange or across_teal(view)) and same and math.dist(came, p) <= NEAR + 4:  # the ways are 3 px wide there, or 1, and he is placed 1 px off now and then
             area.tread(area.codes, (came, p))
         if not area.trail or math.dist(area.trail[-1], p) >= 2:
             self.changed += 1
@@ -2487,7 +3258,7 @@ class Atlas:
                 if len(self.areas) > 1 and (area.walked < YOUNG or area.dark and area.exits):
                     area.walked += gone
                     if area.walked % AGAIN < gone:
-                        self._due = area, p, view
+                        self._due, self._due_read = (area, p, view), tuple(getattr(self, x) for x in READINGS)
         self._steps = [*self._steps[-99:], p] if same and self._steps and math.dist(self._steps[-1], p) <= NEAR + 4 else [p]
         if (area.olive or area.over) and self._read:
             self._level(area, p)
@@ -2504,7 +3275,7 @@ class Atlas:
             "mended": MENDED,
             "here": [self.area.id if self.area else None, self.pos],
             "areas": [
-                {"id": a.id, "name": a.name, "marks": a.marks, "exits": [[p, *to] for p, to in a.exits.items()], "chosen": sorted(a.chosen), "doors": a.doors, "trail": a.trail, "origin": a.origin, "walked": a.walked, "dark": a.dark, "lit": a.lit, "passing": a.passing, "grows": a.grows, "wide": a.wide, "olive": a.olive, "roofs": a.roofs, "thin": a.thin, "over": a.over, "links": [[x.start, x.end, x.how, x.via, x.seen] for x in a.links]}
+                {"id": a.id, "name": a.name, "marks": a.marks, "exits": [[p, *to] for p, to in a.exits.items()], "chosen": sorted(a.chosen), "closed": sorted(a.closed), "doors": a.doors, "trail": a.trail, "origin": a.origin, "walked": a.walked, "dark": a.dark, "unlit": sorted(a.unlit.intersection(a.trail)), "lit": a.lit, "passing": a.passing, "grows": a.grows, "wide": a.wide, "olive": a.olive, "roofs": a.roofs, "thin": a.thin, "banded": a.banded, "paved": a.paved, "orange": a.orange, "over": a.over, "stride": round(a.stride, 2), "links": [[x.start, x.end, x.how, x.via, x.seen] for x in a.links]}
                 for a in every
             ],
         }
@@ -2527,7 +3298,7 @@ class Atlas:
             for a in about["areas"]:
                 points = {k: [tuple(p) for p in a[k]] for k in ("doors", "trail")}
                 exits = {tuple(p): (to, tuple(q)) for p, to, q in a["exits"]}
-                area = Area(a["id"], a["name"], {k: tuple(v) for k, v in a["marks"].items()}, exits, codes=maps[str(a["id"] or f"{a['over']}-")], origin=tuple(a["origin"]), walked=a["walked"], dark=a["dark"], lit=a.get("lit", LEAST), passing=a.get("passing", True), grows=a.get("grows", False), wide=a.get("wide", False), olive=a.get("olive", False), roofs=a.get("roofs", False), thin=a.get("thin", False), over=a.get("over", 0), chosen={tuple(p) for p in a.get("chosen", [])}, links=[Link(tuple(p), tuple(q), how, via=tuple(tuple(s) for v in more[:1] for s in v), seen=any(more[1:])) for p, q, how, *more in a.get("links", [])], **points)
+                area = Area(a["id"], a["name"], {k: tuple(v) for k, v in a["marks"].items()}, exits, codes=maps[str(a["id"] or f"{a['over']}-")], origin=tuple(a["origin"]), walked=a["walked"], dark=a["dark"], unlit={tuple(p) for p in a.get("unlit", a["trail"] if a["dark"] else ())}, lit=a.get("lit", LEAST), passing=a.get("passing", True), grows=a.get("grows", False), wide=a.get("wide", False), olive=a.get("olive", False), roofs=a.get("roofs", False), thin=a.get("thin", False), banded=a.get("banded", False), paved=a.get("paved", False), orange=a.get("orange", False), stood=a.get("olive", False), over=a.get("over", 0), strides=[a["stride"]] * STRIDES[2] if a.get("stride") else [], chosen={tuple(p) for p in a.get("chosen", [])}, closed={tuple(p) for p in a.get("closed", [])}, links=[Link(tuple(p), tuple(q), how, via=tuple(tuple(s) for v in more[:1] for s in v), seen=any(more[1:])) for p, q, how, *more in a.get("links", [])], **points)
                 if area.id:
                     self.areas[area.id] = area
                 if area.over:

@@ -50,6 +50,19 @@ def test_out_of_a_nook_he_goes_on_all_the_same():
     assert w.at[1] < 215 or "岔路" in said.text, (said.text, w.at)
 
 
+@pytest.mark.parametrize("apart, on", [(11, True), (16, False)])
+def test_two_points_side_by_side_are_one_way_on(apart, on):
+    """20270101-044102, t=251: where the light ended on a bridge it went on at two points 11 px apart. He went to one, then the bridge went on near the other, and he was told that it ends there.
+    Farther apart they are two ways, and the other one is left aside as before."""
+    w = Pal3([place([(200, 200, 400, 230)])], (210, 215))
+    k = kit(w)
+    area, goal = k.atlas.area, (50, -5)
+    seen = [[goal, (goal[0], goal[1] + apart)], [(goal[0] + 12, goal[1] + apart)], []]
+    area.open_ends = lambda p, least=2: seen[0 if p[0] < 40 else 1 if p[0] < 56 else 2]
+    said = k._explore({})
+    assert said.ok and "走到头" in said.text and (k.atlas.pos[0] > 56) is on and ("另外还有" in said.text) is not on, (said.text, k.atlas.pos)
+
+
 def test_only_the_way_back_counts_as_going_back():
     k = kit(Pal3([place([(200, 200, 400, 214), (386, 200, 400, 330)])], (210, 207)))
     k._walked = [(0, 0)]

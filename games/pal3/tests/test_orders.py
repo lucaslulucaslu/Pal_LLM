@@ -61,6 +61,29 @@ def test_an_enemy_that_passes_the_box_is_no_order(sample):
     assert A.acted(before, sample("stroke_1")) and not A.acted(before, after)
 
 
+def test_an_order_is_seen_though_an_enemy_blinks_in_the_box(sample):
+    """20261231-191825, t=2211.9: the cursor pointed at an enemy whose sign was in the box as well, and it was violet just then."""
+    before, after = sample("blink_0"), sample("blink_2")
+    assert A.turn(before) is None and A.stands(before) and not A.stands(after) and A.acted(before, after) and not A.acted(before, before)
+    text, whole = strike(Fight(before, [sample(f"blink_{i}") for i in range(1, 13)], 0.2))  # as it was, 0.2 s apart
+    assert whole and "做完了" in text, text
+
+
+def test_before_a_black_sky_the_box_is_read_too(sample):
+    """There fewer than half of the white lines of the bar are light enough, 20261231-085620, t=1648, and 20261231-121351, t=165."""
+    waits, empty = sample("black_sky_waits"), sample("orders_bar_hidden")
+    assert A.turn(waits) and A.turn(empty) is False and not A.stands(empty)
+    given = waits.copy()
+    given[5:40, 680:703] = empty[5:40, 680:703]
+    assert A.acted(waits, given) and not A.acted(waits, waits)
+
+
+def test_a_flash_is_nobody_who_waits(sample):
+    f = sample("blink_0").copy()
+    f[30:40, 680:703] = 252
+    assert not A.stands(f) and not A.stands(np.full((600, 800, 3), (180, 155, 240), np.uint8)) and not A.stands(np.zeros((720, 1280, 3), np.uint8))
+
+
 @pytest.mark.parametrize("before, after", [("got_first", "got_next"), ("got_next", "got_same")])
 def test_a_box_that_says_the_same_as_the_last_one_may_be_the_next(sample, before, after):
     """20261230-043433, t=642 to 648: 140 文钱 and then 鼠儿果 three times, a key for each, but the last two changed nothing except how she stands."""

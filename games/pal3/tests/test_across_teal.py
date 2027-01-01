@@ -17,9 +17,9 @@ CORNER, DOOR = (-270, -40), (-258, 95)
 BACK = -101, 102  # the last look: at the hole that he had come out of, which the player had marked at (-102, 102)
 
 
-def _looks(sample) -> list[np.ndarray]:
+def _looks(sample, name="slabs_looks") -> list[np.ndarray]:
     """The pictures of the game, but for all that is not the small map. Black ones: a talk."""
-    sheet, out = sample("slabs_looks"), []
+    sheet, out = sample(name), []
     for y in range(0, sheet.shape[0], 216):
         for x in range(0, sheet.shape[1], 224):
             f = np.full((600, 800, 3), 90, np.uint8)
@@ -87,6 +87,96 @@ def test_the_way_goes_on_where_explore_was_told_that_it_does_not(sample):
         a.look(f, 0.2)
     ends = a.area.open_ends(a.pos)
     assert not A.across_teal(A._by_colour(f)) and any(x < -230 and 85 < y < 100 for x, y in ends), (a.pos, ends)
+
+
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_the_way_is_there_as_soon_as_he_stands_on_the_slabs(sample, n):
+    """20261231-041653, t=380.0, 384.8 and 566.4: the line broke off some px beside him, where it is 3 px thick or a bit too yellow, and was read as teal."""
+    f = _looks(sample, "slabs_first_step")[n]
+    x = np.flatnonzero(A._broad(A.as_drawn(f) == A.FLOOR)[60:140, : A.HERO[1] - 10].any(0))  # scraps of the line itself are thinner than the way
+    assert len(x) > 60 and x[-1] > A.HERO[1] - 14, x
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
+def test_at_the_hole_the_way_is_there_before_he_steps_on_it(sample, n):
+    """20261231-041653, t=377.8, 378.3, 378.7 and 575.8: with a wall right beside him 0.59 to 0.81 around him was teal, and the line was read as teal as well."""
+    a, f = A.Atlas(), _looks(sample, "slabs_at_hole")[n]
+    for _ in range(A.THINLY + A.SURE):
+        a.look(f, 0.15)
+    assert (A.as_drawn(f)[:, 2:8] == A.FLOOR).any() and any(x < -80 and -10 < y < 20 for x, y in a.area.open_ends(a.pos)), a.area.open_ends(a.pos)
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
+def test_beside_other_walls_there_is_no_such_line(sample, n):
+    """20261231-032756, t=784.0, 330.0, 894.6 and 273.0, elsewhere on 蜀山: up to 148 px of the rims of walls have the colour of the line."""
+    f = _looks(sample, "slabs_none")[n]
+    drawn = A._by_colour(f)
+    assert A._thin_walls(f, drawn) is not None and not A._thin_line(f, drawn, True).any()
+
+
+def test_from_the_first_slab_the_way_goes_on(sample):
+    a, f = _atlas(sample), _looks(sample, "slabs_first_step")[0]
+    a.pos, a.area.trail = (-114, 99), [(-102, 102), (-105, 101), (-108, 101), (-111, 100), (-114, 99)]
+    for _ in range(8):  # some of them until it is known that walls are thin there, see THINLY
+        a.look(f, 0.15)
+    ends = a.area.open_ends(a.pos)
+    assert math.dist(a.pos, (-115, 98)) < 5 and any(x < -190 and 90 < y < 110 for x, y in ends), (a.pos, ends)
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
+def test_the_rim_of_a_broad_way_is_no_such_line(sample, n):
+    """20261230-211257, t=2206.2, 20261230-202418, t=2846, and 20261230-224623, t=71 and 212, where all else is teal: 65 to 530 px of the rims of olive ways were read as slabs."""
+    f = _looks(sample, "ledge_rims")[n]
+    drawn = A._by_colour(f)
+    assert A._thin_walls(f, drawn) is None and not A._thin_line(f, drawn, False).any() and (A.as_drawn(f) == drawn).all()
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
+def test_the_line_goes_on_to_the_rim_of_the_view(sample, n):
+    """20261231-041653, t=392.5, 396.9, 398.1 and 431.0: it broke off where it is a bit too green."""
+    f = _looks(sample, "slabs_too_green")[n]
+    assert np.flatnonzero(A._thin_line(f, A._by_colour(f), True).any(0))[0] <= 4
+
+
+def test_on_the_slabs_there_is_always_an_end_in_the_west(sample):
+    """t=395 to 430: whenever a piece of the line was not read, what had just come into view beyond it was teal on the map, and there was no end for up to 1.5 s."""
+    a, none = _atlas(sample), []
+    a.pos, a.area.trail, a.area.thin = (-124, 83), [(-124, 83)], True
+    for i, f in enumerate(_looks(sample, "slabs_out")):
+        a.look(f, 0.15)
+        if i >= A.LINE_SURE and not any(x < a.pos[0] - 70 and 80 < y < 105 for x, y in a.area.open_ends(a.pos)):
+            none.append((i, a.pos))
+    assert not none and a.pos[0] < -160, (none, a.pos)
+
+
+def test_back_beside_the_slabs_those_ahead_are_still_there(sample):
+    """20261231-041653: he has seen the slabs to the rim of the view, but not walked on them, and goes back to the hole. There the line is read as teal, and they were wiped out."""
+    a, looks = _atlas(sample), _looks(sample, "slabs_out")  # t=395 to 430; the way back is the same the other way round
+    x, a.pos = a.area, (-124, 83)
+    x.thin, x.trail = True, [a.pos]
+    for f in looks + looks[-1:] * 10:
+        a.look(f, 0.15)
+    ahead = lambda: x.codes[78 + x.origin[1] : 127 + x.origin[1], -250 + x.origin[0] : -168 + x.origin[0]] == A.FLOOR  # noqa: E731
+    was, ends = ahead(), x.open_ends(a.pos)
+    assert a.pos[0] < -160 and was.sum() > 300 and any(p[0] < -235 for p in ends), (a.pos, was.sum(), ends)
+    for f in looks[::-1] + looks[:1] * 12:
+        a.look(f, 0.15)
+    assert math.dist(a.pos, (-124, 83)) < 3 and (was & widened(ahead(), 1)).sum() > 0.9 * was.sum(), (a.pos, was.sum(), (was & widened(ahead(), 1)).sum())
+    assert x.way(a.pos, (-240, 91))[1] and any(p[0] < -235 for p in x.open_ends(a.pos)), x.open_ends(a.pos)
+
+
+def test_what_he_sees_of_the_slabs_while_he_is_on_them_still_puts_them_right(sample):
+    """Ground that an earlier look has put beside them goes, where the line is read; and where it is not, all else does as before."""
+    x, view = A.Area(1, trail=[(0, 0)], thin=True), np.full(A.SIZE, A.SOLID, np.uint8)
+    view[82:85] = A.FLOOR
+    x.view((0, 0))[:] = view
+    x.view((0, 0))[[60, 61, 62]] = A.FLOOR
+    x.view((0, 0))[20:40] = A.FLOOR
+    x.told = np.repeat((np.arange(A.SIZE[1]) >= 86)[None], A.SIZE[0], 0)
+    for _ in range(A.SURE + 1):
+        x.paint(view, (0, 0))
+    now = x.view((0, 0))
+    assert (now[61, 20:80] == A.FLOOR).all() and (now[61, 95:160] == A.SOLID).all() and (now[24:36, 20:160] == A.SOLID).all()
 
 
 BENDS = [(306, 320), (285, 320), (268, 345), (245, 350), (228, 330), (180, 326), (130, 330)]
