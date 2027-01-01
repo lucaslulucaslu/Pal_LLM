@@ -7,7 +7,7 @@ import pytest
 from fake_newpal import H, Painted, W
 
 from games.newpal import talk
-from games.newpal.kit import Kit
+from games.newpal.kit import MOST, Kit
 from pal_llm.kit import Report
 from pal_llm.shortcuts import Shortcuts
 
@@ -146,6 +146,28 @@ def test_without_the_flower_no_key_is_pressed():
     assert rep.stop and not read([8])[2].stop, "a shortcut does not go on over an open box"
 
 
+def test_the_flower_may_stand_beside_the_last_line(sample):
+    """Real: 44 px higher than ever before. It was not seen, but its bobbing taken for more words, and he stood there for 28 minutes."""
+    high, low = sample("talk_beside_waits"), sample("talk_beside_lower")
+    assert talk.complete(high) and talk.complete(low)
+    assert np.array_equal(talk.words(high), talk.words(low)) and talk.words(high).sum() > 100
+
+
+def test_a_box_that_never_comes_to_rest_is_not_waited_for_without_end(monkeypatch):
+    capture = Window.capture
+
+    def flickers(self) -> np.ndarray:
+        f = capture(self)
+        if self.keys:
+            f[400 + int(self.t) % 5, 300:310] = WHITE  # longer than a streak of rain
+        return f
+
+    monkeypatch.setattr(Window, "capture", flickers)
+    win, _, rep = read([8, ("stuck", 6)])
+    assert win.keys == 1 and "没有等到一句完整的话" in rep.text and 60 < win.t < 65, rep.text
+    assert rep.stop and len(rep.pages) == 2, "what is there then is shown, and a shortcut does not go on"
+
+
 def test_a_long_sentence_may_take_its_time(monkeypatch):
     monkeypatch.setattr("games.newpal.kit.TYPED", 0.5)
     win, _, rep = read([30, 3])
@@ -162,6 +184,40 @@ def test_a_key_that_got_lost_is_pressed_again_once():
     assert rep.ok and win.keys == 3
     win, _, rep = read([("deaf", 6, 9)])
     assert not rep.ok and win.keys == 2 and "没有翻过去" in rep.text
+
+
+@pytest.mark.parametrize(
+    ("name", "chosen"),
+    [
+        ("talk_asks", "是"),  # on the third line
+        ("talk_asks_no", "否"),  # on the second
+        ("talk_asks_portrait", "是"),  # further to the left
+        ("talk_asks_tiles", "是"),  # of all of them the least like the others
+        ("talk_asks_fourth", "是"),  # below three lines
+        ("talk_asks_hall", "是"),
+        ("talk_whether", None),  # "是否" in the sentence
+        ("talk_waits", None),
+        ("talk_by_day", None),
+        ("talk_yellow_waits", None),
+        ("talk_steps_three", None),
+        ("talk_none_day", None),
+    ],
+)
+def test_a_question_is_known(sample, name, chosen):
+    f = sample(name)
+    assert talk.asks(f) == chosen and talk.asks(at_night(f)) == chosen
+
+
+@pytest.mark.parametrize("most", [1, 24])
+def test_a_question_is_left_to_the_player(sample, most):
+    """Real: "公子，您要来壶神仙茶吗？" was answered with yes, for 5500, before the player had seen it."""
+    first, question = sample("talk_by_day"), sample("talk_asks")
+    win = played((0.5, sample("talk_day_typing")), (99, first), turned=question)
+    rep = Kit(win)._read_dialogue({"most": most})
+    assert rep.ok and win.keys == 1 and "翻了 1 句" in rep.text and "光标在“是”" in rep.text, rep.text
+    assert (rep.pages[-1] == question[talk.BOX]).all() and rep.stop, "a shortcut must not go on and answer it"
+    rep = Kit(win)._read_dialogue({"most": most})
+    assert win.keys == 1 and "翻了 0 句" in rep.text and rep.stop and len(rep.pages) == 1, rep.text
 
 
 def test_only_so_many():
@@ -207,6 +263,19 @@ def test_only_so_many():
         ("talk_none_tiles", False, False, False),  # tiles and flowers in orange
         ("talk_none_carpet", False, False, False),
         ("talk_got_money", False, False, True),  # three words in orange
+        ("talk_memory_typing", True, False, None),  # what 彩依 remembers, all in yellow and red
+        ("talk_memory_wood", True, False, None),
+        ("talk_memory_room", True, False, None),
+        ("talk_none_memory", False, False, False),
+        ("talk_none_memory_room", False, False, False),
+        ("talk_none_memory_garden", False, False, False),
+        ("talk_none_joint_above", False, False, False),  # tiles with a dark joint where one edge of the box would be
+        ("talk_none_joint_below", False, False, False),
+        ("talk_none_joint_faint", False, False, False),
+        ("talk_none_rocks", False, False, False),  # rocks along a path, dark where both edges would be
+        ("talk_weak", True, False, None),  # a real box on a dark lawn, whose edges show hardly more than those of the rocks
+        ("talk_snow", True, False, None),  # real boxes, of which one edge hardly shows
+        ("talk_pond", True, False, None),
     ],
 )
 def test_recorded_pictures(sample, name, box, flower, notice):
@@ -333,6 +402,7 @@ def test_a_scroll_in_a_talk_is_shown_once(sample):
         ("spoken_waits", True, True),
         ("spoken_yellow_typing", True, False),
         ("spoken_yellow_waits", True, True),
+        ("spoken_beside_waits", True, True),  # a single line, the flower beside it
         ("spoken_slow", True, False),  # 鬼将军, whose words go by themselves
         ("spoken_name", False, None),  # only his name so far
         ("spoken_none_scrolls", False, None),
@@ -374,6 +444,70 @@ def test_words_without_a_box_that_go_by_themselves_are_kept(sample):
     rep = Kit(win)._read_dialogue({"wait": 1})
     assert not win.keys and "自己消失" in rep.text and "提示停在画面上" not in rep.text, rep.text
     assert len(rep.pages) == 1 and len(rep.pages[0]) < H, "the name alone is no page of its own"
+
+
+def test_the_flower_beside_a_single_line_without_a_box_is_seen(sample):
+    """Real: it stood 44 px higher than before, and its bobbing was taken for more words: 60 s, and no key pressed."""
+    waits = sample("spoken_beside_waits")
+    win = played((99, waits), turned=sample("talk_none_day"))
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert rep.ok and win.keys == 1 and "翻了 1 句" in rep.text and len(rep.pages) == 1, rep.text
+
+
+def test_what_somebody_remembers_is_kept_though_it_goes_by_itself(sample):
+    """Real: "a notice stays on the screen" while the box was open; its pages turn without a key and without a flower."""
+    typing, first, second, ground = (sample(n) for n in ("talk_memory_typing", "talk_memory_wood", "talk_memory_after", "talk_none_memory"))
+    win = played((0.5, ground), (1, typing), (2.5, first), (4.5, second), turned=ground)
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert not win.keys and "有 2 句话" in rep.text and "没有看到对话框" in rep.text, rep.text
+    assert len(rep.pages) == 2 and all((p == f[talk.BOX]).all() for p, f in zip(rep.pages, (first, second)))
+    win = played((99, sample("talk_none_memory_room")), turned=ground)
+    rep = Kit(win)._read_dialogue({"wait": 5})
+    assert not win.keys and not rep.pages and "没有看到对话框" in rep.text, rep.text
+
+
+def test_words_that_go_by_themselves_are_not_read_without_end(sample):
+    first, second = sample("talk_memory_wood"), sample("talk_memory_room")
+    win = Window([], first)
+    win.capture = lambda: (win.sleep(0.02), first if int(win.t) % 2 else second)[1]
+    rep = Kit(win)._read_dialogue({})
+    assert not win.keys and len(rep.pages) == MOST and "自己过去了" in rep.text, rep.text
+
+
+def in_the_rain(sample, *story: tuple[float, str], flower: bool = False) -> Window:
+    """These pictures, each until that second, with the rain falling in them: one every 0.05 s, as in the recording."""
+    win = Window([], sample("talk_rain_none"))
+    rain = {name: [sample(f"talk_rain_{name}{i}").copy() for i in range(3)] for _, name in story}
+    for f in rain.get("words", ()) if flower else ():
+        f[441:455, 360:381][talk.FLOWER] = YELLOW
+
+    def capture() -> np.ndarray:
+        win.sleep(0.02)
+        name = next((name for end, name in story if win.t < end), None)
+        return rain[name][int(win.t * 20) % 3] if name else win.ground
+
+    win.capture, win.tap = capture, lambda k, ms=60: setattr(win, "keys", win.keys + 1)
+    return win
+
+
+def test_rain_over_the_box_is_no_word(sample):
+    """Real, 20270101-040342 t = 2448 to 2470: "24 sentences have gone by themselves", with four said. The box was open before the first word, and each streak of
+    rain was taken for a sentence. That of 赵灵儿, two letters and some points beside her portrait, was not noticed at all."""
+    win = in_the_rain(sample, (1, "empty"), (2.5, "words"), (2.8, "empty"), (4, "short"))
+    rep = Kit(win)._read_dialogue({"wait": 1})
+    assert not win.keys and "有 2 句话" in rep.text and "没有看到对话框" in rep.text, rep.text
+    assert len(rep.pages) == 2 and all(any((p == sample(f"talk_rain_{n}{i}")[talk.BOX]).all() for i in range(3)) for p, n in zip(rep.pages, ("words", "short")))
+
+
+def test_in_the_rain_it_is_seen_that_no_word_is_added_and_no_page_turned(sample):
+    win = in_the_rain(sample, (99, "words"))
+    rep = Kit(win)._read_dialogue({})
+    assert not win.keys and win.t < 6 and "没有出现黄色小花" in rep.text and len(rep.pages) == 1, rep.text
+    win = in_the_rain(sample, (99, "words"), flower=True)
+    rep = Kit(win)._read_dialogue({})
+    assert win.keys == 2 and "没有翻过去" in rep.text and len(rep.pages) == 1, rep.text
+    a, b = sample("talk_rain_words0"), sample("talk_rain_words1")
+    assert (talk.words(a) & ~talk.words(b)).any() and Kit(win).same(a, b) and not Kit(win).same(a, sample("talk_rain_empty0"))
 
 
 def test_words_without_a_box_and_no_flower_are_not_waited_for_without_end(sample):

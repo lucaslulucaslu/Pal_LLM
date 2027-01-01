@@ -11,7 +11,8 @@ from fake_newpal import H, Painted, W, figure, painting
 from test_dialogue import said
 
 from games.newpal import fight
-from games.newpal.atlas import FEET, UNSEEN, Atlas, Prints, cell, colours, packed
+from games.newpal.atlas import FEET, MANY, UNSEEN, Atlas, Prints, cell, colours, packed, prints
+from games.newpal.kit import _pieces
 
 
 def go(game: Painted, atlas: Atlas, way: str, n: int) -> None:
@@ -52,6 +53,26 @@ def test_he_is_found_where_the_view_stands_still():
     assert off(g, a, zero) <= 8
 
 
+@pytest.mark.parametrize("farther", [8, 16])
+def test_where_the_view_once_went_farther_he_is_still_followed_to_the_edge(monkeypatch, farther):
+    """Real, 20261231-075620 t = 2559: in one visit the view had gone 8 px farther down the stairs, so it seemed not to be at the edge now, and he was said to be in
+    the middle while he walked 144 px away from it. The same in a cave, 20261231-204501 t = 153, for a view that had been 1 px lower."""
+    g, a, most = Painted(), Atlas(), [1600 + farther - W]
+    g.ground, g.walls = painting(1600 + farther, 1200, 1), np.zeros((1200, 1600 + farther), bool)
+    monkeypatch.setattr(Painted, "view", property(lambda s: (min(max(0, s.at[0] - FEET[0]), most[0]), min(max(0, s.at[1] - FEET[1]), 1200 - H))))
+    zero = g.view
+    a.look(g.picture())
+    go(g, a, "right", 140)
+    go(g, a, "left", 190)
+    assert a.area.seen_box()[2] - a.area.seen_box()[0] + 2 == 1600 + farther
+    most[0] = 1600 - W
+    go(g, a, "right", 175)
+    assert g.view[0] == most[0] and g.at[0] - g.view[0] > FEET[0]
+    for i in range(20):
+        go(g, a, "right" if i < 10 else "up", 1)
+        assert off(g, a, zero) == 0 and a._unseen == 0, (i, a.pos, g.at)
+
+
 def test_another_place_and_back():
     g, a = Painted(), Atlas()
     first, zero = g.ground, g.view
@@ -80,6 +101,33 @@ def test_a_room_as_large_as_the_screen():
     a.look(g.picture())
     go(g, a, "left", 10)
     assert len(a.areas) == 2 and a.pos == g.at
+
+
+@pytest.mark.parametrize("size", [(1400, 1000), (W, H)])
+def test_the_way_back_is_where_he_came_in_and_not_where_the_place_became_known(size):
+    """Real: he came over a bridge and stood at the head of it, 190 px from there the place became known, and that was noted as the way back.
+    Another time he had a look at the menu first, and stood at the next door by then: `travel_to` took him in there."""
+    g, a = Painted(), Atlas()
+    first = g.ground
+    a.look(g.picture())
+    go(g, a, "right", 40)
+    door = a.pos
+    g.ground, g.at = painting(*size, 9), (size[0] - 60, 410)
+    a.look(g.picture())
+    for i in range(20):  # the menu
+        a.look(painting(W, H, 50 + i % 2))
+    came = g.at
+    a.look(g.picture())
+    for way in ("up", "left"):
+        g.at = {"up": (g.at[0], g.at[1] - 8), "left": (g.at[0] - 8, g.at[1])}[way]
+        a.look(g.picture())
+    go(g, a, "left+up", 20)
+    assert len(a.areas) == 2 and a.area.id == 2 and g.ground is not first
+    zero = g.at[0] - a.pos[0], g.at[1] - a.pos[1]
+    came = came[0] - zero[0], came[1] - zero[1]
+    ((c, (to, q)),) = a.areas[1].exits.items()
+    assert to == 2 and c == cell(door) and math.dist(q, came) <= 8, (q, came)
+    assert list(a.area.exits) == [cell(q)] and {cell(came), cell(a.pos)} <= a.area.trail
 
 
 def test_a_picture_that_stands_still_is_no_place():
@@ -115,12 +163,12 @@ def test_kept_and_read_again(tmp_path):
     zero = g.view
     a.look(g.picture())
     go(g, a, "right", 40)
-    a.area.name, a.area.marks["门"] = "山洞", a.pos
+    a.area.name, a.area.marks["门"], a.area.missed[(3, 4)], a.area.dim = "山洞", a.pos, 1, {(5, 6)}
     a.save()
     b = Atlas(tmp_path)
     b.look(g.picture())
     assert b.area.name == "山洞" and b.area.marks == a.area.marks and off(g, b, zero) <= 8
-    assert b.area.trail == a.area.trail
+    assert b.area.trail == a.area.trail and b.area.missed == {(3, 4): 1} and b.area.dim == {(5, 6)}
 
 
 def test_a_fight_that_shakes_is_no_place():
@@ -180,8 +228,6 @@ def test_a_fight_that_got_onto_the_map_leaves_it_again():
 
 
 def _prints(f):
-    from games.newpal.atlas import packed, prints
-
     return packed(f), *prints(packed(f))
 
 
@@ -230,6 +276,23 @@ def test_a_way_out_is_kept_though_a_look_came_late(seconds, kept):
     g.ground, g.at = painting(1400, 1000, 9), (701, 498)
     go(g, a, "right", 8)
     assert a.area is not first and [i for i, _ in first.exits.values()] == [a.area.id]
+
+
+@pytest.mark.parametrize(("seconds", "kept"), [(0.3, True), (1.5, False)])
+def test_who_goes_out_while_nobody_looks_leaves_no_exit(seconds, kept):
+    """Real: the mouse button was held for 1.5 s. He went to the right and out, but the exit was noted where he had stood before, to the
+    left, as he had come there; `travel_to` went that way, into another room."""
+    g, a, now = Painted(), Atlas(), 10.0
+    a.look(g.picture(), None, now)
+    for _ in range(40):
+        now += 0.05
+        g.walk("left")
+        a.look(g.picture(), None, now)
+    first, at = a.area, a.pos
+    now += 60
+    a.look(g.picture(), None, now)  # the player has been thinking; nothing has moved
+    leave(a, g, now + seconds - 0.05)
+    assert a.area is not first and list(first.exits) == ([cell(at)] if kept else [])
 
 
 def test_a_little_new_ground_is_put_in_without_sorting_all_that_is_known():
@@ -293,6 +356,26 @@ def test_behind_a_tree_he_goes_on_with_the_view():
     assert off(g, a, zero) <= 8 and len(a.area.trail) >= trodden + 16
 
 
+@pytest.mark.parametrize("key", [90, None])
+def test_where_a_wall_hid_him_his_track_goes_on(key):
+    """Real, 20261231-214535 t = 1874 to 1900: behind the walls of a palace he came out of sight and was seen again some 40 px from where he was reckoned to
+    be, so nothing was noted of the steps between. His track was in three pieces, and a day later, 20270101-071246 t = 1475, `travel_to` took the
+    gap for no better than the wall beside him. If no key sends him it may be a film, and nobody knows where he was."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 30)
+    go(g, a, "up", 40)
+    assert g.view[1] == 0
+    for i in range(15):  # along a slanted wall, at the upper edge, where the view does not go down with him
+        g.walk("right+down" if i % 4 == 3 else "right")
+        a.look(hidden(g), None, 0.05 * i, key)
+    for i in range(3):
+        g.walk("right")
+        a.look(g.picture(), None, 0.75 + 0.05 * i, key)
+    assert a._unseen == 0 and cell(a.pos) in a.area.trail
+    assert len(set(_pieces(a.area).values())) == (1 if key else 2) and bool(a.area.dim) == bool(key)
+
+
 @pytest.mark.parametrize("way", ["up", "down", "right"])
 def test_somebody_else_who_leads_is_known_from_the_first_steps(way):
     """Real: 林月如 went on alone. Where nobody was made out she was painted on the map, step by step, and what was left of her there
@@ -338,6 +421,28 @@ def test_who_walks_out_long_unseen_has_walked_out_if_the_keys_say_so(keys, kept)
     leave(a, g, now)
     assert a.area is not first and list(first.exits) == ([cell(at)] if kept else [])
     assert not kept or first.heads[cell(at)] == 90
+
+
+@pytest.mark.parametrize(("keys", "steps", "kept"), [(0, 14, True), (0, 5, True), (None, 14, False), (180, 14, True)])
+def test_who_slides_along_behind_a_wall_at_the_edge_has_gone_the_way_of_the_key(keys, steps, kept):
+    """Real: up behind a wall and out, along the upper edge of the painting, so the view only went to the right, 90 degrees from the key: no
+    exit was noted, 12 looks after he had last been seen. After fewer it would have been noted beside the door, and to the right."""
+    g, a, now = Painted(), Atlas(), 0.0
+    a.look(g.picture(), None, now)
+    for way, head, n in (("right", 90, 30), ("left", 270, 15), ("up" if keys != 180 else "down", keys or 0, 90)):
+        for _ in range(n):
+            now += 0.05
+            g.walk(way)
+            a.look(g.picture(), None, now, head)
+    edge, seen = a.view[1], a.pos
+    for _ in range(steps):
+        now += 0.05
+        g.walk("right")
+        a.look(hidden(g), None, now, keys)
+    first = a.area
+    assert a.view[1] == edge and a._unseen == steps
+    leave(a, g, now)
+    assert a.area is not first and first.heads == ({cell(seen): keys} if kept else {})
 
 
 @pytest.mark.parametrize(("keys", "until", "kept"), [(90, 0.0, True), (None, 0.0, False), (90, 2.0, False)])
@@ -860,6 +965,286 @@ def test_what_was_learned_of_others_before_is_forgotten(tmp_path):
     assert len(kept) == own and kept[:, 2].min() >= -26
 
 
+def up_with_her() -> tuple[Painted, Atlas]:
+    """She has led once, and now walks 48 px behind him up the screen: her head is in the box around him, in front of his legs."""
+    g, a = Painted(), Atlas()
+    him, her = g.him, figure(888)
+    g.at = 805, 802
+    a.look(g.picture())
+    for look, ways in ((her, ("right", "up", "left")), (him, ("right", "up"))):
+        g.him = look
+        for way in ways:
+            go(g, a, way, 12)
+    for i in range(24):
+        g.walk("up" if i < 12 else "down")
+        f = g.picture()
+        Painted._draw(f, (g.at[0] - g.view[0], g.at[1] + (48 if i < 12 else -48) - g.view[1]), her[i % 4])
+        a.look(f)
+    return g, a
+
+
+def test_the_head_of_who_follows_him_up_the_screen_is_not_learned_as_his():
+    """Real, from 20261231-001221 on: 1800 prints were known in two places 48 px apart, and so was he."""
+    _, a = up_with_her()
+    rows = a.looks.of(0)
+    known = {tuple(r) for r in rows[:, [0, 2, 3]].tolist()}
+    assert len(known) > 300 and sum((k, x, y + 48) in known for k, x, y in known) < 10
+
+
+def learned_twice(atlas: Atlas, dx: int, dy: int) -> int:
+    """How many of his prints are known in two places, so far apart."""
+    known = {tuple(r) for r in atlas.looks.of(0)[:, [0, 2, 3]].tolist()}
+    assert len(known) > 200
+    return sum((k, x + dx, y + dy) in known for k, x, y in known)
+
+
+def test_where_the_view_goes_one_way_only_he_is_not_learned_as_if_in_the_middle():
+    """Real, 20261231-040317 t = 789.53: down some stairs at the left edge, 16 px to the left of where the view keeps him, and somebody to the right of him."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 25)
+    go(g, a, "left", 50)
+    while g.at[0] - g.view[0] != FEET[0] - 16:
+        go(g, a, "right" if g.at[0] < FEET[0] - 16 else "left", 1)
+    her = figure(888)
+    for i in range(30):
+        g.walk("down" if i < 15 else "up")
+        g.others = [((g.at[0] + 40, g.at[1] - 24), her[i % 4])]
+        a.look(g.picture())
+        assert g.view[0] == 0 and a._unseen == 0 and a.pos[0] - a.view[0] == FEET[0] - 16, (i, a.pos, a.view)
+    assert learned_twice(a, 16, 0) < 5
+
+
+def test_where_the_view_keeps_him_lower_for_a_while_he_is_not_learned_anew(monkeypatch):
+    """Real, 20261231-101541 t = 736 to 741: in a court his feet were 16 px lower on the screen than elsewhere, in every slide: 400 prints were learned 16 px off."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 30)
+    go(g, a, "down", 20)
+    monkeypatch.setattr(Painted, "view", property(lambda s: (s.at[0] - FEET[0], s.at[1] - FEET[1] - 16)))
+    for way in ("left", "down", "right"):
+        for _ in range(12):
+            go(g, a, way, 1)
+            assert a.pos and a._unseen == 0
+    assert learned_twice(a, 0, 16) < 5
+
+
+def test_where_the_view_keeps_him_lower_for_a_while_he_is_where_his_feet_are(monkeypatch):
+    """Real, the same: he was said to be 16 px higher on the map than he was, until he turned back up and the view let him come to the middle again."""
+    g, a = Painted(), Atlas()
+    zero = g.view
+    a.look(g.picture())
+    go(g, a, "right", 60)
+    go(g, a, "down", 50)
+    go(g, a, "left", 30)
+    go(g, a, "up", 30)
+    assert all(a._held) and off(g, a, zero) == 0
+    low = [16]
+    monkeypatch.setattr(Painted, "view", property(lambda s: (s.at[0] - FEET[0], s.at[1] - FEET[1] - low[0])))
+    for i, way in enumerate(["down"] * 8 + ["left"] * 4 + ["right+down"] * 6):
+        go(g, a, way, 1)
+        assert i < 4 or off(g, a, zero) == 0, (i, a.pos, g.at)
+    for i in range(10):
+        low[0] = max(0, low[0] - 8)  # the view waits for him, then goes up with him
+        go(g, a, "up", 1)
+        assert i < 2 or off(g, a, zero) == 0, (i, a.pos, g.at)
+
+
+def both_have_led() -> tuple[Painted, Atlas, tuple, list[np.ndarray], list[np.ndarray]]:
+    """He and she have both led, all around where he stands now: the game, the map, where it begins, he, she."""
+    g, a = Painted(), Atlas()
+    zero, him, her = g.view, g.him, figure(888)
+    a.look(g.picture())
+    for look in (her, him):
+        g.him = look
+        for way, n in (("right", 60), ("down", 50), ("left", 50), ("up", 40), ("right+down", 20)):
+            go(g, a, way, n)
+    return g, a, zero, him, her
+
+
+def test_where_a_story_has_put_the_view_he_is_where_he_stands(monkeypatch):
+    """Real, 20261231-101541 t = 681 to 737: he stood 80 px to the right of the middle and 32 px lower, and she in the middle. She went away, and he was still said to be
+    there, 86 px off, until the view had come to go along with him: first up and down, and sideways only once he was in the middle."""
+    g, a, zero, _, her = both_have_led()
+    black(a)
+    view = [g.at[0] - 381, g.at[1] - 266]
+    monkeypatch.setattr(Painted, "view", property(lambda s: tuple(view)))
+    for i in range(12):  # she is there, and the place is known again
+        g.step, g.others = i, [((view[0] + FEET[0], view[1] + FEET[1]), her[i % 4])]
+        a.look(g.picture())
+        assert all(a._holds(j, a.view) for j in (0, 1))
+    g.others = []
+    for i in range(4):
+        g.step = i
+        a.look(g.picture())
+        assert a._unseen == 0 and off(g, a, zero) == 0, (i, a.pos)
+    for i in range(6):
+        g.walk("left+down")
+        view[1] += 8
+        a.look(g.picture())
+        assert a._unseen == 0 and off(g, a, zero) == 0, (i, a.pos, g.at)
+    for i in range(12):
+        g.walk("left+down")
+        view[:] = min(view[0], g.at[0] - FEET[0]), view[1] + 8
+        a.look(g.picture())
+        assert i < 5 or off(g, a, zero) == 0, (i, a.pos, g.at)
+
+
+def test_where_the_view_has_gone_with_him_he_is_in_the_middle_though_only_she_is_seen():
+    """Real, 20261231-084205 t = 880.7 and 20261231-075620 t = 1053: under a gate and under the roof of a pavilion nobody was to be seen in the middle, and she came after him."""
+    g, a, zero, _, her = both_have_led()
+    a._whose = {}  # nothing tells whose her prints are
+    go(g, a, "left", 2)
+    go(g, a, "up", 2)
+    for i in range(8):
+        g.walk("down")
+        f = hidden(g)
+        Painted._draw(f, (FEET[0] + 48, FEET[1] - 48), her[i % 4])
+        a.look(f)
+        assert off(g, a, zero) == 0, (i, a.pos, g.at)
+
+
+def test_what_was_learned_of_him_in_the_wrong_place_is_forgotten_when_he_is_seen_there():
+    """Real: of 151 800 prints 3300 were known twice 16 px apart sideways, 4000 up and down and 2000 48 px apart."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 60)
+    go(g, a, "down", 40)
+    rows = a.looks.of(0)
+    for dx, dy in ((16, 0), (0, 16), (0, -48)):
+        a.looks.add(rows[:, 0], 0, rows[:, 2] + dx, rows[:, 3] + dy)
+    assert len(a.looks.of(0)) > 3.9 * len(rows)
+    for way in ("left", "up", "right", "down"):
+        go(g, a, way, 8)
+    known = {tuple(r) for r in a.looks.of(0).tolist()}
+    assert learned_twice(a, 16, 0) + learned_twice(a, 0, 16) + learned_twice(a, 0, 48) < 0.1 * len(rows)
+    assert sum(tuple(r) in known for r in rows.tolist()) > 0.95 * len(rows)
+
+
+@pytest.mark.parametrize("beside_his_track", [False, True])
+def test_an_exit_noted_where_he_has_never_been_goes_when_he_takes_the_real_one(beside_his_track):
+    """Real, 20261231-182438 t = 1989.9: it was noted 130 px from where she went out. Out again by the real one, both stayed on the map, and led to the same point."""
+    g, a = Painted(), Atlas()
+    first = g.ground
+    a.look(g.picture())
+    go(g, a, "right", 40)
+    door = g.at
+
+    def out() -> None:
+        a.look(np.zeros((H, W, 3), np.uint8))
+        g.ground, g.at = painting(1400, 1000, 9), (701, 498)
+        for _ in range(3):
+            a.look(g.picture())
+        go(g, a, "down", 12)
+        assert a.area.id == 2
+
+    out()
+    a.look(np.zeros((H, W, 3), np.uint8))
+    g.ground, g.at = first, door
+    a.look(g.picture())
+    go(g, a, "left", 12)
+    here = a.area
+    ((real, to),) = here.exits.items()
+    here.shut(real)
+    wrong = (real[0] - 14, real[1]) if beside_his_track else (real[0], real[1] - 16)
+    here.exits[wrong], here.heads[wrong] = to, 90
+    go(g, a, "right", 12)
+    out()
+    assert set(here.exits) == ({real, wrong} if beside_his_track else {real}) and here.exits[real][0] == 2
+
+
+def test_who_touches_her_at_a_slant_does_not_hide_her():
+    """Real, 20261231-182438 t = 1989.5: 阿奴 had just begun to lead, and went down to the left along the lower edge. He behind her touched her, both were one thing 135 px
+    high; so her place stayed at the height where that began, and the exit was noted 130 px from where she went out."""
+    g, a = Painted(), Atlas()
+    him, her = large(888), large(777)
+    g.at, g.him = (805, 802), him
+    zero = g.view
+    a.look(g.picture())
+    for way in ("right", "left", "down"):  # he leads, and is known from then
+        go(g, a, way, 15)
+    g.him = large(555)
+    for i in range(20):
+        g.others = [((g.at[0] - 64, g.at[1]), him[i % 4])]
+        go(g, a, "right", 1)
+    go(g, a, "down", 9)
+    assert g.view[1] == 1200 - H
+    g.him, g.others = her, []
+    for i in range(14):
+        g.walk("left+down")
+        f = g.picture()
+        Painted._draw(f, (g.at[0] + 32 - g.view[0], g.at[1] - 56 - g.view[1]), him[i % 4])
+        a.look(f)
+        assert i < 3 or off(g, a, zero) <= 16, (i, a.pos, g.at)
+
+
+def test_who_is_known_in_two_places_by_the_same_points_is_in_the_better_one():
+    """Real, 20261231-165123 t = 240.07: 48 prints where he stood, 32 of them nearly the same 48 px above, and it was not known where he was."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "right", 30)
+    rows = a.looks.of(0)
+    wrong = rows[np.arange(len(rows)) % 5 > 0]  # four of five, learned wrong as well
+    a.looks.add(wrong[:, 0], 0, wrong[:, 2], wrong[:, 3] + 48)
+    b = Atlas()
+    b.looks = a.looks
+    g.ground, g.at = painting(W, H, 5), (301, 298)
+    f = packed(g.picture())
+    b._all = prints(f, MANY)
+    assert b._him(f, (0, 0), None) == g.at
+    b.looks = Prints()
+    g.others = [((501, 298), figure(888)[0])]  # somebody else who is known as well: two at once
+    f = packed(g.picture())
+    b._all = k, x, y = prints(f, MANY)
+    for u in (301, 501):
+        one = (abs(x - u) < 20) & (abs(y - 260) < 40)
+        b.looks.add(k[one], 0, x[one] - u, y[one] - 298)
+    assert b._him(f, (0, 0), None) is None
+
+
+def test_what_was_learned_wrong_of_who_walks_behind_is_not_who_leads():
+    """Real, 20261231-071025 t = 1580.71: she led up some stairs with 62 prints at (421, 250), he was 48 px lower with 56, and 35 of his were known 48 px higher as well.
+    He was left out as one who walks after her, that other place was not, and as it was nearer to where she had just been it was taken for her."""
+    g, a = Painted(), Atlas()
+    a.look(g.picture())
+    go(g, a, "down", 30)
+    go(g, a, "up", 25)
+    him, her = np.arange(56, dtype=np.uint32) + 1000, np.arange(62, dtype=np.uint32) + 2000
+    spot = lambda k: (k.astype(int) % 20 - 10, k.astype(int) % 7 * 8 - 60)  # noqa: E731
+    a.looks = Prints()
+    for k, lower in ((him, 0), (her, 0), (him[:35], -48)):
+        a.looks.add(k, 0, spot(k)[0], spot(k)[1] - lower)
+    a._whose = {}
+    at = a.view[0], a.view[1] - 8  # the view slides up, and he leads who is at this height
+    a._all = tuple(np.concatenate(v) for v in zip(*((k, spot(k)[0] + x, spot(k)[1] + y) for k, x, y in ((him, FEET[0] + 24, 298), (her, FEET[0] - 16, 250)))))
+    f = packed(g.picture())
+    found = {(p[0] - at[0], p[1] - at[1]) for _, p, _ in a._people(at)}
+    assert found == {(FEET[0] + 24, 298), (FEET[0] - 16, 250), (FEET[0] + 24, 250)}
+    a._held = False, True
+    a._stands_out = lambda *_: True
+    assert a._him(f, at, (at[0] + FEET[0] + 8, at[1] + 258)) == (at[0] + FEET[0] - 16, at[1] + 250)
+
+
+def test_who_shares_half_of_what_is_known_with_a_better_one_is_still_somebody():
+    """Real, 20261231-071025 t = 1581.26: of 57 prints of who walked behind 33 were on her as well; 20261231-134047 t = 204.19: 23 against 24 on the same man, and the 23 were right."""
+    one = lambda keys, p: (len(keys), p, list(keys))  # noqa: E731
+    best, half = one(range(81), (0, 0)), one(range(48, 105), (0, 48))
+    assert Atlas._once([best, half]) == [best, half]
+    close = one(range(1, 24), (24, 0))
+    assert Atlas._once([one(range(24), (0, 0)), close])[1:] == [close]
+    assert Atlas._once([best, one(range(30), (0, 48))]) == [best]
+
+
+@pytest.mark.parametrize(("different", "there"), [(1, None), (8, (109, 306))])
+def test_one_print_of_his_that_repeats_itself_is_not_he(different, there):
+    """Real, 20261231-071025 t = 563: the edge of a carpet had one of them 8 times, and that was noted as the place where he had come in."""
+    a = Atlas()
+    k, x, y = np.arange(8, dtype=np.uint32) % different + 5, np.arange(8) * 5 + 90, np.arange(8) ** 2 + 240
+    a.looks.add(k, 0, x - 109, y - 306)
+    a._all = k, x, y
+    assert a._him(np.zeros((H, W), np.uint32), (0, 0), None) == there
+
+
 def test_who_is_ahead_of_him_where_the_view_goes_on_is_not_he():
     """Real: three stood side by side and turned to the right; one who had led before was 32 px ahead, and was "he"."""
     g, a = Painted(), Atlas()
@@ -981,11 +1366,12 @@ def test_two_maps_that_turn_out_to_be_of_one_place_become_one(tmp_path):
     g, a, first, second = from_two_sides(painting(2400, 1200, 4))
     a.folder = tmp_path
     second_trail = {(x + (second[0] - first[0]) // 8, y + (second[1] - first[1]) // 8) for x, y in a.area.trail}
-    bridge = a.area.marks["桥"]
+    bridge, a.area.dim = a.area.marks["桥"], {(7, 7)}
     go(g, a, "left", 110)
     one = a.areas[1]
     assert set(a.areas) == {1, 2} and a.area is one and off(g, a, first) <= 8, (a.areas, a.pos)
     assert a.joined == (one, "#3") and one.also == ["3"] and one.name == "石滩"
+    assert (7 + (second[0] - first[0]) // 8, 7 + (second[1] - first[1]) // 8) in one.dim
     assert second_trail <= one.trail and one.marks["桥"] == (bridge[0] + second[0] - first[0], bridge[1] + second[1] - first[1])
     assert {to for to, _ in one.exits.values()} == {2} and all(to == 1 for to, _ in a.areas[2].exits.values()) and len(a.areas[2].exits) >= 1
     x0, y0, x1, y1 = one.seen_box()

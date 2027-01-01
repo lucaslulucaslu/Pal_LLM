@@ -28,6 +28,16 @@ STEPS = np.stack([np.isin(_ALL, _KEPT + more) for more in (0, 0, 4)], 1)
 WITHIN, WITHOUT = 0.97, 0.77  # share of points with these steps, at least and at most, in the four rows inside and outside of each edge
 STEPPED = 0.8  # share of its middle that has them or is words: 0.898 with three lines of words, whose rims are neither; 0.92 and more with fewer
 EDGES = -8.0  # how much better the box explains both edges than no box does: with a box -22 and below, without one, where the middle looks like it, +7 and above
+# Neither edge by itself may speak against the box by more than this. Real: on the tiles of 锁妖塔 a dark joint lay just where one edge would be, -14
+# to -40, and that outweighed the other, +5.7 and above in 9 such pictures; of some 870 with a box none had an edge above -1.9.
+EITHER = 2.0
+# Real: rocks along a path through red water, dark where both edges would be, -6.2 and -4.3; the weakest box had -4.6 and -7.6. But 0.938 of the
+# middle looked like a box there; of 480 pictures with one 0.981 and more.
+FULL = 0.96
+# What somebody remembers is shown in yellow and red, without any blue; there the box adds REDDISH instead of BLUE, words are white as ever. In
+# such pictures both edges together gave -36 and below with a box, +33 and above without one.
+REDDISH = np.array([33.0, 8.0, 0.0])
+LIT, NO_BLUE = 0.3, 0.76  # share of points that are lit, 0.72 and more there; share of these without blue: 0.827 and more there, 0.692 at most in 990 pictures of 30 runs
 FLOWER = np.array([[c == "#" for c in row] for row in (
     ".......#.............",
     ".....###########.....",
@@ -44,13 +54,60 @@ FLOWER = np.array([[c == "#" for c in row] for row in (
     ".........####........",
     "..........##.........",
 )], bool)  # fmt: skip
+# "是 / 否" stands below a question, on the second line to the fourth, which begins in row 435, and further to the left beside a portrait. Real: rows
+# were looked at to 437 only, and with a question of three lines the key said yes to the seller of a sword. The one that is chosen is
+# yellow, the other white. The two words lie always this far apart, so "是否" and "是不是" in a sentence are none.
+YES = np.array([[c == "#" for c in row] for row in (
+    "..############...",
+    ".#............#..",
+    ".#............#..",
+    ".##############..",
+    ".#............#..",
+    ".##..........##..",
+    ".................",
+    ".................",
+    "#################",
+    ".......##........",
+    "........#........",
+    "..#.....#........",
+    "..#.....#######..",
+    "..##....#........",
+    ".####...#........",
+    ".#..#####........",
+    "#......##########",
+)], bool)  # fmt: skip
+NO = np.array([[c == "#" for c in row] for row in (
+    ".................",
+    "..##.####........",
+    ".......#.........",
+    "......#..........",
+    "....###..#.......",
+    "...##.#...##.....",
+    "###...#.....##...",
+    "#.....#......##..",
+    "......#........#.",
+    ".................",
+    "##############...",
+    "#............#...",
+    "#............#...",
+    "#............#...",
+    "#............#...",
+    "#............#...",
+    "##############...",
+)], bool)  # fmt: skip
+APART = 78  # px from the left edge of the one to that of the other
+ASKED = 0.84  # share of the points of both: 0.886 and more in 62 pictures of such questions, 0.792 at most in the 4913 other sentences of 25 runs
 LIKE = 0.9  # share of its points: by day it was the same to the point every time, wherever it was and whatever lay behind; at night 0.969, as colours run together; what is not the flower 0.76 at most
 SPEAKER = 220  # no portrait reaches higher than this row
 # Points in the orange of a "得到…", (255, 129, 0) by day, with 4 of blue once `_by_day` has taken the night off: 71 and more with one. Tiles, flowers
 # and carpets are orange too, up to 2700 points, but with 16 of blue and more: 6 points at most were left of them in 1800 pictures of 29 runs.
 NOTICE = 40
+# Streaks of rain are as white as words, and the box lets them through: up to 27 points in one picture, with not a word in it, and up to 22 of them gone
+# in the next. They stay 0.05 s in one place, so none was there in LOOKS looks in a row, 0.03 s and more apart; words are. A single letter has 16 and more.
+RAIN, LOOKS = 30, 3
 # Words without a box, see `spoken`: px that a letter is high and wide, from one line to the next, and at most from the name to the end of a line.
-# The flower was 347 and 348 px to the right of the name's left edge and 94 to 99 below its upper one, both times there was one, as in the box.
+# The flower was 347 and 348 px to the right of the name's left edge and 94 to 99 below its upper one, as in the box; and as there it once stood
+# 44 px higher, 51 below, beside a single line, and was not found for 60 s.
 LETTER, LINE, ACROSS = 18, 22, 380
 SAID = 40  # points of words in the first three letters of the first line: 55 and more with the first letter alone, 25 at most where nothing was said
 PAPER = 0.2  # share of cream around the name, at most: with a name 0.01 at most, on 100 scrolls, whose edge looks like words, 0.39 and more
@@ -81,11 +138,15 @@ def boxed(f: np.ndarray) -> bool:
     words |= (np.minimum(r, g) > 185) & (b > 120) & (r - b > 50)
     words |= (r >= 110) & (r <= 190) & (g >= 65) & (b <= 60) & (r - g >= 35) & (r - b >= 80)
     ground = (p[..., 2] >= 48) & (p[..., :2].min(2) >= 16) & (p.max(2) <= 190)
-    if (ground | words).mean() < INSIDE:
+    like = (ground | words).mean()
+    if like < INSIDE:
+        if sum(_edges(f, BOX[0].start, BOX[0].stop, REDDISH)) < EDGES and _remembered(f):
+            return True
         return _stepped(f) and bool((STEPS[p >> 3, range(3)].all(2) | words).mean() >= STEPPED)
     # In a fight each edge has to be there by itself: -17 and below with a box. The scrolls after a fight that is won end where the
     # upper one would be, -84, but have nothing at the lower one, -0.9.
-    return sum(_edges(f, BOX[0].start, BOX[0].stop)) < EDGES or max(_edges(f, *FIGHT)) < EDGES
+    both = _edges(f, BOX[0].start, BOX[0].stop)
+    return bool(like >= FULL and sum(both) < EDGES and max(both) < EITHER or max(_edges(f, *FIGHT)) < EDGES)
 
 
 def _stepped(f: np.ndarray) -> bool:
@@ -95,29 +156,77 @@ def _stepped(f: np.ndarray) -> bool:
     return bool(min(share(top + 1, top + 5), share(end - 5, end - 1)) >= WITHIN and max(share(top - 5, top - 1), share(end + 1, end + 5)) <= WITHOUT)
 
 
-def _edges(f: np.ndarray, top: int, end: int) -> list[float]:
+def _remembered(f: np.ndarray) -> bool:
+    """Is all of the picture in yellow and red, as what somebody remembers? The orange of a notice does not count: it has no blue either."""
+    p = f[::4, 2:600:4]
+    lit = (p[..., 0] >= 64) & ~_orange(p)
+    return bool(lit.mean() >= LIT and (p[lit][:, 2] < 8).mean() >= NO_BLUE)
+
+
+def _edges(f: np.ndarray, top: int, end: int, more: np.ndarray = BLUE) -> list[float]:
     """How much better a box from row `top` to before row `end` explains its upper and its lower edge than no box does: below 0 it does."""
     out = []
     for beside, within in ((slice(top - 5, top - 1), slice(top + 1, top + 4)), (slice(end + 1, end + 5), slice(end - 5, end - 1))):
         a, b = f[beside, CLEAR].mean(0), f[within, CLEAR].mean(0)
-        out.append(float(np.abs(b - HALF * a - BLUE).mean() - np.abs(b - a).mean()))
+        out.append(float(np.abs(b - HALF * a - more).mean() - np.abs(b - a).mean()))
     return out
+
+
+def _flower(day: np.ndarray) -> tuple[int, int] | None:
+    """Where the flower is, its upper left point, if there is one. Nearly always it bobs below the words; once it did beside the last line, 44 px
+    higher, and was not found for 28 minutes. Looked for in the whole box, nothing else was more like it than 0.844, in 4064 pictures of 25 runs."""
+    p = day[345:466, 200:].astype(np.int16)
+    light = (p[..., 0] > 230) & (p[..., 1] > 180) & (p[..., 2] > 90) & (p[..., 2] < 220)
+    if light.sum() < LIKE * FLOWER.sum():
+        return None
+    h, w = FLOWER.shape
+    s = np.pad(light.cumsum(0).cumsum(1), ((1, 0), (1, 0)))  # so many light points above and to the left of each point
+    lit = s[h:, w:] - s[:-h, w:] - s[h:, :-w] + s[:-h, :-w]
+    ys, xs = np.nonzero(abs(lit - FLOWER.sum()) <= (1 - LIKE) * FLOWER.size)  # only where there are about as many is it worth a closer look
+    if not len(ys):
+        return None
+    like = (np.lib.stride_tricks.sliding_window_view(light, FLOWER.shape)[ys, xs] == FLOWER).mean((1, 2))
+    best = like.argmax()
+    return (345 + int(ys[best]), 200 + int(xs[best])) if like[best] >= LIKE else None
 
 
 def complete(f: np.ndarray) -> bool:
     """Is the sentence complete, so that the flower waits for a key?"""
-    p = _by_day(f)[436:466, 200:].astype(np.int16)
-    light = (p[..., 0] > 230) & (p[..., 1] > 180) & (p[..., 2] > 90) & (p[..., 2] < 220)
-    if light.sum() < LIKE * FLOWER.sum() or not boxed(f):
-        return False
-    return bool((np.lib.stride_tricks.sliding_window_view(light, FLOWER.shape) == FLOWER).mean((2, 3)).max() >= LIKE)
+    return _flower(_by_day(f)) is not None and boxed(f)
 
 
 def words(f: np.ndarray) -> np.ndarray:
     """Which points of the box are white or pale yellow, as only its words are: what lies behind comes through at half its brightness.
-    That yellow has 156 and more of blue, the flower 139."""
-    p = _by_day(f)[345:438, CLEAR]
-    return (p[..., :2].min(2) > 200) & (p[..., 2] > 150)
+    That yellow has 156 and more of blue. So have a few points of the flower: it is left out, or its bobbing would look like more words."""
+    day = _by_day(f)
+    p = day[345:438, CLEAR]
+    found = (p[..., :2].min(2) > 200) & (p[..., 2] > 150)
+    if at := _flower(day):
+        y, x = at[0] - 345, at[1] - CLEAR.start
+        found[max(0, y) : max(0, y + FLOWER.shape[0]), max(0, x) : max(0, x + FLOWER.shape[1])] = False
+    return found
+
+
+def gone(old: np.ndarray, new: np.ndarray) -> bool:
+    """Are these other words than the old ones, and not the same with more added, or with rain on them?"""
+    if old.shape != new.shape:
+        return True
+    n = (old & ~new).sum()
+    return bool(n > RAIN or n > old.sum() / 2)
+
+
+def asks(f: np.ndarray) -> str | None:
+    """Does the sentence in the box end with "是 / 否", so that a key gives an answer? Which of the two is chosen; None: it does not."""
+    p = _by_day(f)[345:466].astype(np.int16)
+    lit = (p[..., :2].min(2) > 200) & (p[..., 2] > 140)
+    yes, no = ((np.lib.stride_tricks.sliding_window_view(lit, word.shape) == word).mean((2, 3)) for word in (YES, NO))
+    both = np.minimum(yes[:, :-APART], no[:, APART:])
+    y, x = np.unravel_index(both.argmax(), both.shape)
+    if both[y, x] < ASKED:
+        return None
+    yellow = lit & (p[..., 0] - p[..., 2] > 50)
+    first, second = (yellow[y : y + YES.shape[0], a : a + YES.shape[1]].sum() for a in (x, x + APART))
+    return "是" if first > second else "否"
 
 
 def scroll(f: np.ndarray) -> tuple[slice, slice] | None:
@@ -143,8 +252,9 @@ def written(part: np.ndarray) -> int:
 
 
 def noticed(f: np.ndarray) -> bool:
-    """Is there a notice in orange, on a scroll or without one, such as that something was received? A name in the box is orange too."""
-    return int(_orange(_by_day(f)).sum()) > NOTICE
+    """Is there a notice in orange, on a scroll or without one, such as that something was received? A name in the box is orange too. In what
+    somebody remembers so is the ground, up to 27000 points: there it is not known."""
+    return int(_orange(_by_day(f)).sum()) > NOTICE and not _remembered(f)
 
 
 def _orange(f: np.ndarray) -> np.ndarray:
@@ -180,7 +290,7 @@ def spoken(f: np.ndarray) -> tuple[slice, bool, np.ndarray] | None:
     if first[:3].sum() > 3 or first[:, : left + 3 * LINE].sum() < SAID:
         return None
     light = (r > 230) & (g > 180) & (b > 90) & (b < 220)
-    there = light[top - rows.start + 84 :, left + 330 : left + 390]
+    there = light[top - rows.start + 44 :, left + 330 : left + 390]
     if min(there.shape[0] - FLOWER.shape[0], there.shape[1] - FLOWER.shape[1]) < 0:
         return rows, False, said
     return rows, bool((np.lib.stride_tricks.sliding_window_view(there, FLOWER.shape) == FLOWER).mean((2, 3)).max() >= LIKE), said

@@ -14,6 +14,28 @@ from games.newpal.atlas import STEP, Area, cell, middle
 from games.newpal.kit import HEADS, Kit, _Ground
 
 PACE = 0.035  # s for a step
+
+
+class Mouse:
+    """The hands of a GameWindow, as far as a button is held: while it is down he walks to that side."""
+
+    settle = brief = 0.08
+
+    def __init__(self, win):
+        self.win, self.log = win, []
+
+    def reach(self, x: int, y: int) -> str:
+        self.log.append(("there", x, y))
+        return "where it was"
+
+    def button(self, button: str, x: int, y: int, down: bool) -> None:
+        self.log.append((down, self.win.t))
+        self.win.active = [["left", "right"][x > self.win.game.at[0] - self.win.game.view[0]]] if down else []
+
+    def back(self, was: str) -> None:
+        self.log.append(was)
+
+
 LATE = 0.12  # s from a key to the step it makes, as recorded in the real game
 
 
@@ -51,6 +73,9 @@ class Window:
     def _comes(self) -> None:
         t = self.t + self.late + (self.uneven.uniform(-0.03, 0.03) if self.uneven else 0.0)
         self.coming.append((max(t, self.coming[-1][0]) if self.coming else t, list(self.down)))
+
+    def click(self, x: float, y: float, button: str = "left", seconds: float = 0) -> None:
+        self.pressed = seconds
 
     def key_down(self, k: str) -> None:
         if self.uneven and not self.down:
@@ -401,6 +426,22 @@ def test_travel_goes_by_the_way_he_came_and_not_across_the_water(play, place, wi
     assert not any(x0 + 12 < a < x - 12 and b < y + 200 for a, b in w.been[:there]), w.been[:there:20]
 
 
+def test_travel_goes_where_he_once_went_hidden_and_not_through_a_wall(play):
+    """Real, 20270101-071246: from the stairs of a palace to its hall, 24 steps of his track were missing behind a wall. Another wall with his
+    track on both sides looked nearer, and he tried for 16 s to get through that."""
+    w, k = play
+    x0, y0 = across_the_water(w, k, 0.21, 2.4)
+    (x, y), w.been, area = w.game.at, [], k.atlas.area
+    w.game.walls[: y + 400, (x0 + x) // 2 - 4 : (x0 + x) // 2 + 4] = True
+    rows = sorted({c[1] for c in area.trail})
+    area.dim = {c for c in area.trail if rows[20] < c[1] < rows[44]}
+    area.trail -= area.dim
+    k._travel({"place": "对岸"})
+    there = next((i for i, p in enumerate(w.been) if math.dist(p, (x0, y0)) < 24), None)
+    assert there and there < 200, w.been[::20]
+    assert not any(x0 + 12 < a < x - 12 and b < y + 400 for a, b in w.been[:there]), w.been[:there:20]
+
+
 def test_to_any_point_as_well_he_goes_round_a_thin_wall_by_his_old_track(play):
     """Real: the way was 525 px long and he went 6026, up and down before a wall three steps thick, on both sides of which he had walked."""
     w, k = play
@@ -709,6 +750,233 @@ def test_from_a_wall_he_does_not_go_a_long_way_round_over_new_ground_unless_aske
     assert rep.ok and math.dist(w.game.at, goal) < 24 and w.t - begin < 12, rep.text
 
 
+def test_the_long_way_round_to_the_other_side_of_a_cliff_is_not_gone(play):
+    """Real: a chest at the head of some stairs, 347 px away. His old trail led to a cliff above it, 10 points short: too few to count as ground
+    where he had not walked, so he went 5314 px, along the chains and over five rocks, and stood on that cliff."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    k.hold(["right"], 0.3)
+    k.hold(["left"], 0.3)
+    for way, seconds in (("right", 3.0), ("down", 1.0), ("left", 3.0)):
+        k.hold([way], seconds)
+    goal = x, y + 104
+    for wall in (y + 30, goal[1] + 40):
+        w.game.walls[wall : wall + 30, : x + 500] = True
+    begin, w.been = w.t, []
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert not rep.ok and "没走过，没有去绕" in rep.text and w.t - begin < 7 and min(b for _, b in w.been) > goal[1] + 60, (rep.text, w.t - begin)
+    assert "离出发处" in rep.text and "点远" not in rep.text, rep.text
+
+
+def test_what_he_has_walked_already_counts_before_a_gap_at_the_goal(play):
+    """Real: a chest behind a ditch, 1184 px away. He ran into the ditch after 1100 px; his old trail to the other side of it ended 78 px before the
+    chest and was 2500 px long. That is not twice 1184 and 300 more, so he went: 4049 px, and then he stood behind another ditch."""
+    w, k = play
+    zero, (x, y) = w.game.view, w.game.at
+    for way, seconds in (("right", 3.0), ("down", 0.85), ("left", 3.0), ("right", 3.0), ("up", 0.85), ("left", 0.6)):
+        k.hold([way], seconds)
+    goal = x, y + 112
+    for wall in (y + 30, goal[1] + 36):
+        w.game.walls[wall : wall + 30, : x + 500] = True
+    begin, w.been = w.t, []
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert not rep.ok and "没走过，没有去绕" in rep.text and w.t - begin < 12, (rep.text, w.t - begin)
+    assert max(b for _, b in w.been) < goal[1], w.been[::20]
+
+
+def test_a_very_long_way_round_is_told_first_even_where_he_has_walked(play):
+    """Real: in a tower whose walls move it was 520 px. His old trail was 3000 px, he had walked all of it, so he went, and a new wall stood across it:
+    5151 px. The player would have gone another way."""
+    w, k = play
+    zero, goal = w.game.view, w.game.at
+    for way, seconds in (("right", 5.0), ("down", 1.6), ("left", 5.0)):
+        k.hold([way], seconds)
+    y = w.game.at[1]
+    w.game.walls[(goal[1] + y) // 2 - 16 : (goal[1] + y) // 2 + 16, : goal[0] + 1110] = True
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert not rep.ok and "，没有去绕" in rep.text and w.t - begin < 9 and w.game.at[1] > (goal[1] + y) // 2, (rep.text, w.t - begin)
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert rep.ok and math.dist(w.game.at, goal) < 24, rep.text
+
+
+@pytest.mark.parametrize("seconds, goes", [(3.5, True), (5.0, False)])
+def test_a_very_long_way_round_to_an_exit_is_told_first_as_well(play, seconds, goes):
+    """Real, 20270101-071246: to some stairs it was 693 px. Something was in his way, his old trail was 3900 px, and he went without a word: 6027 px, to the
+    wrong side of a wall. In 20261231-214535 it was 1750 px longer than he had set out for, and he arrived."""
+    w, k = play
+    k.hold(["left"], 0.6)
+    area, out, c = k.atlas.area, w.game.at, cell(k.atlas.pos)
+    area.exits[c] = 2, (0, 0)
+    k.atlas.areas[2] = Area(2, "外面")
+    k.hold(["right"], seconds)
+    far = w.game.at[0]
+    k.hold(["down"], 1.2)
+    k.hold(["left"], seconds)
+    area.trail |= {(c[0], y) for y in range(c[1], cell(k.atlas.pos)[1])}  # he has gone there as well, and a wall has come down since
+    w.game.walls[out[1] + 120 : out[1] + 152, : far - 60] = True
+    begin, w.been = w.t, []
+    rep = k._travel({"place": "外面"})
+    there = lambda: any(math.dist(p, out) < 24 for p in w.been)  # noqa: E731
+    assert there() is goes and ("，没有去绕" in rep.text) is not goes and not w.down, (rep.text, w.t - begin)
+    assert "绕了远路" in rep.text or not goes, rep.text  # he had set out for the short way
+    if not goes:
+        assert w.t - begin < 9 and "都走过" in rep.text and "离出发处" in rep.text, (rep.text, w.t - begin)
+        k._travel({"place": "外面"})
+        assert there(), w.been[::20]
+
+
+@pytest.mark.parametrize("right, aside", [(7, 0), (5, 1)])
+def test_a_wall_above_the_stairs_is_noted_and_told_soon(play, right, aside):
+    """Real, 20270101-071246: the exit was 64 px below him, behind a wall, with his track on both sides. He slid a step to the left or right, let go, and set out
+    the same way again for 8 s, and no red point was noted; another time he tried that wall in one place after the other."""
+    w, k = play
+    k.hold(["right"], 1.0)
+    k.hold(["left"], 0.5)
+    area, (x, y), (u, v) = k.atlas.area, w.game.at, cell(k.atlas.pos)
+    ys, xs = np.mgrid[:1200, :1600]
+    top = y + 4 + np.maximum(0, xs - x - 16) * 0.36
+    w.game.walls = (ys >= top) & (ys < top + 50)
+    area.exits[u + aside, v + 8] = 2, (0, 0)
+    k.atlas.areas[2] = Area(2, "外面")
+    area.trail |= {(u + i, v) for i in range(-6, right)} | {(u + right + i, v + 1 + i // 3) for i in range(8)} | {(u + aside - i, v + 8) for i in range(12)}
+    area.blocked |= {(u, v + 1): 0.0, (u + 2, v + 1): 0.0}
+    known, begin = len(area.blocked) + len(area.refused), w.t
+    rep = k._travel({"place": "外面"})
+    assert not rep.ok and "次都过不去" in rep.text and "没走过" in rep.text and not w.down, rep.text
+    assert len(area.blocked) + len(area.refused) >= known + 5 and w.t - begin < 13, (rep.text, w.t - begin)
+
+
+@pytest.mark.parametrize("ways, here, shut", [
+    (((225, 0.05), (180, 0.18)), (-1, 0), {180}),  # down all the time, and only a step to the left
+    (((180, 0.25),), (1, 0), {180}),
+    (((180, 0.25),), (1, 5), set()),  # he has come down
+    (((225, 0.04), (180, 0.04)), (-1, 0), set()),  # too short to tell
+    (((90, 0.2), (180, 0.2)), (6, 0), set()),  # round a corner: it was the second key, or it came late
+])
+def test_who_only_slides_along_does_not_get_on(play, ways, here, shut):
+    w, k = play
+    w.t, k._orders = 10.0, []
+    for h, seconds in ways:
+        k._orders.append((w.t, h))
+        w.t += seconds
+    k._orders.append((w.t, None))
+    assert k._hindered((20, 20), 10.0, (20 + here[0], 20 + here[1])) == shut
+
+
+def test_who_is_held_by_the_mouse_is_watched(play, monkeypatch):
+    """Real: the button was held for 1.5 s, he went to the right and out, and nobody had looked: no exit, or one where he had stood before."""
+    w, k = play
+    first, second = w.game.ground, painting(1400, 1000, 9)
+    k.hold(["left"], 0.6)
+    w.doors = [((w.game.at[0] + 240, 402), (second, (301, 602)))]
+    area, begun = k.atlas.area, k.atlas.pos
+    w.hands, w._ready, w._own = Mouse(w), lambda: None, lambda x, y: (x, y)
+    k.click(500, 250, seconds=2.0)
+    k.hold(["right"], 0.5)
+    there, (down, since), (up, until), back = w.hands.log
+    assert w.game.ground is second and there == ("there", 500, 250) and back == "where it was" and down and not up and abs(until - since - 2) < 0.01
+    ((c, (to, _)),) = area.exits.items()
+    assert to == k.atlas.area.id and area.heads[c] == 90 and 200 < middle(c)[0] - begun[0] < 256, (middle(c), begun)
+    k.click(500, 250)
+    assert w.pressed == 0 and len(w.hands.log) == 4  # a short one as ever
+    monkeypatch.setattr(w, "capture", lambda: open("no such picture"))
+    with pytest.raises(OSError):
+        k.win.click(500, 250, seconds=1)
+    assert w.hands.log[-1][0] is False  # the button does not stay down
+
+
+def exit_in_the_wrong_place(w: Window, k: Kit):
+    """An exit to the second place is noted 80 px before a door that leads to the third."""
+    first, second, third = w.game.ground, painting(1400, 1000, 9), painting(1400, 1000, 10)
+    w.doors = [((805, 402), (second, (301, 602)))]
+    k.hold(["right"], 2.8)
+    k._name({"name": "后院"})
+    a = k.atlas.areas[1]
+
+    def back():
+        w.game.ground, w.game.at = first, (625, 402)
+        k.hold(["right"], 0.3)
+        assert k.atlas.area is a
+
+    back()
+    ((c, to),) = a.exits.items()
+    wrong = c[0] - 10, c[1]
+    a.exits, a.heads = {wrong: to}, {wrong: 90}
+    w.doors = [((805, 402), (third, (301, 602)))]
+    return a, wrong, to, back, second
+
+
+def test_an_exit_that_leads_elsewhere_again_and_again_is_taken_from_the_map(play):
+    """Real: `travel_to` went by an exit that had been noted in the wrong place, and came to another room; and it would have done so each time."""
+    w, k = play
+    a, wrong, to, back, _ = exit_in_the_wrong_place(w, k)
+    rep = k._travel({"place": "后院"})
+    assert not rep.ok and a.exits.get(wrong) == to and "去掉" not in rep.text, rep.text  # he may have slid into the door beside it
+    back()
+    assert "上次前往时到了别处" in k._view({}).text
+    rep = k._travel({"place": "后院"})
+    assert not rep.ok and wrong not in a.exits and not a.missed and "已从图上去掉" in rep.text, rep.text
+
+
+def test_after_it_has_led_elsewhere_the_other_exit_is_taken_first(play):
+    w, k = play
+    a, wrong, to, back, second = exit_in_the_wrong_place(w, k)
+    k._travel({"place": "后院"})
+    back()
+    right = wrong[0] - 40, wrong[1] + 20
+    a.exits[right], a.heads[right] = to, 180
+    x, y = middle(wrong)
+    assert k._next(to[0], set())[0] == right
+    a.missed[right] = 1
+    k._led(a, right, to[0])
+    assert a.missed[right] == 1  # he has not gone out at all
+    w.game.ground, w.game.at = second, (401, 602)
+    k.hold(["right"], 0.3)
+    k._led(a, right, to[0])
+    assert right not in a.missed and right in a.exits
+
+
+@pytest.mark.parametrize("other", [True, False])
+def test_from_a_place_with_no_way_on_he_comes_back_and_takes_the_other_exit(play, other):
+    """Real: an exit led into a cave with nothing but the way back, and he stopped there: the map had no other exit to where he was to go."""
+    w, k = play
+    a, wrong, to, back, second = exit_in_the_wrong_place(w, k)
+    third = w.doors[0][1][0]
+    back()
+    k.hold(["up"], 1.0)
+    k.win.sleep(0.3)
+    if other:
+        up = cell(k.atlas.pos)
+        a.exits[up], a.heads[up] = to, 0
+        w.doors.append(((w.game.at[0], w.game.at[1] - 24), (second, (901, 602))))
+    k.hold(["down"], 1.0)
+    k.hold(["right"], 0.3)
+    w.doors.append(((253, 602), (w.game.ground, (701, 402))))
+    assert k._next(to[0], set())[0] == wrong
+    rep = k._travel({"place": "后院"})
+    assert rep.ok is other and w.game.ground is (second if other else third) and "到了 #3" in rep.text, rep.text
+
+
+def test_hidden_he_goes_on_at_an_exit_as_long_as_he_gets_on(play, monkeypatch):
+    """Real: from where he was last seen in the hall it took 1 s along the wall until he was out."""
+    w, k = play
+    second, picture = painting(1400, 1000, 9), w.game.picture
+    k.hold(["right"], 0.6)
+    goal, x = k.atlas.pos, w.game.at[0]
+    w.doors = [((x + 240, 402), (second, (301, 602)))]
+    k.atlas.area.heads[cell(goal)] = 90
+
+    def shown():
+        (u, v), hides = w.game.view, w.game.ground is not second and w.game.at[0] > x + 8
+        return w.game.ground[v : v + H, u : u + W].copy() if hides else picture()
+
+    monkeypatch.setattr(w.game, "picture", shown)
+    begin = w.t
+    ok, text = k._go(goal, leave=True)
+    assert ok and w.game.ground is second and w.t - begin < 4, text
+
+
 def test_he_keeps_away_from_an_exit_that_he_is_not_to_go_out_by(play):
     """Real: on the way to a chest he stepped on some stairs, and was on another floor."""
     w, k = play
@@ -759,6 +1027,46 @@ def test_to_and_fro_without_coming_anywhere_new_ends_soon(play, monkeypatch):
     begin = w.t
     rep = k._walk_on_map(on_map(k, w, (w.game.at[0] + 400, w.game.at[1]), zero))
     assert not rep.ok and "来回走了" in rep.text and "边过不去" in rep.text and w.t - begin < 15 and not w.down, (rep.text, w.t - begin)
+
+
+def test_in_a_corner_he_does_not_swing_to_and_fro_until_the_time_is_up(play):
+    """Real: between a bamboo fence and a cupboard he went 16 px to and fro, 18 times in 8 s: each time past the point where he was to turn."""
+    w, k = play
+    zero = w.game.view
+    k.hold(["down"], 2.0)
+    goal = w.game.at
+    k.hold(["up"], 2.0)
+    (x, _), top = w.game.at, goal[1] - 64
+    w.game.walls[top : top + 24, x - 400 : x + 400] = True
+    w.game.walls[top - 200 : top, x - 64 : x - 40] = w.game.walls[top - 200 : top, x + 40 : x + 64] = True
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert not rep.ok and "试了 8 次" in rep.text and "边过不去" in rep.text and w.t - begin < 9 and not w.down, (rep.text, w.t - begin)
+    begin = w.t
+    rep = k._walk_on_map(on_map(k, w, goal, zero))
+    assert "试了 8 次" not in rep.text, rep.text  # asked again he goes on trying
+
+
+def test_over_the_maps_he_goes_where_the_pieces_of_his_track_are_nearest(play):
+    """Real: from a cave to the next tree but one it was one exit less by a branch that led to nothing, 16 steps from the rest of his track there; the
+    other way had gaps of 9 in all, where roots had hidden him. He stood on that branch for 8 s."""
+    _, k = play
+    at = k.atlas
+    cave, tree, hall, end = (Area(i, n) for i, n in ((11, "树洞"), (12, "枝干"), (13, "双洞"), (14, "岔口")))
+    at.areas.update({a.id: a for a in (cave, tree, hall, end)})
+    at.area, at.pos = cave, middle((0, 0))
+    cave.trail = {(x, 0) for x in range(-20, 21)}
+    tree.trail = {(x, 0) for x in range(20)} | {(x, 30) for x in range(20)} | {(x, 30) for x in range(25, 40)}
+    hall.trail = {(x, 0) for x in range(20)}
+    cave.exits = {(20, 0): (12, middle((0, 0))), (-20, 0): (13, middle((0, 0)))}
+    hall.exits = {(19, 0): (12, middle((0, 30)))}
+    tree.exits = {(39, 30): (14, (0, 0))}
+    assert k._round(end, None, set()) is None  # no way is on his track from end to end
+    assert k._next(14, set()) == ((-20, 0), 13, 3)
+    assert k._next(14, {(11, (-20, 0))}) == ((20, 0), 12, 2)
+    tree.trail |= {(0, y) for y in range(31) if y not in (10, 11, 12, 20, 21, 22)}  # two small gaps are no reason for one exit more
+    assert k._next(14, set()) == ((20, 0), 12, 2)
+    assert k._next(11, set()) is None
 
 
 def test_every_way_out_is_tried_from_the_exit(play):
@@ -915,6 +1223,36 @@ def test_where_he_is_not_made_out_at_the_edge_he_takes_some_steps_first(play, mo
     k.atlas.pos = None
     rep = k._travel({"place": "碑"})
     assert rep.ok, rep.text
+
+
+def test_to_be_made_out_he_does_not_go_back_to_the_door(play, monkeypatch):
+    """Real, 20261231-182438 action 376: out of a hole down to the left, and the same hole is left up to the left. He was sent down to the left, then up, and was
+    back where he came from."""
+    w, k = play
+    second = in_at_the_edge(w, k)
+    w.doors.append(((21, 602), (w.game.ground, (701, 402))))
+    him, been = k.atlas._him, set()
+
+    def not_seen(*a):  # so the atlas still waits to be told where he has come in
+        if w.game.ground is second:
+            been.add(w.game.at)
+        return None if 0 < len(been) <= 9 else him(*a)
+
+    monkeypatch.setattr(k.atlas, "_him", not_seen)
+    monkeypatch.setattr(k.atlas, "_way_out", lambda: 270)
+    rep = k._travel({"place": "坟场"})
+    assert rep.ok and w.game.ground is second and "先往右走了几步，好看出人在哪里" in rep.text, rep.text
+
+
+def test_if_these_steps_take_him_out_again_it_is_told(play, monkeypatch):
+    """Real, the same: "到了 #293。……没走到：别的出口也不知道了", and he stood in #296."""
+    w, k = play
+    in_at_the_edge(w, k)
+    first = w.game.ground
+    w.doors.append(((101, 602), (first, (701, 402))))
+    not_known_until(w, k, monkeypatch, 9)
+    rep = k._travel({"place": "坟场"})
+    assert not rep.ok and w.game.ground is first and "往右走了几步，却从 坟场（#2） 走到了 山下（#1）。停在 山下（#1），没走到" in rep.text and not w.down, rep.text
 
 
 def test_who_is_never_made_out_does_not_run_about(play, monkeypatch):

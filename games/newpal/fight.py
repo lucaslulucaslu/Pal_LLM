@@ -1,4 +1,5 @@
-"""Is this a fight that waits for a command? Then round buttons lie along the edges of the screen, always the same ones in the same places."""
+"""Is this a fight that waits for a command? Then round buttons lie along the edges of the screen, always the same ones in the same places.
+And is it won? Then a scroll says "战斗胜利", and below it others with what it has brought."""
 
 from __future__ import annotations
 
@@ -17,8 +18,29 @@ POINTS = np.array([
     (108, 437, 106, 254, 238), (129, 437, 106, 254, 238), (100, 440, 131, 254, 246), (112, 444, 156, 254, 246),
 ], np.int16)  # fmt: skip
 ENOUGH = 16  # of them: in 706 pictures of 14 runs it was 27 (one button lit up) or all 32 in a fight, and 1 at most elsewhere
+# The same for the scroll "战斗胜利": words and edge, then paper. In 30100 pictures of 3 runs all 24 were there after 39 fights, and 5 at most
+# in all others, so half of them is in the middle.
+VICTORY = np.array([
+    (266, 179, 106, 72, 57), (267, 196, 74, 48, 32), (268, 168, 65, 48, 32), (270, 182, 115, 80, 49),
+    (271, 193, 131, 97, 65), (291, 167, 139, 113, 90), (317, 164, 106, 72, 49), (344, 165, 115, 80, 49),
+    (387, 195, 74, 48, 24), (389, 170, 123, 88, 65), (389, 201, 131, 97, 57), (391, 201, 115, 80, 57),
+    (399, 183, 115, 80, 57), (399, 197, 115, 80, 57), (283, 173, 255, 250, 230), (285, 173, 255, 242, 213),
+    (287, 179, 255, 250, 246), (295, 183, 255, 250, 230), (302, 181, 246, 242, 222), (307, 173, 255, 250, 213),
+    (341, 204, 255, 250, 238), (351, 181, 255, 250, 205), (354, 201, 255, 250, 222), (376, 197, 255, 250, 213),
+], np.int16)  # fmt: skip
+HALF = 12
+RESULT = slice(150, 345)  # rows in which the three scrolls lie that come up together: won, experience, money
+
+
+def _like(f: np.ndarray, points: np.ndarray) -> int:
+    there = f[points[:, 1], points[:, 0]].astype(np.int16)
+    return int((np.abs(there - points[:, 2:]).max(1) <= 8).sum())
 
 
 def waits(f: np.ndarray) -> bool:
-    there = f[POINTS[:, 1], POINTS[:, 0]].astype(np.int16)
-    return int((np.abs(there - POINTS[:, 2:]).max(1) <= 8).sum()) >= ENOUGH
+    return _like(f, POINTS) >= ENOUGH
+
+
+def won(f: np.ndarray) -> bool:
+    """Does the scroll "战斗胜利" lie there in full? It fades first of the three."""
+    return _like(f, VICTORY) >= HALF
