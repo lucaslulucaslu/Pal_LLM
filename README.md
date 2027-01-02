@@ -69,13 +69,11 @@
 
 ## 需要什么
 
-| | |
-|---|---|
-| 系统 | Windows 11（要用它停住和放开游戏进程的功能） |
-| 游戏 | 你自己的一份，能用窗口模式运行。本仓库不含任何游戏 |
-| 模型 | Claude：装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅；或者一个 API key。想让 GPT 或 Gemini 玩，要有 ChatGPT 或 Google AI 的订阅，见[安装](#安装) |
-| 工具 | [uv](https://docs.astral.sh/uv/)（会自动装好 Python 3.12 和依赖） |
-| 磁盘 | 录像每小时约 0.6 GB（像素画面）到 1.5 GB，真人影像的《重生2》约 4.3 GB；Claude 另外会把每段对话连同看过的截图存在用户文件夹里，两个游戏一起玩一天约 28 GB，`season` 每段结束后把它搬进 `workshop/records/` |
+- **系统**：Windows 11（要用它停住和放开游戏进程的功能）
+- **游戏**：你自己的一份，能用窗口模式运行。本仓库不含任何游戏
+- **模型**：让 Claude 玩，要装好并登录 [Claude Code](https://code.claude.com)，用自己的订阅，或者用一个 API key；想让 GPT 或 Gemini 玩，要有 ChatGPT 或 Google AI 的订阅，见[安装](#安装)
+- **工具**：[uv](https://docs.astral.sh/uv/)（会自动装好 Python 3.12 和依赖）
+- **磁盘**：录像每小时约 0.6 GB（像素画面）到 1.5 GB，真人影像的《重生2》约 4.3 GB；Claude 另外会把每段对话连同看过的截图存在用户文件夹里，两个游戏一起玩一天约 28 GB，`season` 每段结束后把它搬进 `workshop/records/`
 
 ## 安装
 
